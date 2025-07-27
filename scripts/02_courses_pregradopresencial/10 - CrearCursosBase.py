@@ -55,7 +55,7 @@ for index, row in df.iterrows():
     if r.status_code == 200:
         response = r.json()
         course_id = response["id"]
-        with open('../archivo.txt', 'a') as archivo:
+        with open('../99_others/archivo.txt', 'a') as archivo:
             archivo.write(f"{curso}, {course_id}" + '\n')
         print(f'Curso creado: {curso} - {course_id}')
 
