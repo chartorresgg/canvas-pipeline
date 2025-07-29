@@ -2,72 +2,83 @@ import os
 import requests
 import json
 import pandas as pd
-from colorama import Fore, Back, Style, init
+from colorama import Fore, init
 
-# Configuración
-init(autoreset=True)  # reset the previous color and style after each line
+# Inicializar colorama
+init(autoreset=True)
+
+# Token de autenticación
 ACCESS_TOKEN = os.getenv('ACCESS_TOKEN')
-api_url = f'https://poli.instructure.com/api/v1/'
-
+api_url = 'https://poli.instructure.com/api/v1/'
 account_id = 208
 headers = {
     "Authorization": f"Bearer {ACCESS_TOKEN}"
 }
 
-def prin_status_response(r):
-    if r.status_code == 200:
-        color = Fore.GREEN
-    else:
-        color = Fore.RED
-    print(color + f'{r.status_code} >> {r.reason}')
+# Ruta del archivo Excel (misma carpeta que el script)
+script_dir = os.path.dirname(os.path.abspath(__file__))
+archivo_excel = os.path.join(script_dir, 'GruposPorFranja.xlsx')
 
+# Validar que el archivo exista
+if not os.path.isfile(archivo_excel):
+    raise FileNotFoundError(f"❌ No se encontró el archivo: {archivo_excel}")
 
-df = pd.read_excel('GruposPorFranja.xlsx') # Leer el archivo de excel
-df.head() # Mostrar las primeras 5 filas del archivo
+# Leer Excel y eliminar duplicados
+df = pd.read_excel(archivo_excel)
+print(f"📘 Cursos encontrados en el Excel: {len(df)}")
 
-list(df.NOMBRE_CURSO) # Mostrar la columna de los cursos
-lista_cursos = list(dict.fromkeys(list(df.NOMBRE_CURSO))) # Eliminar duplicados
-print(len(lista_cursos))
-lista_cursos
+lista_cursos = list(dict.fromkeys(df['NOMBRE_CURSO']))
+print(f"🎓 Cursos únicos a crear: {len(lista_cursos)}\n")
 
+# ID del curso fuente desde donde se copiará el contenido
 source_course_id = 65022
+
+# Recorrer las filas del DataFrame
 for index, row in df.iterrows():
     curso = row['NOMBRE_CURSO']
     sis_course_id = row['ID SIS'][:25]
-    print(sis_course_id)
+    print(f"\n➡️ Creando curso: {curso} ({sis_course_id})")
 
+    # Crear curso en Canvas
     url = f'{api_url}accounts/{account_id}/courses'
-    print(url)
     payload = {
         "course[name]": curso,
         "course[course_code]": curso,
         "course[sis_course_id]": sis_course_id,
         "course[enroll_me]": "false",
         "course[term_id]": 1138,
-        "offer": "true",
-        #"enroll_me": "true"
-    }
-
-    r = requests.post(url=url, headers=headers, data=payload)  # Llamada realizada a Canvas(Get, Put, Post & Delete)
-    prin_status_response(r)
-
-    # Almacenar en el txt, el id y el nombre de los cursos creados
-    if r.status_code == 200:
-        response = r.json()
-        course_id = response["id"]
-        with open('../99_others/archivo.txt', 'a') as archivo:
-            archivo.write(f"{curso}, {course_id}" + '\n')
-        print(f'Curso creado: {curso} - {course_id}')
-
-
-    url = f'{api_url}courses/{course_id}/content_migrations'
-    payload = {
-        "migration_type": "course_copy_importer",
-        "settings[source_course_id]": str(source_course_id)
+        "offer": "true"
     }
 
     r = requests.post(url=url, headers=headers, data=payload)
-    prin_status_response(r)
+    status_color = Fore.GREEN if r.status_code == 200 else Fore.RED
+    print(status_color + f"{r.status_code} >> {r.reason}")
+
     if r.status_code == 200:
         response = r.json()
-        print(json.dumps(response, indent=2))
+        course_id = response["id"]
+        print(f"✅ Curso creado: {curso} - ID: {course_id}")
+
+        # Guardar en archivo.txt en misma carpeta del script
+        archivo_txt = os.path.join(script_dir, 'archivo.txt')
+        with open(archivo_txt, 'a', encoding='utf-8') as archivo:
+            archivo.write(f"{curso}, {course_id}\n")
+
+        # Iniciar la migración de contenido
+        url = f'{api_url}courses/{course_id}/content_migrations'
+        payload = {
+            "migration_type": "course_copy_importer",
+            "settings[source_course_id]": str(source_course_id)
+        }
+
+        r = requests.post(url=url, headers=headers, data=payload)
+        status_color = Fore.GREEN if r.status_code == 200 else Fore.RED
+        print(status_color + f"{r.status_code} >> {r.reason}")
+
+        if r.status_code == 200:
+            response = r.json()
+            print(f"📦 Migración iniciada para el curso: {curso}")
+        else:
+            print(f"⚠️ Falló la migración para el curso: {curso}")
+    else:
+        print(f"❌ No se pudo crear el curso: {curso}")

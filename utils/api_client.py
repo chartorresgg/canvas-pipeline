@@ -73,7 +73,8 @@ class CanvasAPIClient:
         """Make POST request to Canvas API."""
         url = f"{self.base_url}{endpoint}"
         try:
-            response = self.session.post(url, json=data)
+            # Use form data instead of JSON for Canvas API compatibility
+            response = self.session.post(url, data=data)
             return self._handle_response(response, operation)
         except requests.exceptions.RequestException as e:
             logger.error(f"Request failed for {operation}: {e}")

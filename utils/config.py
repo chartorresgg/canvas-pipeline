@@ -35,8 +35,8 @@ class Config:
             raise ValueError("Canvas access token not found in environment variables")
         
         return {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json"
+            "Authorization": f"Bearer {token}"
+            # Don't set Content-Type to let requests determine it automatically
         }
     
     @classmethod
@@ -44,7 +44,7 @@ class Config:
         """Validate that all required configuration is present."""
         token = cls.get_access_token()
         if not token:
-            print("❌ Error: Canvas access token not found")
+            print("❌ Error: Canvas Access Token not found")
             print(f"   Please set environment variable: {cls.ACCESS_TOKEN_VAR}")
             return False
         return True
