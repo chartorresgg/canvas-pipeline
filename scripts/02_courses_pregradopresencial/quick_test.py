@@ -41,7 +41,7 @@ def test_course_creation():
             course_code=test_course_code,
             account_id=account_id,
             sis_course_id=test_sis_id,
-            term_id=1138,
+            term_id=1228,
             offer="true"
         )
         

@@ -180,21 +180,35 @@ class EnrollmentController:
     
     def _process_enrollment_operation(self, action: int, course_id: int, user_id: int, role_id: int, max_retries: int) -> Dict[str, Any]:
         """Process enrollment operation with retry logic."""
+        action_name = "matriculación" if action == 1 else "desmatriculación"
+        print(f"🔄 Procesando {action_name} para usuario {user_id} en curso {course_id}")
+        
         for attempt in range(max_retries):
             try:
                 if action == 1:  # Enrollment
+                    print(f"  📥 Intentando matricular usuario {user_id} con rol {role_id}...")
                     enrollment = self.enrollment_manager.enroll_user(course_id, user_id, role_id)
                     if enrollment:
+                        print(f"    ✅ Matriculación exitosa")
                         return {'success': True}
                     else:
+                        print(f"    ❌ Matriculación fallida - sin respuesta de API")
                         return {'success': False, 'error': 'API returned no response'}
                 else:  # Unenrollment
+                    print(f"  📤 Intentando desmatricular usuario {user_id}...")
                     success = self.enrollment_manager.unenroll_user(course_id, user_id)
-                    return {'success': success, 'error': 'Failed to unenroll user' if not success else None}
+                    if success:
+                        print(f"    ✅ Desmatriculación exitosa")
+                        return {'success': True}
+                    else:
+                        print(f"    ❌ Desmatriculación fallida")
+                        return {'success': False, 'error': 'Failed to unenroll user'}
                     
             except Exception as e:
+                print(f"    ❌ Error en intento {attempt + 1}: {e}")
                 if attempt == max_retries - 1:
                     return {'success': False, 'error': str(e)}
+                print(f"    ⏳ Reintentando en {2 ** attempt} segundos...")
                 time.sleep(2 ** attempt)  # Exponential backoff
         
         return {'success': False, 'error': 'Max retries exceeded'}

@@ -90,12 +90,19 @@ class CanvasAPIClient:
             logger.error(f"Request failed for {operation}: {e}")
             return None
     
-    def delete(self, endpoint: str, operation: str = "") -> Optional[Dict[str, Any]]:
+    def delete(self, endpoint: str, params: Optional[Dict] = None, operation: str = "") -> Optional[Dict[str, Any]]:
         """Make DELETE request to Canvas API."""
         url = f"{self.base_url}{endpoint}"
         try:
-            response = self.session.delete(url)
-            return self._handle_response(response, operation)
+            response = self.session.delete(url, params=params)
+            self._print_status(response, operation)
+            
+            # For DELETE requests, success is determined by status code
+            if response.status_code in [200, 204]:
+                return {"success": True, "message": "Operation completed successfully"}
+            else:
+                logger.error(f"DELETE failed {response.status_code}: {response.text}")
+                return None
         except requests.exceptions.RequestException as e:
             logger.error(f"Request failed for {operation}: {e}")
             return None

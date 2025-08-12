@@ -93,14 +93,32 @@ class EnrollmentManager:
         enrollments = EnrollmentManager.get_user_enrollments(course_id, user_id)
         
         if not enrollments:
+            print(f"ℹ️ Usuario {user_id} no está matriculado en el curso {course_id}")
             return True  # User not enrolled, consider it successful
         
+        print(f"📤 Desmatriculando usuario {user_id} del curso {course_id} ({len(enrollments)} matriculaciones encontradas)")
+        
         # Delete each enrollment
-        success = True
+        successful_deletions = 0
+        total_enrollments = len(enrollments)
+        
         for enrollment in enrollments:
-            response = api_client.delete(f"courses/{course_id}/enrollments/{enrollment.id}", params={"task": "delete"}, operation=f"Unenroll User {user_id} from Course {course_id}")
-            if not response:
-                success = False
+            print(f"  🗑️ Eliminando matriculación {enrollment.id}...")
+            response = api_client.delete(
+                f"courses/{course_id}/enrollments/{enrollment.id}", 
+                params={"task": "delete"}, 
+                operation=f"Unenroll User {user_id} from Course {course_id}"
+            )
+            
+            if response and response.get('success'):
+                successful_deletions += 1
+                print(f"    ✅ Matriculación {enrollment.id} eliminada exitosamente")
+            else:
+                print(f"    ❌ Error al eliminar matriculación {enrollment.id}")
+        
+        # Consider successful if at least one enrollment was deleted or user had no enrollments
+        success = successful_deletions > 0 or total_enrollments == 0
+        print(f"📊 Resultado: {successful_deletions}/{total_enrollments} matriculaciones eliminadas")
         
         return success
     

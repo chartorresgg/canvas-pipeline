@@ -1,0 +1,32 @@
+RESULTADOS DE MATRICULACIÓN MASIVA
+==================================================
+
+Total procesado: 20
+Matriculaciones exitosas: 20
+Desmatriculaciones exitosas: 0
+Matriculaciones fallidas: 0
+Desmatriculaciones fallidas: 0
+Filas omitidas: 0
+
+OPERACIONES PROCESADAS:
+------------------------------
+Fila 2: ENROLLMENT - Usuario 121612 en Curso 83595 - ✅ ÉXITO
+Fila 3: ENROLLMENT - Usuario 131150 en Curso 83595 - ✅ ÉXITO
+Fila 4: ENROLLMENT - Usuario 191246 en Curso 83595 - ✅ ÉXITO
+Fila 5: ENROLLMENT - Usuario 196573 en Curso 83595 - ✅ ÉXITO
+Fila 6: ENROLLMENT - Usuario 196672 en Curso 83595 - ✅ ÉXITO
+Fila 7: ENROLLMENT - Usuario 196686 en Curso 83595 - ✅ ÉXITO
+Fila 8: ENROLLMENT - Usuario 196723 en Curso 83595 - ✅ ÉXITO
+Fila 9: ENROLLMENT - Usuario 197004 en Curso 83595 - ✅ ÉXITO
+Fila 10: ENROLLMENT - Usuario 197241 en Curso 83595 - ✅ ÉXITO
+Fila 11: ENROLLMENT - Usuario 197259 en Curso 83595 - ✅ ÉXITO
+Fila 12: ENROLLMENT - Usuario 197387 en Curso 83595 - ✅ ÉXITO
+Fila 13: ENROLLMENT - Usuario 197570 en Curso 83595 - ✅ ÉXITO
+Fila 14: ENROLLMENT - Usuario 197673 en Curso 83595 - ✅ ÉXITO
+Fila 15: ENROLLMENT - Usuario 197741 en Curso 83595 - ✅ ÉXITO
+Fila 16: ENROLLMENT - Usuario 197973 en Curso 83595 - ✅ ÉXITO
+Fila 17: ENROLLMENT - Usuario 198107 en Curso 83595 - ✅ ÉXITO
+Fila 18: ENROLLMENT - Usuario 198193 en Curso 83595 - ✅ ÉXITO
+Fila 19: ENROLLMENT - Usuario 198339 en Curso 83595 - ✅ ÉXITO
+Fila 20: ENROLLMENT - Usuario 198352 en Curso 83595 - ✅ ÉXITO
+Fila 21: ENROLLMENT - Usuario 198434 en Curso 83595 - ✅ ÉXITO

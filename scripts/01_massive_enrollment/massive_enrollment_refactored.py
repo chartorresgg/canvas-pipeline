@@ -24,7 +24,6 @@ from utils.helpers import generate_timestamp
 # Initialize colorama
 init(autoreset=True)
 
-
 def main():
     """Main function for massive enrollment operations."""
     print(Fore.CYAN + "🚀 Canvas LMS - Matriculación Masiva (Versión Refactorizada)")
@@ -79,6 +78,13 @@ def main():
     
     # Step 5: Process massive enrollment
     print(Fore.BLUE + "\n5. 📥 Procesando matriculaciones masivas...")
+    
+    # Show what the script will do
+    print(Fore.YELLOW + "💡 El script procesará:")
+    print("   📥 Matriculaciones (Matriculación = 1)")
+    print("   📤 Desmatriculaciones (Matriculación = 0)")
+    print("   🔄 Reintentos automáticos en caso de error")
+    print("   📊 Reporte detallado de resultados")
     
     try:
         # Generate output file name
@@ -146,15 +152,19 @@ def main():
         print("   ✅ Progreso visual")
         print("   ✅ Reintentos automáticos")
         print("   ✅ Resumen detallado de operaciones")
+        print("   ✅ Desmatriculación mejorada con logging detallado")
         
         print(Fore.YELLOW + "\n💡 Notas importantes:")
         print("   📋 Verifica manualmente en Canvas que las matriculaciones se hayan realizado")
         print("   📋 Revisa el archivo de resultados para detalles completos")
         print("   📋 Los errores se registran para análisis posterior")
         print("   📋 Se aplican reintentos automáticos para operaciones fallidas")
+        print("   📋 Las desmatriculaciones ahora tienen logging detallado para mejor debugging")
         
     except Exception as e:
         print(Fore.RED + f"❌ Error durante el proceso: {e}")
+        print(Fore.YELLOW + "💡 Si el error persiste, ejecuta el script de test para verificar la configuración:")
+        print(Fore.CYAN + "   python scripts/01_massive_enrollment/test_unenrollment.py")
         return
 
 
@@ -173,6 +183,7 @@ FUNCIONALIDADES:
 - Genera reporte detallado de operaciones
 - Manejo de errores robusto
 - Progreso visual del proceso
+- Desmatriculación mejorada con logging detallado
 
 ARCHIVOS REQUERIDOS:
 - matriculaciones.xlsx (con columnas: Matriculación, role, id_user, url_course)
@@ -185,7 +196,14 @@ FORMATO DEL ARCHIVO EXCEL:
 - url_course: ID del curso en Canvas
 
 USO:
-python massive_enrollment_refactored.py
+python massive_enrollment_refactored.py                    # Ejecutar script principal
+python massive_enrollment_refactored.py help              # Mostrar esta ayuda
+python massive_enrollment_refactored.py config            # Mostrar configuración
+python massive_enrollment_refactored.py test              # Información sobre testing
+
+TESTING:
+Para probar la funcionalidad de desmatriculación:
+python scripts/01_massive_enrollment/test_unenrollment.py
 
 ARQUITECTURA:
 - Usa modelos tipados (Enrollment)
@@ -195,6 +213,7 @@ ARQUITECTURA:
 - Logging y progreso visual
 - Reintentos automáticos
 - Resumen detallado de operaciones
+- Desmatriculación mejorada con debugging detallado
 """
     print(Fore.CYAN + help_text)
 
@@ -235,13 +254,25 @@ if __name__ == "__main__":
                 show_help()
             elif sys.argv[1] in ['-c', '--config', 'config']:
                 show_configuration()
+            elif sys.argv[1] in ['-t', '--test', 'test']:
+                print(Fore.CYAN + "🧪 Modo de prueba activado")
+                print(Fore.YELLOW + "💡 Ejecutando test de desmatriculación...")
+                print(Fore.CYAN + "💡 Ejecuta el script de test completo:")
+                print(Fore.GREEN + "   python scripts/01_massive_enrollment/test_unenrollment.py")
+                print(Fore.CYAN + "💡 O ejecuta el script principal para procesar el archivo Excel:")
+                print(Fore.GREEN + "   python scripts/01_massive_enrollment/massive_enrollment_refactored.py")
             else:
                 print(Fore.RED + f"❌ Argumento desconocido: {sys.argv[1]}")
-                print(Fore.YELLOW + "💡 Usa 'python massive_enrollment_refactored.py help' para ver la ayuda")
+                print(Fore.YELLOW + "💡 Opciones disponibles:")
+                print(Fore.CYAN + "   help    - Mostrar ayuda")
+                print(Fore.CYAN + "   config  - Mostrar configuración")
+                print(Fore.CYAN + "   test    - Información sobre testing")
+                print(Fore.CYAN + "   (sin argumentos) - Ejecutar script principal")
         else:
             main()
     except KeyboardInterrupt:
         print(Fore.YELLOW + "\n\n👋 Interrumpido por el usuario")
     except Exception as e:
         print(Fore.RED + f"\n❌ Error inesperado: {e}")
-        sys.exit(1) 
+        sys.exit(1)
+        

@@ -31,7 +31,7 @@ def compare_payloads():
         "course[course_code]": "Test Course",
         "course[sis_course_id]": "TEST001",
         "course[enroll_me]": "false",
-        "course[term_id]": 1138,
+        "course[term_id]": 1228,
         "offer": "true"
     }
     
@@ -44,7 +44,7 @@ def compare_payloads():
         "course[course_code]": "Test Course",
         "course[sis_course_id]": "TEST001",
         "course[enroll_me]": "false",
-        "course[term_id]": 1138,
+        "course[term_id]": 1228,
         "offer": "true"
     }
     
@@ -90,7 +90,7 @@ def test_course_creation():
             course_code=test_course_code,
             account_id=account_id,
             sis_course_id=test_sis_id,
-            term_id=1138,
+            term_id=1228,
             offer="true"
         )
         
@@ -137,7 +137,7 @@ def test_direct_api_call():
             "course[course_code]": test_course_code,
             "course[sis_course_id]": test_sis_id,
             "course[enroll_me]": "false",
-            "course[term_id]": 1138,
+            "course[term_id]": 1228,
             "offer": "true"
         }
         

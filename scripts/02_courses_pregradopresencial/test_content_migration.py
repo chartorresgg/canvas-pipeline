@@ -58,7 +58,7 @@ def test_content_migration():
             course_code=test_course_code,
             account_id=account_id,
             sis_course_id="TEST_MIGRATION_001",
-            term_id=1138,
+            term_id=1228,
             offer=True
         )
         

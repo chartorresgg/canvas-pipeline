@@ -1,0 +1,32 @@
+RESULTADOS DE MATRICULACIÓN MASIVA
+==================================================
+
+Total procesado: 20
+Matriculaciones exitosas: 7
+Desmatriculaciones exitosas: 13
+Matriculaciones fallidas: 0
+Desmatriculaciones fallidas: 0
+Filas omitidas: 0
+
+OPERACIONES PROCESADAS:
+------------------------------
+Fila 2: ENROLLMENT - Usuario 196332 en Curso 85282 - ✅ ÉXITO
+Fila 3: ENROLLMENT - Usuario 235540 en Curso 84790 - ✅ ÉXITO
+Fila 4: ENROLLMENT - Usuario 235029 en Curso 84833 - ✅ ÉXITO
+Fila 5: ENROLLMENT - Usuario 235029 en Curso 84829 - ✅ ÉXITO
+Fila 6: ENROLLMENT - Usuario 204592 en Curso 84899 - ✅ ÉXITO
+Fila 7: ENROLLMENT - Usuario 196401 en Curso 84840 - ✅ ÉXITO
+Fila 8: ENROLLMENT - Usuario 196395 en Curso 84762 - ✅ ÉXITO
+Fila 9: UNENROLLMENT - Usuario 235525 en Curso 84870 - ✅ ÉXITO
+Fila 10: UNENROLLMENT - Usuario 235525 en Curso 84867 - ✅ ÉXITO
+Fila 11: UNENROLLMENT - Usuario 235525 en Curso 84866 - ✅ ÉXITO
+Fila 12: UNENROLLMENT - Usuario 235526 en Curso 84917 - ✅ ÉXITO
+Fila 13: UNENROLLMENT - Usuario 235526 en Curso 84907 - ✅ ÉXITO
+Fila 14: UNENROLLMENT - Usuario 235526 en Curso 84884 - ✅ ÉXITO
+Fila 15: UNENROLLMENT - Usuario 235526 en Curso 84851 - ✅ ÉXITO
+Fila 16: UNENROLLMENT - Usuario 235527 en Curso 84906 - ✅ ÉXITO
+Fila 17: UNENROLLMENT - Usuario 235527 en Curso 84889 - ✅ ÉXITO
+Fila 18: UNENROLLMENT - Usuario 235527 en Curso 84887 - ✅ ÉXITO
+Fila 19: UNENROLLMENT - Usuario 235527 en Curso 84932 - ✅ ÉXITO
+Fila 20: UNENROLLMENT - Usuario 235540 en Curso 84786 - ✅ ÉXITO
+Fila 21: UNENROLLMENT - Usuario 243284 en Curso 83978 - ✅ ÉXITO
