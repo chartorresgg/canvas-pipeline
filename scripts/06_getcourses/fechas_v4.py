@@ -157,47 +157,6 @@ class CanvasAPI:
             return False, f"Error {response.status_code}: {response.text}"
         return True, "Modificada"
 
-    def obtener_conjuntos_grupos(self, course_id):
-        """
-        Obtiene todos los conjuntos de grupos de un curso
-        """
-        url = f"{self.api_url}courses/{course_id}/group_categories"
-        
-        try:
-            response = requests.get(url, headers=self.headers, timeout=10)
-            if response.status_code == 200:
-                return response.json()
-            elif response.status_code == 401:
-                logging.warning(f"⚠️ Sin autorización para obtener grupos del curso {course_id}")
-            elif response.status_code == 404:
-                logging.warning(f"⚠️ Curso {course_id} no encontrado")
-            else:
-                logging.warning(f"⚠️ Código de respuesta {response.status_code} para curso {course_id}")
-        except requests.exceptions.Timeout:
-            logging.error(f"❌ Timeout al obtener grupos del curso {course_id}")
-        except requests.exceptions.RequestException as e:
-            logging.error(f"❌ Error de conexión al obtener grupos del curso {course_id}: {str(e)}")
-        
-        return []
-
-    def verificar_tiene_subgrupos(self, course_id):
-        """
-        Verifica si un curso tiene un conjunto de grupos llamado 'SUBGRUPOS'
-        Retorna 'SÍ', 'NO' o 'ERROR'
-        """
-        try:
-            conjuntos = self.obtener_conjuntos_grupos(course_id)
-            
-            for conjunto in conjuntos:
-                nombre_conjunto = conjunto.get('name', '').upper().strip()
-                if nombre_conjunto == 'SUBGRUPOS':
-                    return 'SÍ'
-            
-            return 'NO'
-        except Exception as e:
-            logging.error(f"❌ Error verificando subgrupos en curso {course_id}: {str(e)}")
-            return 'ERROR'
-
 # ---------------------- NUEVA FUNCIONALIDAD: INFORME DE ACTIVIDADES MULTI-PERÍODO ----------------------
 def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
     """

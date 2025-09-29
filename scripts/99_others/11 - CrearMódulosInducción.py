@@ -25,8 +25,8 @@ source_course_id = 8853
 for n in range(12):
     url = f'{api_url}accounts/{account_id}/courses'
     payload = {
-        "course[name]": f"SABER PRO DE STEPHIE-[GRUPO {n+1}]",
-        "course[course_code]": f"SABER PRO DE STEPHIE-[GRUPO {n+1}]",
+        "course[name]": f"TALLER DE PREPARACION SER PRO -[GRUPO {n+1}]",
+        "course[course_code]": f"TALLER DE PREPARACION SER PRO -[GRUPO {n+1}]",
         "course[sis_course_id]": f"IND-40101-202410-A1-0000{n+1}",
         "course[term_id]": 1,
         #"workflow_state": "available",

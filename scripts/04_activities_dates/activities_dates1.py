@@ -10,8 +10,8 @@ HEADERS = {
 }
 
 # ---------------------- CARGA DE ARCHIVOS ----------------------
-ruta_actividades = r'C:\Users\Charlie\OneDrive - Politécnico Grancolombiano\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_activities_dates\activitiesmaster.csv'
-ruta_cursos = r'C:\Users\Charlie\OneDrive - Politécnico Grancolombiano\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_activities_dates\aulasmaster.csv'
+ruta_actividades = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_activities_dates\activitiesmaster.csv'
+ruta_cursos = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_activities_dates\aulasmaster.csv'
 
 # Cargar archivos
 actividades_df = pd.read_csv(ruta_actividades, sep=';')

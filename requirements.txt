@@ -2,3 +2,6 @@ pandas~=2.3.0
 requests~=2.32.4
  numpy
 colorama~=0.4.6
+python-docx~=1.1.2
+beautifulsoup4~=4.12.3
+lxml~=5.2.2

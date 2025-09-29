@@ -197,12 +197,100 @@ class CanvasAPI:
         except Exception as e:
             logging.error(f"❌ Error verificando subgrupos en curso {course_id}: {str(e)}")
             return 'ERROR'
+    
+    def obtener_profesores_curso(self, course_id):
+        """
+        Obtiene la información de los profesores de un curso específico
+        Retorna una lista con la información de los profesores
+        """
+        url = f"{self.api_url}courses/{course_id}/users"
+        params = {"enrollment_type": "teacher", "per_page": 100}
+        
+        try:
+            response = requests.get(url, headers=self.headers, params=params, timeout=10)
+            if response.status_code == 200:
+                profesores = response.json()
+                return profesores
+            elif response.status_code == 401:
+                logging.warning(f"⚠️ Sin autorización para obtener profesores del curso {course_id}")
+            elif response.status_code == 404:
+                logging.warning(f"⚠️ Curso {course_id} no encontrado")
+            else:
+                logging.warning(f"⚠️ Código de respuesta {response.status_code} para profesores del curso {course_id}")
+        except requests.exceptions.Timeout:
+            logging.error(f"❌ Timeout al obtener profesores del curso {course_id}")
+        except requests.exceptions.RequestException as e:
+            logging.error(f"❌ Error de conexión al obtener profesores del curso {course_id}: {str(e)}")
+        
+        return []
+
+    def obtener_estudiantes_matriculados(self, course_id):
+        """
+        Obtiene la cantidad de estudiantes matriculados en un curso
+        Retorna el número de estudiantes o 0 si hay error
+        """
+        url = f"{self.api_url}courses/{course_id}/users"
+        params = {"enrollment_type": "student", "per_page": 100}
+        
+        try:
+            estudiantes_total = 0
+            
+            while url:
+                response = requests.get(url, headers=self.headers, params=params, timeout=10)
+                if response.status_code == 200:
+                    estudiantes = response.json()
+                    estudiantes_total += len(estudiantes)
+                    # Verificar si hay más páginas
+                    url = response.links['next']['url'] if 'next' in response.links else None
+                    params = None  # Solo usar params en la primera solicitud
+                elif response.status_code == 401:
+                    logging.warning(f"⚠️ Sin autorización para obtener estudiantes del curso {course_id}")
+                    return 0
+                elif response.status_code == 404:
+                    logging.warning(f"⚠️ Curso {course_id} no encontrado")
+                    return 0
+                else:
+                    logging.warning(f"⚠️ Código de respuesta {response.status_code} para estudiantes del curso {course_id}")
+                    return 0
+            
+            return estudiantes_total
+            
+        except requests.exceptions.Timeout:
+            logging.error(f"❌ Timeout al obtener estudiantes del curso {course_id}")
+            return 0
+        except requests.exceptions.RequestException as e:
+            logging.error(f"❌ Error de conexión al obtener estudiantes del curso {course_id}: {str(e)}")
+            return 0
+
+    def procesar_informacion_profesor(self, profesores):
+        """
+        Procesa la lista de profesores y retorna nombres y emails formateados
+        """
+        if not profesores:
+            return "Sin profesor asignado", "Sin email"
+        
+        nombres_profesores = []
+        emails_profesores = []
+        
+        for profesor in profesores:
+            nombre = profesor.get('name', 'Sin nombre')
+            email = profesor.get('email', profesor.get('login_id', 'Sin email'))
+            
+            nombres_profesores.append(nombre)
+            emails_profesores.append(email)
+        
+        # Si hay múltiples profesores, separarlos con " | "
+        nombres_str = " | ".join(nombres_profesores)
+        emails_str = " | ".join(emails_profesores)
+        
+        return nombres_str, emails_str
+    
 
 # ---------------------- NUEVA FUNCIONALIDAD: INFORME DE ACTIVIDADES MULTI-PERÍODO ----------------------
 def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
     """
     Genera un informe Excel con la sumatoria de actividades y ponderaciones por curso
-    para múltiples períodos académicos (INCLUYE VERIFICACIÓN DE SUBGRUPOS)
+    para múltiples períodos académicos (INCLUYE VERIFICACIÓN DE SUBGRUPOS Y NUEVA INFO)
     """
     logging.info("📊 Generando informe de actividades y ponderaciones para múltiples períodos...")
     
@@ -218,6 +306,7 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
         total_cursos = len(cursos_periodo)
         total_cursos_global += total_cursos
         cursos_con_subgrupos = 0
+        total_estudiantes_periodo = 0
         
         for i, curso in enumerate(cursos_periodo, 1):
             logging.info(f"📘 Procesando curso {i}/{total_cursos}: {curso.get('name', 'Sin nombre')} (ID: {curso['id']})")
@@ -234,6 +323,18 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
                     logging.info(f"  ❌ Curso {curso['id']} NO tiene conjunto SUBGRUPOS")
                 else:
                     logging.warning(f"  ⚠️ Error verificando SUBGRUPOS en curso {curso['id']}")
+                
+                # Obtener información de profesores
+                logging.info(f"👨‍🏫 Obteniendo profesores del curso {curso['id']}...")
+                profesores = api.obtener_profesores_curso(curso['id'])
+                nombres_profesores, emails_profesores = api.procesar_informacion_profesor(profesores)
+                logging.info(f"  🎓 Profesores: {nombres_profesores}")
+                
+                # Obtener cantidad de estudiantes matriculados
+                logging.info(f"👥 Contando estudiantes matriculados en curso {curso['id']}...")
+                cantidad_estudiantes = api.obtener_estudiantes_matriculados(curso['id'])
+                total_estudiantes_periodo += cantidad_estudiantes
+                logging.info(f"  📊 Estudiantes matriculados: {cantidad_estudiantes}")
                 
                 # Obtener actividades
                 actividades = api.obtener_actividades_canvas(curso['id'])
@@ -273,14 +374,19 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
                         logging.info(f"    • {act_detalle['nombre']}: {act_detalle['puntos']} puntos")
                     logging.info(f"  🎯 PONDERACIÓN MÁXIMA TOTAL: {ponderacion_maxima} puntos")
                 
+                # Datos del curso (incluyendo nuevas columnas)
                 informe_data.append({
                     'Periodo_ID': periodo_id,
                     'Curso_ID': curso['id'],
                     'Curso_Nombre': curso.get('name', 'Sin nombre'),
                     'Curso_Codigo': curso.get('course_code', 'Sin código'),
+                    'SIS_Course_ID': curso.get('sis_course_id', 'Sin SIS ID'),  # NUEVA COLUMNA
+                    'Nombre_Profesor': nombres_profesores,  # NUEVA COLUMNA
+                    'Email_Profesor': emails_profesores,  # NUEVA COLUMNA
+                    'Estudiantes_Matriculados': cantidad_estudiantes,  # NUEVA COLUMNA
                     'Total_Actividades': cantidad_actividades,
                     'Ponderacion_Maxima': ponderacion_maxima,
-                    'Tiene_Subgrupos': tiene_subgrupos,  # NUEVA COLUMNA
+                    'Tiene_Subgrupos': tiene_subgrupos,
                     'Estado_Curso': curso.get('workflow_state', 'unknown'),
                     'Fecha_Inicio': curso.get('start_at', 'No definida'),
                     'Fecha_Fin': curso.get('end_at', 'No definida'),
@@ -295,9 +401,13 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
                     'Curso_ID': curso['id'],
                     'Curso_Nombre': curso.get('name', 'Sin nombre'),
                     'Curso_Codigo': curso.get('course_code', 'Sin código'),
+                    'SIS_Course_ID': curso.get('sis_course_id', 'Sin SIS ID'),  # NUEVA COLUMNA
+                    'Nombre_Profesor': 'Error',  # NUEVA COLUMNA
+                    'Email_Profesor': 'Error',  # NUEVA COLUMNA
+                    'Estudiantes_Matriculados': 0,  # NUEVA COLUMNA
                     'Total_Actividades': 0,
                     'Ponderacion_Maxima': 0,
-                    'Tiene_Subgrupos': 'ERROR',  # NUEVA COLUMNA
+                    'Tiene_Subgrupos': 'ERROR',
                     'Estado_Curso': 'Error',
                     'Fecha_Inicio': 'Error',
                     'Fecha_Fin': 'Error',
@@ -305,16 +415,19 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
                     'Detalle_Actividades': f'Error: {str(e)}'
                 })
         
-        # Resumen del período actual (incluyendo info de subgrupos)
+        # Resumen del período actual (incluyendo info de subgrupos y estudiantes)
         promedio_actividades_periodo = total_actividades_periodo / total_cursos if total_cursos > 0 else 0
         promedio_ponderacion_periodo = total_ponderacion_periodo / total_cursos if total_cursos > 0 else 0
+        promedio_estudiantes_periodo = total_estudiantes_periodo / total_cursos if total_cursos > 0 else 0
         porcentaje_subgrupos = (cursos_con_subgrupos / total_cursos * 100) if total_cursos > 0 else 0
         
         resumen_por_periodo.append({
             'Periodo_ID': periodo_id,
             'Total_Cursos': total_cursos,
-            'Cursos_Con_Subgrupos': cursos_con_subgrupos,  # NUEVA MÉTRICA
-            'Porcentaje_Con_Subgrupos': round(porcentaje_subgrupos, 2),  # NUEVA MÉTRICA
+            'Cursos_Con_Subgrupos': cursos_con_subgrupos,
+            'Porcentaje_Con_Subgrupos': round(porcentaje_subgrupos, 2),
+            'Total_Estudiantes': total_estudiantes_periodo,  # NUEVA MÉTRICA
+            'Promedio_Estudiantes': round(promedio_estudiantes_periodo, 2),  # NUEVA MÉTRICA
             'Total_Actividades': total_actividades_periodo,
             'Total_Ponderacion': total_ponderacion_periodo,
             'Promedio_Actividades': round(promedio_actividades_periodo, 2),
@@ -324,6 +437,8 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
         logging.info(f"📊 RESUMEN PERÍODO {periodo_id}:")
         logging.info(f"   • Cursos: {total_cursos}")
         logging.info(f"   • Cursos con SUBGRUPOS: {cursos_con_subgrupos} ({porcentaje_subgrupos:.1f}%)")
+        logging.info(f"   • Total estudiantes: {total_estudiantes_periodo}")
+        logging.info(f"   • Promedio estudiantes/curso: {promedio_estudiantes_periodo:.1f}")
         logging.info(f"   • Actividades: {total_actividades_periodo}")
         logging.info(f"   • Ponderación total: {total_ponderacion_periodo}")
     
@@ -331,13 +446,16 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
     df_informe = pd.DataFrame(informe_data)
     df_resumen_periodos = pd.DataFrame(resumen_por_periodo)
     
-    # Estadísticas globales (incluyendo subgrupos)
+    # Estadísticas globales (incluyendo subgrupos y estudiantes)
     total_actividades_global = df_informe['Total_Actividades'].sum()
     total_ponderacion_global = df_informe['Ponderacion_Maxima'].sum()
+    total_estudiantes_global = df_informe['Estudiantes_Matriculados'].sum()  # NUEVA ESTADÍSTICA
     promedio_actividades_global = df_informe['Total_Actividades'].mean()
     promedio_ponderacion_global = df_informe['Ponderacion_Maxima'].mean()
+    promedio_estudiantes_global = df_informe['Estudiantes_Matriculados'].mean()  # NUEVA ESTADÍSTICA
     cursos_sin_actividades = len(df_informe[df_informe['Total_Actividades'] == 0])
     cursos_sin_ponderacion = len(df_informe[df_informe['Ponderacion_Maxima'] == 0])
+    cursos_sin_estudiantes = len(df_informe[df_informe['Estudiantes_Matriculados'] == 0])  # NUEVA ESTADÍSTICA
     cursos_con_subgrupos_global = len(df_informe[df_informe['Tiene_Subgrupos'] == 'SÍ'])
     cursos_sin_subgrupos_global = len(df_informe[df_informe['Tiene_Subgrupos'] == 'NO'])
     cursos_error_subgrupos = len(df_informe[df_informe['Tiene_Subgrupos'] == 'ERROR'])
@@ -355,7 +473,7 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
         # Hoja con resumen por períodos
         df_resumen_periodos.to_excel(writer, sheet_name='Resumen_Por_Periodos', index=False)
         
-        # Hoja con resumen estadístico global (actualizada con subgrupos)
+        # Hoja con resumen estadístico global (actualizada con subgrupos y estudiantes)
         resumen_global_data = {
             'Métrica': [
                 'Períodos Analizados',
@@ -364,6 +482,9 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
                 'Cursos sin SUBGRUPOS',
                 'Cursos con ERROR en SUBGRUPOS',
                 'Porcentaje con SUBGRUPOS',
+                'Total Estudiantes Matriculados',  # NUEVA MÉTRICA
+                'Promedio Estudiantes por Curso',  # NUEVA MÉTRICA
+                'Cursos sin Estudiantes',  # NUEVA MÉTRICA
                 'Total Actividades',
                 'Total Ponderación Máxima',
                 'Promedio Actividades por Curso',
@@ -379,6 +500,9 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
                 cursos_sin_subgrupos_global,
                 cursos_error_subgrupos,
                 f"{porcentaje_subgrupos_global:.2f}%",
+                total_estudiantes_global,  # NUEVA MÉTRICA
+                round(promedio_estudiantes_global, 2),  # NUEVA MÉTRICA
+                cursos_sin_estudiantes,  # NUEVA MÉTRICA
                 total_actividades_global,
                 total_ponderacion_global,
                 round(promedio_actividades_global, 2),
@@ -392,59 +516,107 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
         df_resumen_global = pd.DataFrame(resumen_global_data)
         df_resumen_global.to_excel(writer, sheet_name='Resumen_Global', index=False)
         
-        # Análisis por período individual (incluyendo subgrupos en TOP 10)
+        # Análisis por período individual (incluyendo subgrupos y nueva info en TOP 10)
         for periodo_id in cursos_por_periodo.keys():
             df_periodo = df_informe[df_informe['Periodo_ID'] == periodo_id]
             if not df_periodo.empty:
                 # Top 10 cursos con más actividades del período
                 top_actividades = df_periodo.nlargest(10, 'Total_Actividades')[
-                    ['Curso_Nombre', 'Curso_Codigo', 'Total_Actividades', 'Ponderacion_Maxima', 'Tiene_Subgrupos']
+                    ['Curso_Nombre', 'Curso_Codigo', 'SIS_Course_ID', 'Nombre_Profesor', 
+                     'Estudiantes_Matriculados', 'Total_Actividades', 'Ponderacion_Maxima', 'Tiene_Subgrupos']
                 ]
                 top_actividades.to_excel(writer, sheet_name=f'Top10_Act_P{periodo_id}', index=False)
                 
                 # Top 10 cursos con mayor ponderación del período
                 top_ponderacion = df_periodo.nlargest(10, 'Ponderacion_Maxima')[
-                    ['Curso_Nombre', 'Curso_Codigo', 'Total_Actividades', 'Ponderacion_Maxima', 'Tiene_Subgrupos']
+                    ['Curso_Nombre', 'Curso_Codigo', 'SIS_Course_ID', 'Nombre_Profesor', 
+                     'Estudiantes_Matriculados', 'Total_Actividades', 'Ponderacion_Maxima', 'Tiene_Subgrupos']
                 ]
                 top_ponderacion.to_excel(writer, sheet_name=f'Top10_Pond_P{periodo_id}', index=False)
+                
+                # NUEVA HOJA: Top 10 cursos con más estudiantes del período
+                top_estudiantes = df_periodo.nlargest(10, 'Estudiantes_Matriculados')[
+                    ['Curso_Nombre', 'Curso_Codigo', 'SIS_Course_ID', 'Nombre_Profesor', 
+                     'Estudiantes_Matriculados', 'Total_Actividades', 'Ponderacion_Maxima', 'Tiene_Subgrupos']
+                ]
+                top_estudiantes.to_excel(writer, sheet_name=f'Top10_Est_P{periodo_id}', index=False)
         
-        # Hoja con cursos sin actividades (todos los períodos) - incluyendo subgrupos
+        # Hoja con cursos sin actividades (todos los períodos) - incluyendo nueva info
         cursos_vacios = df_informe[df_informe['Total_Actividades'] == 0][
-            ['Periodo_ID', 'Curso_Nombre', 'Curso_Codigo', 'Estado_Curso', 'Ponderacion_Maxima', 'Tiene_Subgrupos']
+            ['Periodo_ID', 'Curso_Nombre', 'Curso_Codigo', 'SIS_Course_ID', 'Nombre_Profesor', 
+             'Email_Profesor', 'Estudiantes_Matriculados', 'Estado_Curso', 'Ponderacion_Maxima', 'Tiene_Subgrupos']
         ]
         if not cursos_vacios.empty:
             cursos_vacios.to_excel(writer, sheet_name='Cursos_Sin_Actividades', index=False)
         
-        # NUEVA HOJA: Análisis específico de SUBGRUPOS por todos los períodos
-        analisis_subgrupos = df_informe[['Periodo_ID', 'Curso_Nombre', 'Curso_Codigo', 
+        # NUEVA HOJA: Cursos sin estudiantes matriculados
+        cursos_sin_estudiantes_df = df_informe[df_informe['Estudiantes_Matriculados'] == 0][
+            ['Periodo_ID', 'Curso_Nombre', 'Curso_Codigo', 'SIS_Course_ID', 'Nombre_Profesor', 
+             'Email_Profesor', 'Total_Actividades', 'Ponderacion_Maxima', 'Tiene_Subgrupos']
+        ]
+        if not cursos_sin_estudiantes_df.empty:
+            cursos_sin_estudiantes_df.to_excel(writer, sheet_name='Cursos_Sin_Estudiantes', index=False)
+        
+        # Análisis específico de SUBGRUPOS por todos los períodos (incluyendo nueva info)
+        analisis_subgrupos = df_informe[['Periodo_ID', 'Curso_Nombre', 'Curso_Codigo', 'SIS_Course_ID',
+                                        'Nombre_Profesor', 'Estudiantes_Matriculados',
                                         'Total_Actividades', 'Ponderacion_Maxima', 'Tiene_Subgrupos']]
         analisis_subgrupos.to_excel(writer, sheet_name='Analisis_Subgrupos', index=False)
         
-        # NUEVA HOJA: Solo cursos CON subgrupos (todos los períodos)
+        # Solo cursos CON subgrupos (todos los períodos) - incluyendo nueva info
         cursos_con_subgrupos_df = df_informe[df_informe['Tiene_Subgrupos'] == 'SÍ'][
-            ['Periodo_ID', 'Curso_Nombre', 'Curso_Codigo', 'Total_Actividades', 'Ponderacion_Maxima']
+            ['Periodo_ID', 'Curso_Nombre', 'Curso_Codigo', 'SIS_Course_ID', 'Nombre_Profesor', 
+             'Email_Profesor', 'Estudiantes_Matriculados', 'Total_Actividades', 'Ponderacion_Maxima']
         ]
         if not cursos_con_subgrupos_df.empty:
             cursos_con_subgrupos_df.to_excel(writer, sheet_name='Cursos_Con_Subgrupos', index=False)
         
-        # NUEVA HOJA: Solo cursos SIN subgrupos (todos los períodos)
+        # Solo cursos SIN subgrupos (todos los períodos) - incluyendo nueva info
         cursos_sin_subgrupos_df = df_informe[df_informe['Tiene_Subgrupos'] == 'NO'][
-            ['Periodo_ID', 'Curso_Nombre', 'Curso_Codigo', 'Total_Actividades', 'Ponderacion_Maxima']
+            ['Periodo_ID', 'Curso_Nombre', 'Curso_Codigo', 'SIS_Course_ID', 'Nombre_Profesor', 
+             'Email_Profesor', 'Estudiantes_Matriculados', 'Total_Actividades', 'Ponderacion_Maxima']
         ]
         if not cursos_sin_subgrupos_df.empty:
             cursos_sin_subgrupos_df.to_excel(writer, sheet_name='Cursos_Sin_Subgrupos', index=False)
         
-        # NUEVA HOJA: Cursos con errores en verificación de subgrupos
+        # Cursos con errores en verificación de subgrupos - incluyendo nueva info
         cursos_error_subgrupos_df = df_informe[df_informe['Tiene_Subgrupos'] == 'ERROR'][
-            ['Periodo_ID', 'Curso_Nombre', 'Curso_Codigo', 'Total_Actividades', 'Ponderacion_Maxima']
+            ['Periodo_ID', 'Curso_Nombre', 'Curso_Codigo', 'SIS_Course_ID', 'Nombre_Profesor', 
+             'Email_Profesor', 'Estudiantes_Matriculados', 'Total_Actividades', 'Ponderacion_Maxima']
         ]
         if not cursos_error_subgrupos_df.empty:
             cursos_error_subgrupos_df.to_excel(writer, sheet_name='Cursos_Error_Subgrupos', index=False)
+        
+        # NUEVA HOJA: Resumen de profesores (profesores únicos y sus cursos)
+        profesores_resumen = []
+        for _, row in df_informe.iterrows():
+            if row['Nombre_Profesor'] and row['Nombre_Profesor'] not in ['Sin profesor asignado', 'Error']:
+                profesores = row['Nombre_Profesor'].split(' | ')
+                emails = row['Email_Profesor'].split(' | ')
+                
+                for profesor, email in zip(profesores, emails):
+                    profesores_resumen.append({
+                        'Nombre_Profesor': profesor,
+                        'Email_Profesor': email,
+                        'Periodo_ID': row['Periodo_ID'],
+                        'Curso_Nombre': row['Curso_Nombre'],
+                        'Curso_Codigo': row['Curso_Codigo'],
+                        'SIS_Course_ID': row['SIS_Course_ID'],
+                        'Estudiantes_Matriculados': row['Estudiantes_Matriculados'],
+                        'Total_Actividades': row['Total_Actividades'],
+                        'Ponderacion_Maxima': row['Ponderacion_Maxima']
+                    })
+        
+        if profesores_resumen:
+            df_profesores = pd.DataFrame(profesores_resumen)
+            df_profesores.to_excel(writer, sheet_name='Resumen_Profesores', index=False)
     
     logging.info(f"📤 Informe multi-período generado exitosamente: {nombre_archivo}")
     logging.info(f"📊 ESTADÍSTICAS GLOBALES:")
     logging.info(f"   • Períodos analizados: {len(cursos_por_periodo)}")
     logging.info(f"   • Total cursos: {total_cursos_global}")
+    logging.info(f"   • Total estudiantes: {total_estudiantes_global}")
+    logging.info(f"   • Promedio estudiantes/curso: {promedio_estudiantes_global:.1f}")
     logging.info(f"   • Cursos con SUBGRUPOS: {cursos_con_subgrupos_global} ({porcentaje_subgrupos_global:.1f}%)")
     logging.info(f"   • Cursos sin SUBGRUPOS: {cursos_sin_subgrupos_global}")
     logging.info(f"   • Errores verificando SUBGRUPOS: {cursos_error_subgrupos}")

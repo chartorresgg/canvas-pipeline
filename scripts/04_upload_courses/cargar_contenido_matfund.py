@@ -152,6 +152,11 @@ def corregir_estructura_contenido(ruta_base):
         "complementarias": "4. Complementos",
         "complementarios": "4. Complementos",
         "Complementarios": "4. Complementos",
+        "materialcomplementario": "4. Complementos",
+        "materialcomplementarios": "4. Complementos",
+        "MaterialComplementarios": "4. Complementos",
+        "MaterialComplementario": "4. Complementos",
+        "Material Complementario": "4. Complementos",
         "cierre": "5. Cierre",
         "presentación": "1. Presentación"
     }
@@ -951,7 +956,7 @@ def vincular_pdfs_a_actividades(course_id, API_URL, HEADERS):
         ],
         r"U2_Actividad_Sumativa(_\d+)?\.pdf": [
             "Unidad 2 - Actividad de entrega 1",
-            "Undidad 2 - Actividad de entrega"
+            "Unidad 2 - Actividad de entrega"
         ],
         r"U3_Actividad_Formativa(_\d+)?\.pdf": [
             "Unidad 3 - Actividad formativa"
