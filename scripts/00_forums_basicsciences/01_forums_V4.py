@@ -24,7 +24,7 @@ class CanvasForumManager:
         # Actividades específicas a procesar
         self.actividades_deseadas = [
             'Foro: Desarrollo del trabajo - Escenarios 3, 4 y 5',
-            'Unidad 2 - Actividad de entrega'
+            'Foro: Unidad 2 - Semana 3 y 4'
         ]
         
         self.load_course_data()
