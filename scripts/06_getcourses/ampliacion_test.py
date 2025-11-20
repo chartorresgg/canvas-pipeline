@@ -964,7 +964,7 @@ def flujo_ampliacion_estudiante_individual():
                     due_date_local = due_date - timedelta(hours=5)  # Ajustar a zona horaria Colombia
                     fecha_vencimiento = due_date_local.strftime('%d/%m/%Y %H:%M')
                 
-                # Estado de intentos
+                # Estado de intentosdd
                 estado_intentos = ""
                 if act['intentos_disponibles'] == 'Ilimitado':
                     estado_intentos = "♾️  Ilimitados"
@@ -1163,18 +1163,21 @@ def generar_informe_detallado():
     print(f"🏫 Cursos únicos afectados: {df['curso_id'].nunique()}")
 
 def menu():
-    print("🚀 SISTEMA DE EXTENSIÓN DE ACTIVIDADES CANVAS")
+    print("🚀 Script: Ampliación de actividades a estudiantes")
+    print(" Desarrollado por: Ambientes de Aprendizaje")
+    print(" El Script se encarga de ampliar las actividades de los estudiantes en los cursos de Canvas")
+    print(" Funcionalidades desarrolladas:")
     print("=" * 60)
-    print("✨ NUEVO: Gestión de intentos con detección precisa")
-    print("✨ NUEVO: Consulta de calificaciones por actividad")
-    print("✨ NUEVO: Gestión de fechas del curso")
-    print("✨ NUEVO: Validación de fechas de actividades")
-    print("✨ NUEVO: Fechas automáticas (Sábado → Martes)")
+    print("1. Gestión de intentos con detección precisa")
+    print("2. Consulta de calificaciones por actividad")
+    print("3. Gestión de fechas del curso")
+    print("4. Validación de fechas de actividades")
+    print("5. Fechas automáticas (Sábado → Martes)")
     print("=" * 60)
     
     while True:
-        print("\n🧭 MENÚ DE OPCIONES")
-        print("1️⃣  🆕 Ampliación de actividades a estudiantes")
+        print("\n🧭 Seleccione una opción:")
+        print("1️⃣  Ampliación de actividades a estudiantes")
         print("2️⃣  Generar informe de ampliaciones")
         print("3️⃣  Salir")
 
