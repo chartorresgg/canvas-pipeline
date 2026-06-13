@@ -9,6 +9,11 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from canvas_toolkit import config, CanvasClient
 
 init(autoreset=True)
 
@@ -71,13 +76,11 @@ COL_LABELS = {
 
 class CanvasForumManager:
     def __init__(self):
-        self.ACCESS_TOKEN = os.getenv("Access_Token")
-        if not self.ACCESS_TOKEN:
-            print(Fore.RED + "❌ No se encontró el token. Configura la variable 'Access_Token'")
+        if not config.validate():
             sys.exit(1)
 
-        self.API_URL = "https://poli.instructure.com/api/v1"
-        self.HEADERS = {"Authorization": f"Bearer {self.ACCESS_TOKEN}"}
+        self.client = CanvasClient()
+        self.API_URL = config.CANVAS_API_URL.rstrip("/")
         self.resultados: List[Dict] = []
         self.df_cursos = None
         self.course_ids: List[int] = []
@@ -133,7 +136,7 @@ class CanvasForumManager:
     def get_all_group_categories(self, course_id: int) -> Dict[int, str]:
         url = f"{self.API_URL}/courses/{course_id}/group_categories"
         try:
-            r = requests.get(url, headers=self.HEADERS, timeout=10)
+            r = self.client.session.get(url, timeout=10)
             if r.status_code == 200:
                 return {cat["id"]: cat["name"] for cat in r.json()}
         except requests.exceptions.RequestException as e:
@@ -145,7 +148,7 @@ class CanvasForumManager:
             return {}
         url = f"{self.API_URL}/courses/{course_id}/assignments/{assignment_id}"
         try:
-            r = requests.get(url, headers=self.HEADERS, timeout=10)
+            r = self.client.session.get(url, timeout=10)
             if r.status_code == 200:
                 d = r.json()
                 return {
@@ -166,7 +169,7 @@ class CanvasForumManager:
     def get_course_settings(self, course_id: int) -> Dict:
         url = f"{self.API_URL}/courses/{course_id}/settings"
         try:
-            r = requests.get(url, headers=self.HEADERS, timeout=10)
+            r = self.client.session.get(url, timeout=10)
             if r.status_code == 200:
                 d = r.json()
                 return {
@@ -180,7 +183,7 @@ class CanvasForumManager:
     def get_discussion_by_title(self, course_id: int, title: str) -> Optional[Dict]:
         url = f"{self.API_URL}/courses/{course_id}/discussion_topics?per_page=100"
         try:
-            r = requests.get(url, headers=self.HEADERS, timeout=10)
+            r = self.client.session.get(url, timeout=10)
             if r.status_code == 200:
                 for d in r.json():
                     if d.get("title") == title:
@@ -269,7 +272,7 @@ class CanvasForumManager:
     def update_discussion_settings(self, course_id: int, disc_id: int, settings: Dict) -> bool:
         url = f"{self.API_URL}/courses/{course_id}/discussion_topics/{disc_id}"
         try:
-            r = requests.put(url, headers=self.HEADERS, json=settings, timeout=10)
+            r = self.client.session.put(url, json=settings, timeout=10)
             if r.status_code == 200:
                 kv = ", ".join(f"{k}={v}" for k, v in settings.items())
                 print(Fore.YELLOW + f"    ↳ Curso {course_id}: {kv}")
@@ -282,7 +285,7 @@ class CanvasForumManager:
     def update_assignment_settings(self, course_id: int, asgn_id: int, settings: Dict) -> bool:
         url = f"{self.API_URL}/courses/{course_id}/assignments/{asgn_id}"
         try:
-            r = requests.put(url, headers=self.HEADERS, json={"assignment": settings}, timeout=10)
+            r = self.client.session.put(url, json={"assignment": settings}, timeout=10)
             if r.status_code == 200:
                 kv = ", ".join(f"{k}={v}" for k, v in settings.items())
                 print(Fore.YELLOW + f"    ↳ Tarea {asgn_id} / Curso {course_id}: {kv}")
@@ -311,7 +314,7 @@ class CanvasForumManager:
                 course_config = self.get_course_settings(course_id)
 
                 url = f"{self.API_URL}/courses/{course_id}/discussion_topics?per_page=100"
-                r   = requests.get(url, headers=self.HEADERS, timeout=10)
+                r   = self.client.session.get(url, timeout=10)
 
                 if r.status_code != 200:
                     print(Fore.RED + f"❌ Curso {course_id} — HTTP {r.status_code}")
@@ -632,8 +635,8 @@ class CanvasForumManager:
 
             url = f"{self.API_URL}/courses/{course_id}/settings"
             try:
-                r = requests.put(url, headers=self.HEADERS,
-                                 json={"filter_speed_grader_by_student_group": True}, timeout=10)
+                r = self.client.session.put(
+                    url, json={"filter_speed_grader_by_student_group": True}, timeout=10)
                 if r.status_code == 200:
                     activados += 1
                     print(Fore.GREEN + f"  ✅ Curso {course_id}: activado")
@@ -741,7 +744,7 @@ class CanvasForumManager:
             payload = {"rubric_association": {"use_for_grading": action}}
 
             try:
-                r = requests.put(url, headers=self.HEADERS, json=payload, timeout=10)
+                r = self.client.session.put(url, json=payload, timeout=10)
                 if r.status_code == 200:
                     cambios += 1
                     res["use_rubric_for_grading"] = action

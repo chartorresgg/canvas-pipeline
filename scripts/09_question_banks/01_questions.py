@@ -8,33 +8,27 @@ Requisitos:
 - Variable de entorno ACCESS_TOKEN configurada
 """
 
-import os
 import re
 import sys
-import requests
 from pathlib import Path
 from docx import Document
 from bs4 import BeautifulSoup
 from typing import Dict, List, Tuple, Optional
 
-# Configuración de Canvas
-ACCESS_TOKEN = os.getenv('ACCESS_TOKEN')
-API_URL = 'https://poli.instructure.com/api/v1/'
-ACCOUNT_ID = 1
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-HEADERS = {
-    'Authorization': f'Bearer {ACCESS_TOKEN}',
-    'Content-Type': 'application/json'
-}
+from canvas_toolkit import config, CanvasClient
+
+API_URL = config.CANVAS_API_URL
+
 
 class CanvasQuizAutomation:
     def __init__(self):
-        if not ACCESS_TOKEN:
-            print("❌ Error: Variable de entorno ACCESS_TOKEN no configurada")
+        if not config.validate():
             sys.exit(1)
-        
-        self.session = requests.Session()
-        self.session.headers.update(HEADERS)
+
+        self.client = CanvasClient()
+        self.session = self.client.session
     
     def extract_course_id_from_url(self, course_url: str) -> Optional[str]:
         """Extrae el ID del curso de una URL de Canvas"""
