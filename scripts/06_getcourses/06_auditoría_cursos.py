@@ -115,6 +115,87 @@ def obtener_todos_los_cursos(cursos_por_periodo):
     
     return todos_los_cursos
 
+# ---------------------- NUEVA FUNCIÓN: SELECCIÓN DE CURSOS PARA INFORMES ----------------------
+def seleccionar_cursos_para_informe(cursos_por_periodo):
+    """
+    Pregunta al usuario si desea generar el informe para todos los cursos o IDs específicos
+    Retorna una tupla (tipo_seleccion, ids_cursos, cursos_filtrados)
+    - tipo_seleccion: 'todos' o 'especificos'
+    - ids_cursos: lista de IDs si es específico, None si es todos
+    - cursos_filtrados: diccionario con cursos filtrados por período
+    """
+    print("\n🎯 SELECCIÓN DE CURSOS PARA EL INFORME")
+    print("1. Generar informe para TODOS los cursos de todos los períodos")
+    print("2. Generar informe para cursos ESPECÍFICOS (IDs separados por coma)")
+    
+    while True:
+        opcion = input("Seleccione una opción (1-2): ").strip()
+        
+        if opcion == "1":
+            # Retornar todos los cursos
+            total = sum(len(cursos) for cursos in cursos_por_periodo.values())
+            print(f"✅ Se procesarán TODOS los cursos ({total} cursos en total)")
+            return 'todos', None, cursos_por_periodo
+            
+        elif opcion == "2":
+            # Solicitar IDs específicos
+            ids_input = input("\n🔎 Ingrese los IDs de cursos separados por coma: ").strip()
+            
+            if not ids_input:
+                print("❌ Debe ingresar al menos un ID")
+                continue
+            
+            # Procesar IDs
+            ids_solicitados = [i.strip() for i in ids_input.split(",") if i.strip().isdigit()]
+            
+            if not ids_solicitados:
+                print("❌ No se ingresaron IDs válidos")
+                continue
+            
+            # Buscar los cursos en todos los períodos
+            cursos_filtrados = {}
+            cursos_encontrados = []
+            cursos_no_encontrados = []
+            
+            for curso_id in ids_solicitados:
+                encontrado = False
+                for periodo_id, cursos_periodo in cursos_por_periodo.items():
+                    curso = next((c for c in cursos_periodo if str(c['id']) == curso_id), None)
+                    if curso:
+                        if periodo_id not in cursos_filtrados:
+                            cursos_filtrados[periodo_id] = []
+                        cursos_filtrados[periodo_id].append(curso)
+                        cursos_encontrados.append(curso_id)
+                        encontrado = True
+                        break
+                
+                if not encontrado:
+                    cursos_no_encontrados.append(curso_id)
+            
+            # Mostrar resultado de la búsqueda
+            if cursos_encontrados:
+                print(f"\n✅ Cursos encontrados: {len(cursos_encontrados)}")
+                for periodo_id, cursos in cursos_filtrados.items():
+                    print(f"   📘 Período {periodo_id}: {len(cursos)} curso(s)")
+                    for curso in cursos:
+                        print(f"      • ID {curso['id']}: {curso.get('name', 'Sin nombre')}")
+            
+            if cursos_no_encontrados:
+                print(f"\n⚠️ Cursos NO encontrados: {', '.join(cursos_no_encontrados)}")
+            
+            if not cursos_encontrados:
+                print("\n❌ No se encontró ningún curso válido. Intente nuevamente.")
+                continue
+            
+            confirmacion = input("\n¿Desea continuar con estos cursos? (s/N): ").strip().lower()
+            if confirmacion == 's':
+                return 'especificos', ids_solicitados, cursos_filtrados
+            else:
+                print("❌ Operación cancelada")
+                continue
+        else:
+            print("❌ Opción inválida. Intente nuevamente.")
+
 # ---------------------- API CANVAS ----------------------
 class CanvasAPI:
     def __init__(self, api_url, token):
@@ -286,13 +367,21 @@ class CanvasAPI:
         return nombres_str, emails_str
     
 
-# ---------------------- NUEVA FUNCIONALIDAD: INFORME DE ACTIVIDADES MULTI-PERÍODO ----------------------
-def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
+# ---------------------- INFORME DE ACTIVIDADES MULTI-PERÍODO (MODIFICADO) ----------------------
+def generar_informe_actividades_multiperiodo(api, cursos_por_periodo, ids_cursos_filtrar=None):
     """
     Genera un informe Excel con la sumatoria de actividades y ponderaciones por curso
     para múltiples períodos académicos (INCLUYE VERIFICACIÓN DE SUBGRUPOS Y NUEVA INFO)
+    
+    Parámetros:
+    - api: Instancia de CanvasAPI
+    - cursos_por_periodo: Diccionario con cursos organizados por período
+    - ids_cursos_filtrar: Lista de IDs de cursos a procesar (None = todos)
     """
-    logging.info("📊 Generando informe de actividades y ponderaciones para múltiples períodos...")
+    if ids_cursos_filtrar:
+        logging.info(f"📊 Generando informe de actividades para {len(ids_cursos_filtrar)} curso(s) específico(s)...")
+    else:
+        logging.info("📊 Generando informe de actividades y ponderaciones para múltiples períodos...")
     
     informe_data = []
     resumen_por_periodo = []
@@ -309,6 +398,10 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
         total_estudiantes_periodo = 0
         
         for i, curso in enumerate(cursos_periodo, 1):
+            # Filtrar por IDs si se especificaron
+            if ids_cursos_filtrar and str(curso['id']) not in ids_cursos_filtrar:
+                continue
+                
             logging.info(f"📘 Procesando curso {i}/{total_cursos}: {curso.get('name', 'Sin nombre')} (ID: {curso['id']})")
             
             try:
@@ -380,10 +473,10 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
                     'Curso_ID': curso['id'],
                     'Curso_Nombre': curso.get('name', 'Sin nombre'),
                     'Curso_Codigo': curso.get('course_code', 'Sin código'),
-                    'SIS_Course_ID': curso.get('sis_course_id', 'Sin SIS ID'),  # NUEVA COLUMNA
-                    'Nombre_Profesor': nombres_profesores,  # NUEVA COLUMNA
-                    'Email_Profesor': emails_profesores,  # NUEVA COLUMNA
-                    'Estudiantes_Matriculados': cantidad_estudiantes,  # NUEVA COLUMNA
+                    'SIS_Course_ID': curso.get('sis_course_id', 'Sin SIS ID'),
+                    'Nombre_Profesor': nombres_profesores,
+                    'Email_Profesor': emails_profesores,
+                    'Estudiantes_Matriculados': cantidad_estudiantes,
                     'Total_Actividades': cantidad_actividades,
                     'Ponderacion_Maxima': ponderacion_maxima,
                     'Tiene_Subgrupos': tiene_subgrupos,
@@ -401,10 +494,10 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
                     'Curso_ID': curso['id'],
                     'Curso_Nombre': curso.get('name', 'Sin nombre'),
                     'Curso_Codigo': curso.get('course_code', 'Sin código'),
-                    'SIS_Course_ID': curso.get('sis_course_id', 'Sin SIS ID'),  # NUEVA COLUMNA
-                    'Nombre_Profesor': 'Error',  # NUEVA COLUMNA
-                    'Email_Profesor': 'Error',  # NUEVA COLUMNA
-                    'Estudiantes_Matriculados': 0,  # NUEVA COLUMNA
+                    'SIS_Course_ID': curso.get('sis_course_id', 'Sin SIS ID'),
+                    'Nombre_Profesor': 'Error',
+                    'Email_Profesor': 'Error',
+                    'Estudiantes_Matriculados': 0,
                     'Total_Actividades': 0,
                     'Ponderacion_Maxima': 0,
                     'Tiene_Subgrupos': 'ERROR',
@@ -426,8 +519,8 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
             'Total_Cursos': total_cursos,
             'Cursos_Con_Subgrupos': cursos_con_subgrupos,
             'Porcentaje_Con_Subgrupos': round(porcentaje_subgrupos, 2),
-            'Total_Estudiantes': total_estudiantes_periodo,  # NUEVA MÉTRICA
-            'Promedio_Estudiantes': round(promedio_estudiantes_periodo, 2),  # NUEVA MÉTRICA
+            'Total_Estudiantes': total_estudiantes_periodo,
+            'Promedio_Estudiantes': round(promedio_estudiantes_periodo, 2),
             'Total_Actividades': total_actividades_periodo,
             'Total_Ponderacion': total_ponderacion_periodo,
             'Promedio_Actividades': round(promedio_actividades_periodo, 2),
@@ -447,24 +540,29 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
     df_resumen_periodos = pd.DataFrame(resumen_por_periodo)
     
     # Estadísticas globales (incluyendo subgrupos y estudiantes)
+    total_cursos_procesados = len(df_informe)
     total_actividades_global = df_informe['Total_Actividades'].sum()
     total_ponderacion_global = df_informe['Ponderacion_Maxima'].sum()
-    total_estudiantes_global = df_informe['Estudiantes_Matriculados'].sum()  # NUEVA ESTADÍSTICA
+    total_estudiantes_global = df_informe['Estudiantes_Matriculados'].sum()
     promedio_actividades_global = df_informe['Total_Actividades'].mean()
     promedio_ponderacion_global = df_informe['Ponderacion_Maxima'].mean()
-    promedio_estudiantes_global = df_informe['Estudiantes_Matriculados'].mean()  # NUEVA ESTADÍSTICA
+    promedio_estudiantes_global = df_informe['Estudiantes_Matriculados'].mean()
     cursos_sin_actividades = len(df_informe[df_informe['Total_Actividades'] == 0])
     cursos_sin_ponderacion = len(df_informe[df_informe['Ponderacion_Maxima'] == 0])
-    cursos_sin_estudiantes = len(df_informe[df_informe['Estudiantes_Matriculados'] == 0])  # NUEVA ESTADÍSTICA
+    cursos_sin_estudiantes = len(df_informe[df_informe['Estudiantes_Matriculados'] == 0])
     cursos_con_subgrupos_global = len(df_informe[df_informe['Tiene_Subgrupos'] == 'SÍ'])
     cursos_sin_subgrupos_global = len(df_informe[df_informe['Tiene_Subgrupos'] == 'NO'])
     cursos_error_subgrupos = len(df_informe[df_informe['Tiene_Subgrupos'] == 'ERROR'])
-    porcentaje_subgrupos_global = (cursos_con_subgrupos_global / total_cursos_global * 100) if total_cursos_global > 0 else 0
+    porcentaje_subgrupos_global = (cursos_con_subgrupos_global / total_cursos_procesados * 100) if total_cursos_procesados > 0 else 0
     
     # Crear archivo Excel con múltiples hojas
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     periodos_str = '_'.join(list(cursos_por_periodo.keys()))
-    nombre_archivo = f"informe_actividades_multiperiodo_{periodos_str}_{timestamp}.xlsx"
+    
+    # Agregar indicador si es filtrado
+    filtro_str = f"_filtrado_{len(informe_data)}_cursos" if ids_cursos_filtrar else ""
+    nombre_archivo = os.path.join(OUTPUT_DIR, f"informe_actividades_multiperiodo_{periodos_str}.xlsx")
+    
     
     with pd.ExcelWriter(nombre_archivo, engine='openpyxl') as writer:
         # Hoja principal con datos detallados
@@ -474,17 +572,20 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
         df_resumen_periodos.to_excel(writer, sheet_name='Resumen_Por_Periodos', index=False)
         
         # Hoja con resumen estadístico global (actualizada con subgrupos y estudiantes)
+        tipo_informe = f"Filtrado ({len(informe_data)} cursos)" if ids_cursos_filtrar else f"Todos ({total_cursos_procesados} cursos)"
+        
         resumen_global_data = {
             'Métrica': [
+                'Tipo de Informe',
                 'Períodos Analizados',
                 'Total Cursos Analizados',
                 'Cursos con SUBGRUPOS',
                 'Cursos sin SUBGRUPOS',
                 'Cursos con ERROR en SUBGRUPOS',
                 'Porcentaje con SUBGRUPOS',
-                'Total Estudiantes Matriculados',  # NUEVA MÉTRICA
-                'Promedio Estudiantes por Curso',  # NUEVA MÉTRICA
-                'Cursos sin Estudiantes',  # NUEVA MÉTRICA
+                'Total Estudiantes Matriculados',
+                'Promedio Estudiantes por Curso',
+                'Cursos sin Estudiantes',
                 'Total Actividades',
                 'Total Ponderación Máxima',
                 'Promedio Actividades por Curso',
@@ -494,15 +595,16 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
                 'Fecha del Informe'
             ],
             'Valor': [
+                tipo_informe,
                 ', '.join(list(cursos_por_periodo.keys())),
-                total_cursos_global,
+                total_cursos_procesados,
                 cursos_con_subgrupos_global,
                 cursos_sin_subgrupos_global,
                 cursos_error_subgrupos,
                 f"{porcentaje_subgrupos_global:.2f}%",
-                total_estudiantes_global,  # NUEVA MÉTRICA
-                round(promedio_estudiantes_global, 2),  # NUEVA MÉTRICA
-                cursos_sin_estudiantes,  # NUEVA MÉTRICA
+                total_estudiantes_global,
+                round(promedio_estudiantes_global, 2),
+                cursos_sin_estudiantes,
                 total_actividades_global,
                 total_ponderacion_global,
                 round(promedio_actividades_global, 2),
@@ -534,7 +636,7 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
                 ]
                 top_ponderacion.to_excel(writer, sheet_name=f'Top10_Pond_P{periodo_id}', index=False)
                 
-                # NUEVA HOJA: Top 10 cursos con más estudiantes del período
+                # Top 10 cursos con más estudiantes del período
                 top_estudiantes = df_periodo.nlargest(10, 'Estudiantes_Matriculados')[
                     ['Curso_Nombre', 'Curso_Codigo', 'SIS_Course_ID', 'Nombre_Profesor', 
                      'Estudiantes_Matriculados', 'Total_Actividades', 'Ponderacion_Maxima', 'Tiene_Subgrupos']
@@ -549,7 +651,7 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
         if not cursos_vacios.empty:
             cursos_vacios.to_excel(writer, sheet_name='Cursos_Sin_Actividades', index=False)
         
-        # NUEVA HOJA: Cursos sin estudiantes matriculados
+        # Cursos sin estudiantes matriculados
         cursos_sin_estudiantes_df = df_informe[df_informe['Estudiantes_Matriculados'] == 0][
             ['Periodo_ID', 'Curso_Nombre', 'Curso_Codigo', 'SIS_Course_ID', 'Nombre_Profesor', 
              'Email_Profesor', 'Total_Actividades', 'Ponderacion_Maxima', 'Tiene_Subgrupos']
@@ -587,7 +689,7 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
         if not cursos_error_subgrupos_df.empty:
             cursos_error_subgrupos_df.to_excel(writer, sheet_name='Cursos_Error_Subgrupos', index=False)
         
-        # NUEVA HOJA: Resumen de profesores (profesores únicos y sus cursos)
+        # Resumen de profesores (profesores únicos y sus cursos)
         profesores_resumen = []
         for _, row in df_informe.iterrows():
             if row['Nombre_Profesor'] and row['Nombre_Profesor'] not in ['Sin profesor asignado', 'Error']:
@@ -614,7 +716,7 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
     logging.info(f"📤 Informe multi-período generado exitosamente: {nombre_archivo}")
     logging.info(f"📊 ESTADÍSTICAS GLOBALES:")
     logging.info(f"   • Períodos analizados: {len(cursos_por_periodo)}")
-    logging.info(f"   • Total cursos: {total_cursos_global}")
+    logging.info(f"   • Total cursos procesados: {total_cursos_procesados}")
     logging.info(f"   • Total estudiantes: {total_estudiantes_global}")
     logging.info(f"   • Promedio estudiantes/curso: {promedio_estudiantes_global:.1f}")
     logging.info(f"   • Cursos con SUBGRUPOS: {cursos_con_subgrupos_global} ({porcentaje_subgrupos_global:.1f}%)")
@@ -625,25 +727,40 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo):
     
     return nombre_archivo
 
-# ---------------------- NUEVA FUNCIONALIDAD: FECHAS Y PONDERACIONES DETALLADAS MULTI-PERÍODO ----------------------
-def generar_informe_fechas_actividades_multiperiodo(api, cursos_por_periodo):
+# ---------------------- INFORME DE FECHAS Y PONDERACIONES DETALLADAS MULTI-PERÍODO (MODIFICADO) ----------------------
+def generar_informe_fechas_actividades_multiperiodo(api, cursos_por_periodo, ids_cursos_filtrar=None):
     """
     Genera un informe Excel con fechas de inicio, vencimiento, bloqueo y ponderaciones 
     de todas las actividades de múltiples períodos
+    
+    Parámetros:
+    - api: Instancia de CanvasAPI
+    - cursos_por_periodo: Diccionario con cursos organizados por período
+    - ids_cursos_filtrar: Lista de IDs de cursos a procesar (None = todos)
     """
-    logging.info("📅 Generando informe detallado de fechas y ponderaciones para múltiples períodos...")
+    if ids_cursos_filtrar:
+        logging.info(f"📅 Generando informe detallado para {len(ids_cursos_filtrar)} curso(s) específico(s)...")
+    else:
+        logging.info("📅 Generando informe detallado de fechas y ponderaciones para múltiples períodos...")
     
     actividades_detalladas = []
     resumen_cursos = []
     resumen_periodos = []
+    total_cursos_procesados = 0
     
     for periodo_id, cursos_periodo in cursos_por_periodo.items():
         logging.info(f"🎓 PROCESANDO PERÍODO {periodo_id} ({len(cursos_periodo)} cursos)")
         
         total_actividades_periodo = 0
         total_ponderacion_periodo = 0
+        cursos_procesados_periodo = 0
         
         for i, curso in enumerate(cursos_periodo, 1):
+            # Filtrar por IDs si se especificaron
+            if ids_cursos_filtrar and str(curso['id']) not in ids_cursos_filtrar:
+                continue
+            
+            cursos_procesados_periodo += 1
             logging.info(f"📘 Procesando curso {i}/{len(cursos_periodo)}: {curso.get('name', 'Sin nombre')} (ID: {curso['id']})")
             
             try:
@@ -726,13 +843,14 @@ def generar_informe_fechas_actividades_multiperiodo(api, cursos_por_periodo):
                 })
         
         # Resumen del período
+        total_cursos_procesados += cursos_procesados_periodo
         resumen_periodos.append({
             'Periodo_ID': periodo_id,
-            'Total_Cursos': len(cursos_periodo),
+            'Total_Cursos': cursos_procesados_periodo,
             'Total_Actividades': total_actividades_periodo,
             'Total_Ponderacion': total_ponderacion_periodo,
-            'Promedio_Actividades_Por_Curso': round(total_actividades_periodo / len(cursos_periodo), 2) if len(cursos_periodo) > 0 else 0,
-            'Promedio_Ponderacion_Por_Curso': round(total_ponderacion_periodo / len(cursos_periodo), 2) if len(cursos_periodo) > 0 else 0
+            'Promedio_Actividades_Por_Curso': round(total_actividades_periodo / cursos_procesados_periodo, 2) if cursos_procesados_periodo > 0 else 0,
+            'Promedio_Ponderacion_Por_Curso': round(total_ponderacion_periodo / cursos_procesados_periodo, 2) if cursos_procesados_periodo > 0 else 0
         })
         
         logging.info(f"🏁 PERÍODO {periodo_id} COMPLETADO:")
@@ -753,7 +871,10 @@ def generar_informe_fechas_actividades_multiperiodo(api, cursos_por_periodo):
     # Generar archivo Excel
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     periodos_str = '_'.join(list(cursos_por_periodo.keys()))
-    nombre_archivo = f"informe_fechas_ponderaciones_multiperiodo_{periodos_str}_{timestamp}.xlsx"
+    
+    # Agregar indicador si es filtrado
+    filtro_str = f"_filtrado_{total_cursos_procesados}_cursos" if ids_cursos_filtrar else ""
+    nombre_archivo = os.path.join(OUTPUT_DIR, f"informe_actividades.xlsx")
     
     with pd.ExcelWriter(nombre_archivo, engine='openpyxl') as writer:
         # Hoja principal con todas las actividades detalladas
@@ -766,8 +887,11 @@ def generar_informe_fechas_actividades_multiperiodo(api, cursos_por_periodo):
         df_resumen_periodos.to_excel(writer, sheet_name='Resumen_Por_Periodos', index=False)
         
         # Hoja con estadísticas globales
+        tipo_informe = f"Filtrado ({total_cursos_procesados} cursos)" if ids_cursos_filtrar else f"Todos ({total_cursos_procesados} cursos)"
+        
         estadisticas_data = {
             'Métrica': [
+                'Tipo de Informe',
                 'Períodos Analizados',
                 'Total Cursos Analizados',
                 'Total Actividades Globales',
@@ -779,14 +903,15 @@ def generar_informe_fechas_actividades_multiperiodo(api, cursos_por_periodo):
                 'Fecha del Informe'
             ],
             'Valor': [
+                tipo_informe,
                 ', '.join(list(cursos_por_periodo.keys())),
-                total_cursos_global,
+                total_cursos_procesados,
                 total_actividades_global,
                 total_ponderacion_global,
                 actividades_con_fecha_vencimiento,
                 actividades_sin_ponderacion,
-                round(total_actividades_global / total_cursos_global, 2) if total_cursos_global > 0 else 0,
-                round(total_ponderacion_global / total_cursos_global, 2) if total_cursos_global > 0 else 0,
+                round(total_actividades_global / total_cursos_procesados, 2) if total_cursos_procesados > 0 else 0,
+                round(total_ponderacion_global / total_cursos_procesados, 2) if total_cursos_procesados > 0 else 0,
                 datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             ]
         }
@@ -837,7 +962,7 @@ def generar_informe_fechas_actividades_multiperiodo(api, cursos_por_periodo):
     logging.info(f"📤 Informe detallado multi-período generado: {nombre_archivo}")
     logging.info(f"📊 RESUMEN DEL INFORME GLOBAL:")
     logging.info(f"   • Períodos analizados: {len(cursos_por_periodo)}")
-    logging.info(f"   • Total cursos procesados: {total_cursos_global}")
+    logging.info(f"   • Total cursos procesados: {total_cursos_procesados}")
     logging.info(f"   • Total actividades procesadas: {total_actividades_global}")
     logging.info(f"   • Total ponderación global: {total_ponderacion_global} puntos")
     logging.info(f"   • Actividades con fecha de vencimiento: {actividades_con_fecha_vencimiento}")
@@ -1001,11 +1126,14 @@ def mostrar_resumen_periodos(cursos_por_periodo):
         total_cursos += len(cursos)
     print(f"  🎯 TOTAL: {total_cursos} cursos en {len(cursos_por_periodo)} período(s)")
 
+OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data')
+
 # ---------------------- FUNCIÓN PRINCIPAL MEJORADA ----------------------
 def main():
     setup_logging()
     script_dir = os.path.dirname(os.path.abspath(__file__))
     default_csv_path = os.path.join(script_dir, 'activitiesmaster.csv')
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
 
     parser = argparse.ArgumentParser(description="Canvas LMS - Actualización masiva de fechas de actividades (Multi-Período)")
     parser.add_argument('--csv', type=str, required=False, default=default_csv_path, help='Ruta al archivo CSV de actividades')
@@ -1042,8 +1170,8 @@ def main():
         print("3. Aplicar fechas a TODOS los cursos de UN período específico")
         print("4. Cambiar/Agregar períodos académicos")
         print("5. Exportar log de cambios a Excel")
-        print("6. 📊 Generar informe de actividades (todos los períodos)")
-        print("7. 📅 Generar informe detallado de fechas y ponderaciones (todos los períodos)")
+        print("6. 📊 Generar informe de actividades (con opción de filtrar por IDs)")
+        print("7. 📅 Generar informe detallado de fechas y ponderaciones (con opción de filtrar por IDs)")
         print("8. 📋 Ver resumen de períodos cargados")
         print("9. Salir")
         
@@ -1135,30 +1263,46 @@ def main():
                 df_log = pd.DataFrame(log_total)
                 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
                 periodos_str = '_'.join(list(cursos_por_periodo.keys()))
-                nombre_archivo = f"log_actualizacion_multiperiodo_{periodos_str}_{timestamp}.xlsx"
+                nombre_archivo = os.path.join(OUTPUT_DIR, f"log_actualizacion_multiperiodo_{periodos_str}_{timestamp}.xlsx")
                 df_log.to_excel(nombre_archivo, index=False)
                 logging.info(f"📤 Log exportado a {nombre_archivo}")
                 print(f"✅ Log de cambios exportado: {nombre_archivo}")
                 
         elif opcion == "6":
-            # Generar informe de actividades
+            # Generar informe de actividades CON OPCIÓN DE FILTRAR
             if not cursos_por_periodo or total_cursos == 0:
                 logging.warning("⚠️ No hay cursos cargados. Primero configure los períodos académicos.")
             else:
                 try:
-                    nombre_archivo = generar_informe_actividades_multiperiodo(api, cursos_por_periodo)
-                    print(f"\n✅ Informe de actividades generado exitosamente: {nombre_archivo}")
+                    # Solicitar selección de cursos
+                    tipo_seleccion, ids_filtrar, cursos_filtrados = seleccionar_cursos_para_informe(cursos_por_periodo)
+                    
+                    if tipo_seleccion:
+                        nombre_archivo = generar_informe_actividades_multiperiodo(
+                            api, 
+                            cursos_filtrados, 
+                            ids_filtrar
+                        )
+                        print(f"\n✅ Informe de actividades generado exitosamente: {nombre_archivo}")
                 except Exception as e:
                     logging.error(f"❌ Error al generar el informe: {str(e)}")
                     
         elif opcion == "7":
-            # Generar informe detallado de fechas y ponderaciones
+            # Generar informe detallado de fechas y ponderaciones CON OPCIÓN DE FILTRAR
             if not cursos_por_periodo or total_cursos == 0:
                 logging.warning("⚠️ No hay cursos cargados. Primero configure los períodos académicos.")
             else:
                 try:
-                    nombre_archivo = generar_informe_fechas_actividades_multiperiodo(api, cursos_por_periodo)
-                    print(f"\n✅ Informe detallado generado exitosamente: {nombre_archivo}")
+                    # Solicitar selección de cursos
+                    tipo_seleccion, ids_filtrar, cursos_filtrados = seleccionar_cursos_para_informe(cursos_por_periodo)
+                    
+                    if tipo_seleccion:
+                        nombre_archivo = generar_informe_fechas_actividades_multiperiodo(
+                            api, 
+                            cursos_filtrados, 
+                            ids_filtrar
+                        )
+                        print(f"\n✅ Informe detallado generado exitosamente: {nombre_archivo}")
                 except Exception as e:
                     logging.error(f"❌ Error al generar el informe detallado: {str(e)}")
                     

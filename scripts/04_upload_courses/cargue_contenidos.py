@@ -22,7 +22,8 @@ API_URL = 'https://poli.instructure.com/api/v1/'
 ACCOUNT_ID = 1
 
 HEADERS = {
-    'Authorization': f'Bearer {ACCESS_TOKEN}'
+    'Authorization': f'Bearer {ACCESS_TOKEN}',
+    "User-Agent": "Ampliación de Actividades/1.0.0"
 }
 
 # ---------------------- CONFIGURACIÓN DINÁMICA DEL ZIP ----------------------
@@ -30,14 +31,14 @@ HEADERS = {
 print(Fore.YELLOW + "\nIngrese el NOMBRE del archivo .ZIP (sin extensión):")
 nombre_zip = input("Nombre del archivo ZIP: ").strip()
 
-base_path = r'C:\Users\ceguzman\Documents'
+base_path = r'C:\Users\Charlie\Documents'
 zip_file_path = os.path.join(base_path, f"{nombre_zip}.zip")
 temp_extract_folder = os.path.join(base_path, f"{nombre_zip}_temp")
 
 if not os.path.isfile(zip_file_path):
     raise FileNotFoundError(Fore.RED + f"❌ No se encontró el archivo: {zip_file_path}")
 
-plantilla_excel_path = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_upload_courses\templates_aulasmaster.xlsx'
+plantilla_excel_path = r'C:\Users\Charlie\OneDrive - Politécnico Grancolombiano\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_upload_courses\templates_aulasmaster.xlsx'
 
 # ---------------------- FUNCIONES ----------------------
 
@@ -487,8 +488,8 @@ def actualizar_pagina_material_trabajo(course_id, page_url, archivos_ids):
 import re
 
 def actualizar_front_del_curso(course_id, nombre_curso):
-    ruta_excel = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_upload_courses\GM_ESC562.xlsx'
-    ruta_html = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_upload_courses\course_front.html'
+    ruta_excel = r'C:\Users\Charlie\OneDrive - Politécnico Grancolombiano\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_upload_courses\GM_ESC562.xlsx'
+    ruta_html = r'C:\Users\Charlie\OneDrive - Politécnico Grancolombiano\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_upload_courses\course_front.html'
 
     with open(ruta_html, 'r', encoding='utf-8') as f:
         template_html = f.read()

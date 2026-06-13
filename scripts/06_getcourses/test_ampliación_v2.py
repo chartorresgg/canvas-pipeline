@@ -1,0 +1,1850 @@
+import csv
+import requests
+import os
+import pandas as pd
+from datetime import datetime, timedelta
+from collections import defaultdict
+
+# ---------------------- CONFIGURACIÓN BASE ----------------------
+Access_Token = os.getenv('Access_Token')
+API_URL      = 'https://poli.instructure.com/api/v1/'
+ACCOUNT_ID   = "1"
+HEADERS      = {
+    "Authorization": f"Bearer {Access_Token}",
+    "User-Agent":    "Ampliacion de Actividades/0.2.3"
+}
+
+log_ampliaciones = []
+
+# Días hacia adelante que se consideran "próximas a vencer".
+# Con UMBRAL=1: un lunes amplía lo que vence el martes o antes.
+UMBRAL_DIAS_PROXIMAS = 1
+
+# ==================== SISTEMA DE CACHÉ ====================
+
+_cache_fechas_cursos   = {}
+_cache_quiz_settings   = {}
+_cache_overrides_curso = {}
+_cache_submissions     = {}
+
+def limpiar_cache():
+    global _cache_fechas_cursos, _cache_quiz_settings, _cache_overrides_curso, _cache_submissions
+    _cache_fechas_cursos   = {}
+    _cache_quiz_settings   = {}
+    _cache_overrides_curso = {}
+    _cache_submissions     = {}
+
+
+# ==================== FUNCIONES BÁSICAS ====================
+
+def extraer_nombre_curso(nombre_completo):
+    if '/' in nombre_completo:
+        return nombre_completo.rsplit('/', 1)[-1].strip()
+    return nombre_completo
+
+
+# ==================== CACHÉ: FECHAS, QUIZ SETTINGS, OVERRIDES ====================
+
+def obtener_fechas_curso(course_id):
+    """
+    Obtiene fechas de inicio/fin del curso y su término.
+    Incluye 'course_name' (nombre corto del curso) en el resultado.
+    """
+    if course_id in _cache_fechas_cursos:
+        return _cache_fechas_cursos[course_id]
+    url    = f"{API_URL}courses/{course_id}"
+    params = {"include": ["term"]}
+    try:
+        response = requests.get(url, headers=HEADERS, params=params, timeout=10)
+        if response.status_code == 200:
+            course_data = response.json()
+            term = course_data.get('term') or {}
+            fechas = {
+                'course_name':   extraer_nombre_curso(course_data.get('name', f'Curso {course_id}')),
+                'course_start_at': course_data.get('start_at'),
+                'course_end_at':   course_data.get('end_at'),
+                'term_start_at':   term.get('start_at'),
+                'term_end_at':     term.get('end_at'),
+                'term_name':       term.get('name', 'N/A'),
+                'term':            term,
+                'restrict_enrollments_to_course_dates': course_data.get(
+                    'restrict_enrollments_to_course_dates', False)
+            }
+            _cache_fechas_cursos[course_id] = fechas
+            return fechas
+        print(f"❌ Error al obtener fechas del curso {course_id}: {response.status_code}")
+        return None
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error de conexión: {e}")
+        return None
+
+def obtener_quiz_settings(course_id, quiz_id):
+    cache_key = f"{course_id}_{quiz_id}"
+    if cache_key in _cache_quiz_settings:
+        return _cache_quiz_settings[cache_key]
+    try:
+        response = requests.get(
+            f"{API_URL}courses/{course_id}/quizzes/{quiz_id}", headers=HEADERS, timeout=10)
+        if response.status_code == 200:
+            settings = response.json()
+            _cache_quiz_settings[cache_key] = settings
+            return settings
+    except requests.exceptions.RequestException:
+        pass
+    return None
+
+def obtener_overrides_curso(course_id):
+    if course_id in _cache_overrides_curso:
+        return _cache_overrides_curso[course_id]
+    url    = f"{API_URL}courses/{course_id}/assignments"
+    params = {"include": ["overrides", "all_dates"], "per_page": 100}
+    overrides_dict = {}
+    try:
+        while url:
+            response = requests.get(url, headers=HEADERS, params=params, timeout=10)
+            if response.status_code == 200:
+                for assignment in response.json():
+                    if 'overrides' in assignment:
+                        overrides_dict[assignment['id']] = assignment['overrides']
+                url    = response.links['next']['url'] if 'next' in response.links else None
+                params = {}
+            else:
+                break
+        _cache_overrides_curso[course_id] = overrides_dict
+        return overrides_dict
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error al obtener overrides: {e}")
+        return {}
+
+
+# ==================== OVERRIDE DIRECTO (FUENTE CANÓNICA) ====================
+
+def obtener_override_del_estudiante(course_id, assignment_id, student_id):
+    url = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/overrides"
+    try:
+        response = requests.get(url, headers=HEADERS, timeout=10)
+        if response.status_code == 200:
+            for override in response.json():
+                if student_id in override.get('student_ids', []):
+                    return override
+        elif response.status_code not in (404,):
+            print(f"⚠️  Error al consultar override ({response.status_code})")
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error de conexión al consultar override: {e}")
+    return None
+
+
+# ==================== SUBMISSIONS DEL ESTUDIANTE ====================
+
+def obtener_submissions_estudiante_bulk(course_id, student_id):
+    cache_key = f"bulk_{course_id}_{student_id}"
+    if cache_key in _cache_submissions:
+        return _cache_submissions[cache_key]
+    url    = f"{API_URL}courses/{course_id}/students/submissions"
+    params = {"student_ids[]": student_id, "include[]": ["submission_comments"], "per_page": 100}
+    submissions_map = {}
+    try:
+        while url:
+            response = requests.get(url, headers=HEADERS, params=params, timeout=15)
+            if response.status_code == 200:
+                for sub in response.json():
+                    submissions_map[sub['assignment_id']] = sub
+                url    = response.links['next']['url'] if 'next' in response.links else None
+                params = {}
+            elif response.status_code == 401:
+                print("❌ Sin autorización para obtener submissions.")
+                break
+            else:
+                print(f"⚠️  Error obteniendo submissions: {response.status_code}")
+                break
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error de conexión: {e}")
+    _cache_submissions[cache_key] = submissions_map
+    return submissions_map
+
+def obtener_submission_individual(course_id, assignment_id, student_id):
+    cache_key = f"{course_id}_{assignment_id}_{student_id}"
+    if cache_key in _cache_submissions:
+        return _cache_submissions[cache_key]
+    url = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/submissions/{student_id}"
+    try:
+        response = requests.get(url, headers=HEADERS, timeout=10)
+        if response.status_code == 200:
+            sub = response.json()
+            _cache_submissions[cache_key] = sub
+            return sub
+        elif response.status_code == 404:
+            sub = {'attempt': 0, 'extra_attempts': 0,
+                   'workflow_state': 'unsubmitted', 'score': None, 'grade': None}
+            _cache_submissions[cache_key] = sub
+            return sub
+    except requests.exceptions.RequestException:
+        pass
+    return None
+
+
+# ==================== HELPERS DE CALIFICACIÓN ====================
+
+def _formatear_estado_entrega(workflow_state):
+    estados = {
+        'unsubmitted':    '⬜ No entregada',
+        'submitted':      '📨 Entregada (pendiente)',
+        'graded':         '✅ Calificada',
+        'pending_review': '⏳ Pendiente de revisión',
+        'excused':        '🔵 Eximida',
+        'deleted':        '🗑️  Eliminada',
+    }
+    return estados.get(workflow_state, f'❓ {workflow_state}')
+
+def _formatear_calificacion_display(submission, points_possible):
+    if not submission:
+        return "   📊 Calificación: No disponible"
+    estado = _formatear_estado_entrega(submission.get('workflow_state', 'unsubmitted'))
+    score  = submission.get('score')
+    grade  = submission.get('grade')
+    lineas = [f"   📊 Estado:   {estado}"]
+    if score is not None:
+        pts = points_possible or 0
+        if pts > 0:
+            pct = (score / pts) * 100
+            lineas.append(f"   📊 Puntaje:  {score} / {pts}  ({pct:.1f}%)")
+            barra = "█" * int(pct / 10) + "░" * (10 - int(pct / 10))
+            lineas.append(f"   📊 Progreso: [{barra}]")
+        else:
+            lineas.append(f"   📊 Puntaje:  {score} pts")
+        if grade and str(grade) != str(score):
+            lineas.append(f"   📊 Nota:     {grade}")
+    else:
+        if submission.get('workflow_state') == 'graded':
+            lineas.append("   📊 Sin puntaje numérico")
+            if grade:
+                lineas.append(f"   📊 Nota:     {grade}")
+        else:
+            lineas.append("   📊 Sin calificar aún")
+    return "\n".join(lineas)
+
+def mostrar_fechas_curso(fechas_curso):
+    print("\n📅 FECHAS DEL CURSO/TÉRMINO:")
+    print("=" * 62)
+    if fechas_curso['term_name'] != 'N/A':
+        print(f"📚 Término: {fechas_curso['term_name']}")
+    def fmt(iso):
+        if iso:
+            return datetime.fromisoformat(iso.replace('Z', '+00:00')).strftime('%d/%m/%Y %H:%M')
+        return "No definido"
+    print(f"🟢 Inicio término: {fmt(fechas_curso['term_start_at'])}")
+    print(f"🔴 Fin término:    {fmt(fechas_curso['term_end_at'])}")
+    print(f"🟢 Inicio curso:   {fmt(fechas_curso['course_start_at'])}")
+    print(f"🔴 Fin curso:      {fmt(fechas_curso['course_end_at'])}")
+    if fechas_curso['restrict_enrollments_to_course_dates']:
+        print("⚠️  Inscripciones restringidas a fechas del curso")
+    print("=" * 62)
+
+
+# ==================== ESTADO DE FECHAS ====================
+
+def _calcular_estado_fecha(due_at_local, tiene_override_personal=False):
+    """
+    Evalúa el estado temporal de una actividad respecto al momento actual.
+
+    Estados: VENCIDA | PROXIMA | ACTIVA | SIN_FECHA
+    'urgente' = True cuando el estado es VENCIDA o PROXIMA.
+    El campo 'tiene_override' indica si el estudiante ya tiene una extensión personal.
+    """
+    if due_at_local is None:
+        return {'estado': 'SIN_FECHA', 'emoji': '⚫',
+                'label': 'Sin fecha', 'urgente': False,
+                'tiene_override': tiene_override_personal}
+
+    ahora = datetime.now()
+    due   = (due_at_local.replace(tzinfo=None)
+             if hasattr(due_at_local, 'tzinfo') and due_at_local.tzinfo
+             else due_at_local)
+
+    limite_proximas = (ahora + timedelta(days=UMBRAL_DIAS_PROXIMAS)).replace(
+        hour=23, minute=59, second=59)
+
+    if due < ahora:
+        dias = (ahora - due).days
+        return {'estado': 'VENCIDA', 'emoji': '🔴',
+                'label': f'Venció hace {dias}d' if dias > 0 else 'Venció hoy',
+                'urgente': True, 'tiene_override': tiene_override_personal}
+    elif due <= limite_proximas:
+        horas = int((due - ahora).total_seconds() / 3600)
+        return {'estado': 'PROXIMA', 'emoji': '🟡',
+                'label': f'Vence en {horas}h' if horas > 0 else 'Vence muy pronto',
+                'urgente': True, 'tiene_override': tiene_override_personal}
+    else:
+        dias = (due - ahora).days
+        return {'estado': 'ACTIVA', 'emoji': '🟢',
+                'label': f'Vence en {dias}d',
+                'urgente': False, 'tiene_override': tiene_override_personal}
+
+
+def mostrar_actividades_por_estado(actividades, student_name, course_name):
+    grupos = {'VENCIDA': [], 'PROXIMA': [], 'ACTIVA': [], 'SIN_FECHA': []}
+    for act in actividades:
+        estado = _calcular_estado_fecha(
+            act.get('due_at_local'), act.get('tiene_override_personal', False))
+        act = dict(act)
+        act['_estado'] = estado
+        grupos[estado['estado']].append(act)
+
+    print(f"\n{'═'*62}")
+    print(f"  📊 ESTADO DE ACTIVIDADES — {course_name[:35]}")
+    print(f"{'═'*62}")
+    print(f"  👤 {student_name}   |   🕐 {datetime.now().strftime('%d/%m/%Y %H:%M')}")
+
+    CONFIG = [
+        ('VENCIDA',   '🔴 VENCIDAS',              f'(requieren extensión)'),
+        ('PROXIMA',   '🟡 PRÓXIMAS A VENCER',      f'(≤{UMBRAL_DIAS_PROXIMAS} día(s))'),
+        ('ACTIVA',    '🟢 ACTIVAS',                ''),
+        ('SIN_FECHA', '⚫ SIN FECHA',              ''),
+    ]
+    contador = 1
+    idx_map  = {}
+    for estado_key, titulo, subtitulo in CONFIG:
+        grupo = grupos[estado_key]
+        print(f"\n  {'─'*58}")
+        print(f"  {titulo} ({len(grupo)})  {subtitulo}")
+        print(f"  {'─'*58}")
+        if not grupo:
+            print("    (ninguna)")
+            continue
+        for act in grupo:
+            estado         = act['_estado']
+            override_badge = '🔵 Con override' if estado['tiene_override'] else '              '
+            nombre_fmt     = (act['name'][:37] + '…') if len(act['name']) > 39 else act['name']
+            print(f"  {contador:3}. {nombre_fmt:<40} {estado['label']:<18} {override_badge}")
+            idx_map[contador] = act
+            contador += 1
+
+    print(f"\n{'═'*62}")
+    return grupos, idx_map
+
+
+def flujo_ver_estado_actividades():
+    """[Opción 6] Vista de solo lectura: estado temporal de actividades por estudiante."""
+    print("\n" + "=" * 62)
+    print("  📊 VER ESTADO DE ACTIVIDADES — MODO CONSULTA")
+    print("=" * 62)
+
+    sis_id = input("\n👤 Ingrese el SIS_ID del estudiante: ").strip()
+    if not sis_id:
+        print("❌ SIS_ID requerido.")
+        return
+
+    estudiante_info = obtener_estudiante_por_sis_id(sis_id)
+    if not estudiante_info:
+        return
+
+    print(f"\n✅ Estudiante: {estudiante_info['name']}  (Canvas ID: {estudiante_info['id']})")
+
+    cursos_raw = obtener_cursos_estudiante(estudiante_info['id'])
+    if not cursos_raw:
+        print("❌ No se encontraron cursos activos.")
+        return
+
+    cursos_numerados  = []
+    cursos_por_termino = defaultdict(list)
+    for curso in cursos_raw:
+        term = curso.get('term') or {}
+        curso['term_name'] = term.get('name', 'Sin término')
+        curso['name']      = extraer_nombre_curso(curso['name'])
+        cursos_por_termino[curso['term_name']].append(curso)
+
+    print(f"\n📚 CURSOS ACTIVOS ({len(cursos_raw)}):")
+    idx = 1
+    for termino in sorted(cursos_por_termino.keys()):
+        print(f"\n  📅 {termino}")
+        for curso in cursos_por_termino[termino]:
+            print(f"    {idx}. {curso['name']}  (ID: {curso['id']})")
+            cursos_numerados.append(curso)
+            idx += 1
+
+    sel = input("\nNúmero(s) de curso(s) separados por coma, o 'todos': ").strip()
+    if sel.lower() in ('todos', 'all'):
+        cursos_a_consultar = cursos_numerados
+    else:
+        try:
+            cursos_a_consultar = [cursos_numerados[int(x.strip()) - 1]
+                                  for x in sel.split(',')]
+        except (ValueError, IndexError):
+            print("❌ Selección inválida.")
+            return
+
+    resumen_global = {'VENCIDA': 0, 'PROXIMA': 0, 'ACTIVA': 0, 'SIN_FECHA': 0}
+    for curso in cursos_a_consultar:
+        print(f"\n🔍 Consultando: {curso['name']}...")
+        actividades = obtener_actividades_con_datos_completos(curso['id'], estudiante_info['id'])
+        if not actividades:
+            print("   ⚠️  Sin actividades quiz.")
+            continue
+        grupos, _ = mostrar_actividades_por_estado(
+            actividades, estudiante_info['name'], curso['name'])
+        for k in resumen_global:
+            resumen_global[k] += len(grupos.get(k, []))
+
+    if len(cursos_a_consultar) > 1:
+        print(f"\n{'═'*62}")
+        print("  📋 RESUMEN GLOBAL")
+        total_urgentes = resumen_global['VENCIDA'] + resumen_global['PROXIMA']
+        print(f"  🔴 Vencidas:          {resumen_global['VENCIDA']}")
+        print(f"  🟡 Próximas a vencer: {resumen_global['PROXIMA']}")
+        print(f"  🟢 Activas:           {resumen_global['ACTIVA']}")
+        print(f"  ⚫ Sin fecha:         {resumen_global['SIN_FECHA']}")
+        print(f"  ⚡ Total urgentes:    {total_urgentes}")
+        print(f"{'═'*62}")
+
+    urgentes = resumen_global['VENCIDA'] + resumen_global['PROXIMA']
+    if urgentes:
+        print(f"\n💡 {urgentes} actividad(es) urgente(s). Use la Opción 4 o 5 para ampliar.")
+
+
+# ==================== REVERTIR / ELIMINAR EXTENSIÓN ====================
+
+def obtener_overrides_activos_estudiante(course_id, student_id):
+    url    = f"{API_URL}courses/{course_id}/assignments"
+    params = {"include": ["overrides"], "per_page": 100}
+    resultado = []
+    try:
+        while url:
+            response = requests.get(url, headers=HEADERS, params=params, timeout=10)
+            if response.status_code == 200:
+                for assignment in response.json():
+                    for override in assignment.get('overrides', []):
+                        if student_id in override.get('student_ids', []):
+                            resultado.append({
+                                'assignment_id':      assignment['id'],
+                                'assignment_name':    assignment['name'],
+                                'override_id':        override['id'],
+                                'override_due_at':    override.get('due_at'),
+                                'override_unlock_at': override.get('unlock_at'),
+                                'override_lock_at':   override.get('lock_at'),
+                                'points_possible':    assignment.get('points_possible', 0),
+                                'submission_types':   assignment.get('submission_types', []),
+                            })
+                url    = response.links['next']['url'] if 'next' in response.links else None
+                params = {}
+            else:
+                print(f"❌ Error al obtener actividades: {response.status_code}")
+                break
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error de conexión: {e}")
+    return resultado
+
+def eliminar_override(course_id, assignment_id, override_id, assignment_name, estudiante_info):
+    url = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/overrides/{override_id}"
+    try:
+        response = requests.delete(url, headers=HEADERS, timeout=10)
+        if response.status_code in (200, 204):
+            print(f"✅ Override eliminado: '{assignment_name}'")
+            _cache_overrides_curso.pop(course_id, None)
+            log_ampliaciones.append({
+                "curso_id":             course_id,
+                "estudiante_canvas_id": estudiante_info['id'],
+                "estudiante_sis_id":    estudiante_info.get('sis_user_id', 'N/A'),
+                "estudiante_nombre":    estudiante_info['name'],
+                "actividad_id":         assignment_id,
+                "actividad_nombre":     assignment_name,
+                "fecha_inicio":         "N/A (eliminado)",
+                "fecha_fin":            "N/A (eliminado)",
+                "fecha_procesado":      datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "accion":               "override_eliminado",
+            })
+            return True
+        print(f"❌ Error ({response.status_code}): {response.text}")
+        return False
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error de conexión: {e}")
+        return False
+
+def flujo_revertir_extension_estudiante():
+    """[Opción 7] Elimina overrides activos de un estudiante en uno o más cursos."""
+    print("\n" + "=" * 62)
+    print("  🔙 REVERSIÓN DE EXTENSIONES — ESTUDIANTE INDIVIDUAL")
+    print("=" * 62)
+
+    sis_id = input("\n👤 Ingrese el SIS_ID del estudiante: ").strip()
+    if not sis_id:
+        print("❌ SIS_ID requerido.")
+        return
+
+    estudiante_info = obtener_estudiante_por_sis_id(sis_id)
+    if not estudiante_info:
+        return
+
+    print(f"\n✅ Estudiante: {estudiante_info['name']}")
+    cursos_raw = obtener_cursos_estudiante(estudiante_info['id'])
+    if not cursos_raw:
+        print("❌ No se encontraron cursos activos.")
+        return
+
+    cursos_numerados  = []
+    cursos_por_termino = defaultdict(list)
+    for curso in cursos_raw:
+        term = curso.get('term') or {}
+        curso['term_name'] = term.get('name', 'Sin término')
+        curso['name']      = extraer_nombre_curso(curso['name'])
+        cursos_por_termino[curso['term_name']].append(curso)
+
+    print(f"\n📚 CURSOS ACTIVOS ({len(cursos_raw)}):")
+    idx = 1
+    for termino in sorted(cursos_por_termino.keys()):
+        print(f"\n  📅 {termino}")
+        for curso in cursos_por_termino[termino]:
+            print(f"    {idx}. {curso['name']}  (ID: {curso['id']})")
+            cursos_numerados.append(curso)
+            idx += 1
+
+    try:
+        sel       = input("\nNúmero(s) de curso(s) separados por coma: ").strip()
+        cursos_sel = [cursos_numerados[int(x.strip()) - 1] for x in sel.split(',')]
+    except (ValueError, IndexError):
+        print("❌ Selección inválida.")
+        return
+
+    overrides_por_curso = {}
+    for curso in cursos_sel:
+        print(f"\n🔍 Buscando extensiones en: {curso['name']}...")
+        ovs = obtener_overrides_activos_estudiante(curso['id'], estudiante_info['id'])
+        if ovs:
+            overrides_por_curso[curso['id']] = {'curso': curso, 'overrides': ovs}
+        else:
+            print("   📭 Sin extensiones activas.")
+
+    if not overrides_por_curso:
+        print("\n📭 No se encontraron extensiones activas.")
+        return
+
+    def fmt_ov(iso):
+        if iso:
+            return (datetime.fromisoformat(iso.replace('Z', '+00:00'))
+                    - timedelta(hours=5)).strftime('%d/%m/%Y %H:%M')
+        return '—'
+
+    print(f"\n{'═'*62}")
+    print("  📋 EXTENSIONES ACTIVAS")
+    print(f"{'═'*62}")
+
+    contador = 1
+    idx_map  = {}
+    for cid, datos in overrides_por_curso.items():
+        print(f"\n  📘 {datos['curso']['name']}")
+        print(f"  {'─'*58}")
+        for ov in datos['overrides']:
+            nombre_fmt = (ov['assignment_name'][:44] + '…') if len(ov['assignment_name']) > 46 else ov['assignment_name']
+            print(f"  {contador:3}. 📝 {nombre_fmt}")
+            print(f"       🟢 Inicio:      {fmt_ov(ov['override_unlock_at'])}")
+            print(f"       🔴 Vencimiento: {fmt_ov(ov['override_due_at'])}")
+            print(f"       🔒 Cierre:      {fmt_ov(ov['override_lock_at'])}")
+            idx_map[contador] = (cid, datos['curso'], ov)
+            contador += 1
+
+    print(f"\n{'═'*62}")
+    sel2 = input("Seleccione extensiones a ELIMINAR (ej: 1,3) o 'todas': ").strip()
+    seleccionadas = []
+    if sel2.lower() in ('todas', 'all'):
+        seleccionadas = list(idx_map.values())
+    else:
+        try:
+            for n in [int(x.strip()) for x in sel2.split(',')]:
+                if n in idx_map:
+                    seleccionadas.append(idx_map[n])
+                else:
+                    print(f"  ⚠️  Índice {n} fuera de rango.")
+        except ValueError:
+            print("❌ Formato incorrecto.")
+            return
+
+    if not seleccionadas:
+        print("❌ Sin extensiones seleccionadas.")
+        return
+
+    print(f"\n  ⚠️  CONFIRMACIÓN — Esta acción es IRREVERSIBLE")
+    print(f"  👤 {estudiante_info['name']}  |  {len(seleccionadas)} extensión(es) a eliminar")
+    for _, curso, ov in seleccionadas:
+        print(f"     • [{curso['name'][:25]}] {ov['assignment_name'][:35]}")
+
+    if input("\n❓ ¿Confirma la eliminación? (s/n): ").strip().lower() not in (
+            's', 'si', 'sí', 'y', 'yes'):
+        print("❌ Operación cancelada.")
+        return
+
+    ok = fail = 0
+    for cid, curso, ov in seleccionadas:
+        print(f"\n  🗑️  {ov['assignment_name']}")
+        if eliminar_override(cid, ov['assignment_id'], ov['override_id'],
+                             ov['assignment_name'], estudiante_info):
+            ok += 1
+        else:
+            fail += 1
+
+    print(f"\n{'═'*62}")
+    print(f"  ✅ Eliminadas: {ok}  |  ❌ Fallidas: {fail}")
+    print(f"{'═'*62}")
+
+
+# ==================== INTENTOS ====================
+
+def calcular_intentos_disponibles(actividad, submission):
+    allowed     = actividad.get('allowed_attempts') or 0
+    realizados  = (submission.get('attempt') or 0) if submission else 0
+    extras      = (submission.get('extra_attempts') or 0) if submission else 0
+    if allowed < 0:
+        return {'intentos_disponibles': 'Ilimitado', 'intentos_realizados': realizados,
+                'intentos_permitidos': '∞', 'intentos_extras': extras}
+    disponibles = max(0, allowed + extras - realizados)
+    return {'intentos_disponibles': disponibles, 'intentos_realizados': realizados,
+            'intentos_permitidos': allowed, 'intentos_extras': extras}
+
+def agregar_intento_extra(course_id, assignment_id, student_id, intentos_a_agregar=1):
+    submission_actual = obtener_submission_individual(course_id, assignment_id, student_id)
+    if not submission_actual:
+        print("❌ No se pudo obtener la submission actual")
+        return False
+    extras_actuales = submission_actual.get('extra_attempts') or 0
+    nuevos_extras   = extras_actuales + intentos_a_agregar
+    try:
+        resp_a = requests.get(f"{API_URL}courses/{course_id}/assignments/{assignment_id}",
+                              headers=HEADERS, timeout=10)
+        if resp_a.status_code != 200:
+            print("❌ No se pudo obtener info de la actividad")
+            return False
+        quiz_id = resp_a.json().get('quiz_id')
+        if quiz_id:
+            url      = f"{API_URL}courses/{course_id}/quizzes/{quiz_id}/extensions"
+            payload  = {"quiz_extensions": [{"user_id": student_id, "extra_attempts": intentos_a_agregar}]}
+            response = requests.post(url, headers=HEADERS, json=payload, timeout=10)
+        else:
+            url      = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/submissions/{student_id}"
+            payload  = {"submission": {"extra_attempts": nuevos_extras}}
+            response = requests.put(url, headers=HEADERS, json=payload, timeout=10)
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error de conexión: {e}")
+        return False
+    if response.status_code == 200:
+        print(f"✅ {intentos_a_agregar} intento(s) extra(s) agregado(s) → total: {nuevos_extras}")
+        for key in list(_cache_submissions.keys()):
+            if str(student_id) in key and str(assignment_id) in key:
+                del _cache_submissions[key]
+        _cache_submissions.pop(f"bulk_{course_id}_{student_id}", None)
+        log_ampliaciones.append({
+            "curso_id": course_id, "estudiante_canvas_id": student_id,
+            "actividad_id": assignment_id, "accion": "intento_extra_agregado",
+            "intentos_agregados": intentos_a_agregar,
+            "intentos_extras_totales": nuevos_extras,
+            "fecha_procesado": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        })
+        return True
+    print(f"❌ Error al agregar intentos: {response.status_code} — {response.text}")
+    return False
+
+def gestionar_intentos_actividad(course_id, actividad_info, student_id, student_name):
+    if not actividad_info.get('quiz_id'):
+        return True
+    intentos_disp = actividad_info.get('intentos_disponibles', 0)
+    if intentos_disp == 'Ilimitado':
+        print("   ♾️  Intentos ilimitados")
+        return True
+    if intentos_disp > 0:
+        print(f"   ✅ {intentos_disp} intento(s) disponible(s)")
+        return True
+    print(f"   🔴 Sin intentos disponibles  "
+          f"(realizados: {actividad_info.get('intentos_realizados',0)} | "
+          f"permitidos: {actividad_info.get('intentos_permitidos',0)} | "
+          f"extras: {actividad_info.get('intentos_extras',0)})")
+    print("   1. Agregar intentos extras")
+    print("   2. Saltar esta actividad")
+    print("   3. Cancelar")
+    opcion = input("   Seleccione (1/2/3): ").strip()
+    if opcion == '1':
+        while True:
+            try:
+                cantidad = int(input("   ¿Cuántos intentos extras? (1-10): ").strip())
+                if 1 <= cantidad <= 10:
+                    break
+                print("   ⚠️  Entre 1 y 10")
+            except ValueError:
+                print("   ⚠️  Número válido requerido")
+        return agregar_intento_extra(course_id, actividad_info['id'], student_id, cantidad)
+    elif opcion == '2':
+        print("   ⏭️  Saltando...")
+        return False
+    else:
+        print("   🚫 Cancelado")
+        return False
+
+
+# ==================== BULK RETRIEVAL DE ACTIVIDADES ====================
+
+def obtener_actividades_con_datos_completos(course_id, student_id):
+    url    = f"{API_URL}courses/{course_id}/assignments"
+    params = {"include": ["overrides"], "per_page": 100}
+    raw_assignments = []
+    try:
+        while url:
+            response = requests.get(url, headers=HEADERS, params=params, timeout=10)
+            if response.status_code == 200:
+                raw_assignments.extend(response.json())
+                url    = response.links['next']['url'] if 'next' in response.links else None
+                params = {}
+            else:
+                print(f"❌ Error al obtener actividades: {response.status_code}")
+                break
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error de conexión: {e}")
+        return []
+
+    raw_quizzes = [a for a in raw_assignments if 'online_quiz' in a.get('submission_types', [])]
+    if not raw_quizzes:
+        return []
+
+    print(f"   🔍 Obteniendo calificaciones ({len(raw_quizzes)} quizzes)...")
+    submissions_map = obtener_submissions_estudiante_bulk(course_id, student_id)
+
+    actividades_completas = []
+    for assignment in raw_quizzes:
+        a_id    = assignment['id']
+        quiz_id = assignment.get('quiz_id')
+
+        allowed_attempts = assignment.get('allowed_attempts', -1)
+        if quiz_id:
+            quiz_settings = obtener_quiz_settings(course_id, quiz_id)
+            if quiz_settings:
+                allowed_attempts = quiz_settings.get('allowed_attempts', allowed_attempts)
+
+        submission = submissions_map.get(a_id)
+        if submission is None:
+            submission = obtener_submission_individual(course_id, a_id, student_id) or {}
+
+        assignment_tmp = dict(assignment)
+        assignment_tmp['allowed_attempts'] = allowed_attempts
+        info_intentos = calcular_intentos_disponibles(assignment_tmp, submission)
+
+        target_due_at = target_unlock_at = target_lock_at = None
+        tiene_override_personal = False
+
+        for override in assignment.get('overrides', []):
+            if student_id in override.get('student_ids', []):
+                target_due_at    = override.get('due_at')
+                target_unlock_at = override.get('unlock_at')
+                target_lock_at   = override.get('lock_at')
+                tiene_override_personal = True
+                break
+
+        if not tiene_override_personal:
+            for date_obj in assignment.get('all_dates', []):
+                if date_obj.get('base'):
+                    target_due_at    = date_obj.get('due_at')
+                    target_unlock_at = date_obj.get('unlock_at')
+                    target_lock_at   = date_obj.get('lock_at')
+                    break
+
+        if target_due_at is None:
+            target_due_at    = assignment.get('due_at')
+            target_unlock_at = assignment.get('unlock_at')
+            target_lock_at   = assignment.get('lock_at')
+
+        due_at_parsed = due_at_local = None
+        if target_due_at:
+            due_at_parsed = datetime.fromisoformat(target_due_at.replace('Z', '+00:00'))
+            due_at_local  = due_at_parsed - timedelta(hours=5)
+
+        actividades_completas.append({
+            'id':                    a_id,
+            'name':                  assignment.get('name'),
+            'due_at':                target_due_at,
+            'due_at_parsed':         due_at_parsed,
+            'due_at_local':          due_at_local,
+            'unlock_at':             target_unlock_at,
+            'lock_at':               target_lock_at,
+            'points_possible':       assignment.get('points_possible', 0),
+            'submission_types':      assignment.get('submission_types', []),
+            'has_overrides':         bool(assignment.get('overrides')),
+            'tiene_override_personal': tiene_override_personal,
+            'quiz_id':               quiz_id,
+            'allowed_attempts':      allowed_attempts,
+            'intentos_disponibles':  info_intentos['intentos_disponibles'],
+            'intentos_realizados':   info_intentos['intentos_realizados'],
+            'intentos_permitidos':   info_intentos['intentos_permitidos'],
+            'intentos_extras':       info_intentos['intentos_extras'],
+            'score':                 submission.get('score'),
+            'grade':                 submission.get('grade'),
+            'workflow_state':        submission.get('workflow_state', 'unsubmitted'),
+            'calificacion_display':  _formatear_calificacion_display(
+                submission, assignment.get('points_possible', 0)),
+        })
+
+    return actividades_completas
+
+
+# ==================== EXTENSIÓN DE ACTIVIDADES ====================
+
+def extender_actividad_estudiante(course_id, assignment_id, student_id, fecha_inicio,
+                                   fecha_fin, assignment_name, estudiante_info):
+    override_existente = obtener_override_del_estudiante(course_id, assignment_id, student_id)
+    payload = {
+        "assignment_override": {
+            "student_ids": [student_id],
+            "title":       f"Extension para {estudiante_info['name']}",
+            "due_at":      fecha_fin,
+            "unlock_at":   fecha_inicio,
+            "lock_at":     fecha_fin
+        }
+    }
+    try:
+        if override_existente:
+            oid      = override_existente['id']
+            url      = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/overrides/{oid}"
+            print(f"   🔄 Override existente (ID: {oid}). Reprogramando...")
+            response = requests.put(url, headers=HEADERS, json=payload, timeout=10)
+            accion   = "actualizada"
+        else:
+            url      = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/overrides"
+            print(f"   ✨ Creando override nuevo...")
+            response = requests.post(url, headers=HEADERS, json=payload, timeout=10)
+            accion   = "creada"
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error de conexión: {e}")
+        return False
+
+    if response.status_code in (200, 201):
+        print(f"✅ Extensión {accion}: '{assignment_name}'")
+        _cache_overrides_curso.pop(course_id, None)
+        log_ampliaciones.append({
+            "curso_id":             course_id,
+            "estudiante_canvas_id": student_id,
+            "estudiante_sis_id":    estudiante_info.get('sis_user_id', 'N/A'),
+            "estudiante_nombre":    estudiante_info['name'],
+            "actividad_id":         assignment_id,
+            "actividad_nombre":     assignment_name,
+            "fecha_inicio":         fecha_inicio,
+            "fecha_fin":            fecha_fin,
+            "fecha_procesado":      datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "accion":               f"extension_fechas_{accion}",
+        })
+        return True
+
+    print(f"❌ Error ({response.status_code}): {response.text}")
+    return False
+
+
+# ==================== FECHAS DEL CURSO ====================
+
+def ampliar_fechas_curso(course_id, nueva_fecha_inicio=None, nueva_fecha_fin=None):
+    payload = {"course": {}}
+    if nueva_fecha_inicio:
+        payload["course"]["start_at"] = (nueva_fecha_inicio.isoformat()
+                                         if isinstance(nueva_fecha_inicio, datetime)
+                                         else nueva_fecha_inicio)
+    if nueva_fecha_fin:
+        payload["course"]["end_at"] = (nueva_fecha_fin.isoformat()
+                                       if isinstance(nueva_fecha_fin, datetime)
+                                       else nueva_fecha_fin)
+    try:
+        response = requests.put(f"{API_URL}courses/{course_id}",
+                                headers=HEADERS, json=payload, timeout=10)
+        if response.status_code == 200:
+            print("✅ Fechas del curso actualizadas")
+            _cache_fechas_cursos.pop(course_id, None)
+            return True
+        print(f"❌ Error ({response.status_code}): {response.text}")
+        return False
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error de conexión: {e}")
+        return False
+
+def validar_fechas_actividad(fecha_inicio_actividad, fecha_fin_actividad, fechas_curso):
+    fecha_curso_fin = None
+    for campo in ('course_end_at', 'term_end_at'):
+        if fechas_curso.get(campo):
+            fecha_curso_fin = datetime.fromisoformat(
+                fechas_curso[campo].replace('Z', '+00:00')).replace(tzinfo=None)
+            break
+    if not fecha_curso_fin:
+        return {'valido': True, 'mensaje': '⚠️  Curso sin fecha de fin definida',
+                'fecha_curso_fin': None}
+    ffa = (fecha_fin_actividad.replace(tzinfo=None)
+           if hasattr(fecha_fin_actividad, 'tzinfo') and fecha_fin_actividad.tzinfo
+           else fecha_fin_actividad)
+    if isinstance(ffa, str):
+        ffa = datetime.fromisoformat(ffa.replace('Z', '+00:00')).replace(tzinfo=None)
+    if ffa > fecha_curso_fin:
+        dias = (ffa - fecha_curso_fin).days
+        return {'valido': False,
+                'mensaje': (f"⚠️  La fecha fin ({ffa.strftime('%d/%m/%Y')}) excede "
+                            f"la del curso ({fecha_curso_fin.strftime('%d/%m/%Y')}) "
+                            f"por {dias} día(s)"),
+                'fecha_curso_fin': fecha_curso_fin}
+    return {'valido': True, 'mensaje': '✅ Fechas dentro del rango del curso',
+            'fecha_curso_fin': fecha_curso_fin}
+
+
+# ==================== PRESETS DE FECHAS ====================
+
+PRESETS_FECHAS = {
+    '1': {'label': 'Sáb → Mar  (inmediato)',        'inicio_dia': 5, 'semanas': 0, 'dias_duracion': 3},
+    '2': {'label': 'Mié → Sáb  (inmediato)',        'inicio_dia': 2, 'semanas': 0, 'dias_duracion': 3},
+    '3': {'label': 'Sáb → Mar  (siguiente semana)', 'inicio_dia': 5, 'semanas': 1, 'dias_duracion': 3},
+}
+
+def _proximo_dia_semana(dia_objetivo, semanas_adicionales=0):
+    hoy = datetime.now()
+    dias_hasta = (dia_objetivo - hoy.weekday()) % 7
+    return (hoy + timedelta(days=dias_hasta + semanas_adicionales * 7)).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+
+def calcular_fechas_preset(preset_key):
+    preset = PRESETS_FECHAS.get(preset_key)
+    if not preset:
+        return None, None
+    fecha_inicio = _proximo_dia_semana(preset['inicio_dia'], preset['semanas'])
+    fecha_fin    = (fecha_inicio + timedelta(days=preset['dias_duracion'])).replace(
+        hour=23, minute=55, second=0)
+    return fecha_inicio, fecha_fin
+
+def solicitar_fechas_extension(fechas_curso=None):
+    print("\n🎯 SELECCIÓN DE FECHAS DE EXTENSIÓN")
+    print("=" * 62)
+    if fechas_curso:
+        for campo, label in (('course_end_at', 'curso'), ('term_end_at', 'término')):
+            if fechas_curso.get(campo):
+                fl = datetime.fromisoformat(fechas_curso[campo].replace('Z', '+00:00'))
+                print(f"⚠️  Fecha límite del {label}: {fl.strftime('%d/%m/%Y %H:%M')}")
+                break
+        print()
+    previews     = {key: calcular_fechas_preset(key) for key in PRESETS_FECHAS}
+    fecha_inicio = fecha_fin = None
+    while fecha_inicio is None:
+        print("  Op  │ Rango                          │ Fechas calculadas")
+        print("  ────┼────────────────────────────────┼─────────────────────────────")
+        for key, (fi, ff) in previews.items():
+            label = PRESETS_FECHAS[key]['label']
+            rango = f"{fi.strftime('%d/%m/%Y')} → {ff.strftime('%d/%m/%Y')}"
+            print(f"  {key}️⃣   │ {label:<30} │ {rango}")
+        print(f"  4️⃣   │ {'Fechas manuales':<30} │ (ingresar manualmente)")
+        print("  ────┴────────────────────────────────┴─────────────────────────────")
+        modo = input("\nSeleccione (1/2/3/4): ").strip()
+        if modo in ('1', '2', '3'):
+            fi_p, ff_p = previews[modo]
+            print(f"\n💡 {PRESETS_FECHAS[modo]['label']}")
+            print(f"   🟢 {fi_p.strftime('%d/%m/%Y')} 00:00  →  🔴 {ff_p.strftime('%d/%m/%Y')} 23:55")
+            if input("¿Confirmar? (s/n): ").strip().lower() in ('s', 'si', 'sí', 'y', 'yes'):
+                fecha_inicio, fecha_fin = fi_p, ff_p
+            else:
+                print("↩️  Volviendo...\n")
+        elif modo == '4':
+            while True:
+                try:
+                    fecha_inicio = datetime.strptime(
+                        input("Fecha inicio (DD/MM/YYYY): ").strip(), "%d/%m/%Y"
+                    ).replace(hour=0, minute=0, second=0)
+                    break
+                except ValueError:
+                    print("❌ Use DD/MM/YYYY")
+            while True:
+                try:
+                    fecha_fin = datetime.strptime(
+                        input("Fecha fin (DD/MM/YYYY): ").strip(), "%d/%m/%Y"
+                    ).replace(hour=23, minute=55, second=0)
+                    break
+                except ValueError:
+                    print("❌ Use DD/MM/YYYY")
+        else:
+            print("❌ Opción no válida.\n")
+    if fechas_curso:
+        validacion = validar_fechas_actividad(fecha_inicio, fecha_fin, fechas_curso)
+        print(f"\n{validacion['mensaje']}")
+        if not validacion['valido']:
+            print("\n⚠️  OPCIONES:")
+            print("1. Usar estas fechas de todas formas")
+            print("2. Ajustar las fechas")
+            print("3. Ampliar las fechas del curso primero")
+            if input("Seleccione (1/2/3): ").strip() == '3':
+                return None, None, True
+    return fecha_inicio, fecha_fin, False
+
+
+# ==================== ESTUDIANTE / CURSOS ====================
+
+def obtener_estudiante_por_sis_id(sis_user_id):
+    url    = f"{API_URL}accounts/{ACCOUNT_ID}/users"
+    params = {"search_term": sis_user_id}
+    try:
+        response = requests.get(url, headers=HEADERS, params=params, timeout=10)
+        if response.status_code == 200:
+            for usuario in response.json():
+                if usuario.get('sis_user_id') == sis_user_id:
+                    return usuario
+            print(f"❌ No se encontró usuario con SIS_ID/PIDM: {sis_user_id}")
+        else:
+            print(f"❌ Error al buscar usuario: {response.status_code}")
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error de conexión: {e}")
+    return None
+
+def obtener_cursos_estudiante(student_id):
+    url    = f"{API_URL}users/{student_id}/courses"
+    params = {"enrollment_state": "active", "include": ["term"], "per_page": 100}
+    cursos = []
+    try:
+        while url:
+            response = requests.get(url, headers=HEADERS, params=params, timeout=10)
+            if response.status_code == 200:
+                cursos.extend(response.json())
+                url    = response.links['next']['url'] if 'next' in response.links else None
+                params = {}
+            else:
+                print(f"❌ Error al obtener cursos: {response.status_code}")
+                break
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error de conexión: {e}")
+    return cursos
+
+
+# ==================== FEATURE: AMPLIACIÓN DE ESTUDIANTES TARDÍOS ====================
+
+def leer_csv_estudiantes_tardios(ruta_csv):
+    """
+    Lee el CSV de estudiantes tardíos y retorna (registros, errores).
+
+    Columnas esperadas (case-insensitive, cualquier orden):
+      PIDM      → identificador del estudiante (= sis_user_id en Canvas)
+      curso_id  → ID numérico del curso en Canvas (el que aparece en la URL)
+
+    Ejemplo de archivo válido:
+      PIDM,curso_id
+      12345678,1234
+      87654321,5678
+
+    Retorna:
+      registros  → list[dict]  con claves 'pidm' y 'curso_id'
+      errores    → list[str]   con advertencias de filas ignoradas
+      Si el archivo no existe o es ilegible: (None, [str])
+    """
+    try:
+        with open(ruta_csv, newline='', encoding='utf-8-sig') as f:
+            reader = csv.DictReader(f)
+
+            if not reader.fieldnames:
+                return None, ["❌ El CSV está vacío o no tiene encabezados."]
+
+            # Mapeo flexible de nombres de columna (strip + lowercase)
+            cols_norm = {k.lower().strip(): k for k in reader.fieldnames}
+
+            pidm_col = next(
+                (cols_norm[c] for c in ('pidm', 'sis_user_id', 'sis_id') if c in cols_norm),
+                None)
+            curso_col = next(
+                (cols_norm[c] for c in
+                 ('curso_id', 'id_curso', 'course_id', 'id url del curso', 'id_url_curso')
+                 if c in cols_norm),
+                None)
+
+            if not pidm_col:
+                return None, [
+                    f"❌ Columna PIDM no encontrada. "
+                    f"Columnas disponibles: {list(reader.fieldnames)}\n"
+                    f"   Nombres aceptados: PIDM, sis_user_id, sis_id"]
+            if not curso_col:
+                return None, [
+                    f"❌ Columna curso_id no encontrada. "
+                    f"Columnas disponibles: {list(reader.fieldnames)}\n"
+                    f"   Nombres aceptados: curso_id, id_curso, course_id, "
+                    f"'ID URL del curso'"]
+
+            registros = []
+            errores   = []
+            vistos    = set()   # deduplicar (PIDM, curso_id)
+
+            for num_fila, row in enumerate(reader, start=2):
+                pidm     = str(row.get(pidm_col, '')  or '').strip()
+                curso_id = str(row.get(curso_col, '') or '').strip()
+
+                if not pidm or not curso_id:
+                    errores.append(f"Fila {num_fila}: valores vacíos — ignorada")
+                    continue
+                if not curso_id.isdigit():
+                    errores.append(
+                        f"Fila {num_fila}: curso_id '{curso_id}' no es numérico — ignorada")
+                    continue
+
+                clave = (pidm, curso_id)
+                if clave in vistos:
+                    errores.append(f"Fila {num_fila}: duplicado ({pidm}, {curso_id}) — ignorado")
+                    continue
+                vistos.add(clave)
+
+                registros.append({'pidm': pidm, 'curso_id': curso_id})
+
+        return registros, errores
+
+    except FileNotFoundError:
+        return None, [f"❌ Archivo no encontrado: {ruta_csv}"]
+    except Exception as e:
+        return None, [f"❌ Error al leer el CSV: {e}"]
+
+
+def flujo_ampliacion_estudiantes_tardios():
+    """
+    [Opción 5] Ampliación de estudiantes tardíos.
+
+    Lee un CSV con columnas PIDM y curso_id ubicado en la misma carpeta
+    del script. Por cada registro:
+      1. Busca el estudiante en Canvas por PIDM (= sis_user_id)
+      2. Obtiene todas las actividades quiz del curso para ese estudiante
+      3. Filtra las que están vencidas O próximas a vencer (umbral configurable)
+         • La fecha efectiva considera el override personal si ya existe
+         • Si el override ya tiene fecha futura → la actividad queda ACTIVA
+           y se excluye automáticamente (ya está cubierta)
+      4. Muestra una vista previa completa antes de aplicar nada
+      5. Aplica extensiones con el preset de fechas elegido al inicio
+    """
+    print("\n" + "═" * 62)
+    print("  📥  AMPLIACIÓN DE ESTUDIANTES TARDÍOS")
+    print("═" * 62)
+    print("\n  Lee un CSV con PIDM + curso_id, detecta automáticamente")
+    print("  las actividades quiz vencidas o próximas a vencer, y")
+    print("  aplica extensiones de fechas en lote.")
+
+    # ── Ubicar el directorio del script ───────────────────────────────────
+    try:
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+    except NameError:
+        script_dir = os.getcwd()
+
+    print(f"\n📁 Directorio: {script_dir}")
+
+    # ── Formato del CSV ────────────────────────────────────────────────────
+    print("\n" + "─" * 62)
+    print("  Formato del CSV (primera fila = encabezado):")
+    print()
+    print("    PIDM,curso_id")
+    print("    12345678,1234")
+    print("    87654321,5678")
+    print()
+    print("  El archivo debe estar en la misma carpeta del script.")
+    print("─" * 62)
+
+    nombre_csv = input("\nNombre del archivo CSV [estudiantes_tardios.csv]: ").strip()
+    if not nombre_csv:
+        nombre_csv = "estudiantes_tardios.csv"
+    if not nombre_csv.lower().endswith('.csv'):
+        nombre_csv += '.csv'
+
+    ruta_csv = os.path.join(script_dir, nombre_csv)
+    print(f"\n🔍 Leyendo: {ruta_csv}")
+
+    # ── Leer y validar CSV ─────────────────────────────────────────────────
+    registros, errores_csv = leer_csv_estudiantes_tardios(ruta_csv)
+
+    if errores_csv:
+        print(f"\n⚠️  Advertencias del CSV ({len(errores_csv)}):")
+        for e in errores_csv[:10]:
+            print(f"   {e}")
+        if len(errores_csv) > 10:
+            print(f"   … y {len(errores_csv) - 10} más")
+
+    if registros is None:
+        return
+    if not registros:
+        print("❌ El CSV no contiene registros válidos.")
+        return
+
+    pidms_unicos  = len(set(r['pidm']     for r in registros))
+    cursos_unicos = len(set(r['curso_id'] for r in registros))
+    print(f"\n✅ {len(registros)} registro(s)  |  "
+          f"{pidms_unicos} estudiante(s)  |  {cursos_unicos} curso(s)")
+
+    # ── Umbral configurable por ejecución ──────────────────────────────────
+    print(f"\n⚙️  Umbral actual: vencidas + próximas (≤{UMBRAL_DIAS_PROXIMAS} día(s))")
+    print(f"   Con umbral=1: un lunes amplía lo que vence el martes o antes.")
+    cambiar_umbral = input("¿Cambiar el umbral para esta ejecución? (s/n): ").strip().lower()
+    if cambiar_umbral in ('s', 'si', 'sí', 'y', 'yes'):
+        while True:
+            try:
+                umbral_local = int(input("Nuevo umbral en días (1-7): ").strip())
+                if 1 <= umbral_local <= 7:
+                    break
+                print("⚠️  Ingrese un valor entre 1 y 7")
+            except ValueError:
+                print("⚠️  Número válido requerido")
+    else:
+        umbral_local = UMBRAL_DIAS_PROXIMAS
+
+    # ── Fechas de extensión — se piden una sola vez ────────────────────────
+    print(f"\n{'═'*62}")
+    print("  📅 FECHAS DE EXTENSIÓN")
+    print("     Aplican a todos los estudiantes del CSV")
+    print(f"{'═'*62}")
+    fecha_inicio, fecha_fin, _ = solicitar_fechas_extension(None)
+    if not fecha_inicio or not fecha_fin:
+        print("❌ No se pudieron establecer las fechas.")
+        return
+
+    fecha_inicio_iso = fecha_inicio.isoformat()
+    fecha_fin_iso    = fecha_fin.isoformat()
+    fecha_inicio_str = fecha_inicio.strftime("%d/%m/%Y")
+    fecha_fin_str    = fecha_fin.strftime("%d/%m/%Y %H:%M")
+    print(f"\n✅ 🟢 {fecha_inicio_str}  →  🔴 {fecha_fin_str}")
+
+    # Límite de elegibilidad: fin del día N días hacia adelante
+    ahora  = datetime.now()
+    limite = (ahora + timedelta(days=umbral_local)).replace(hour=23, minute=59, second=59)
+
+    # ── Fase de análisis: construir plan de ampliaciones ───────────────────
+    print(f"\n{'═'*62}")
+    print(f"  🔍 ANÁLISIS DE ACTIVIDADES ELEGIBLES")
+    print(f"     Criterio: vencidas + próximas a vencer (≤{umbral_local} día(s))")
+    print(f"{'═'*62}")
+
+    # Cache de búsquedas de estudiante para no repetir llamadas al API
+    cache_estudiantes = {}   # pidm → info_dict | None
+
+    # Plan final: { pidm → { estudiante, cursos: { curso_id → { nombre, actividades[] } } } }
+    plan          = {}
+    no_procesados = []   # filas con error para mostrar al final
+
+    for registro in registros:
+        pidm     = registro['pidm']
+        curso_id = registro['curso_id']
+
+        # ── Buscar estudiante (con caché por PIDM) ─────────────────────────
+        if pidm not in cache_estudiantes:
+            print(f"\n  👤 PIDM {pidm}…")
+            est = obtener_estudiante_por_sis_id(pidm)
+            cache_estudiantes[pidm] = est
+            if est:
+                print(f"     ✅ {est['name']}")
+            else:
+                no_procesados.append(
+                    f"PIDM {pidm}: no encontrado en Canvas")
+
+        est = cache_estudiantes[pidm]
+        if not est:
+            continue
+
+        # ── Obtener actividades del curso para este estudiante ─────────────
+        print(f"     📘 Curso {curso_id}…", end=' ', flush=True)
+
+        # Obtener nombre del curso (usa caché interno de obtener_fechas_curso)
+        fechas_c    = obtener_fechas_curso(curso_id)
+        nombre_curso = (fechas_c.get('course_name', f'Curso {curso_id}')
+                        if fechas_c else f'Curso {curso_id}')
+
+        actividades = obtener_actividades_con_datos_completos(curso_id, est['id'])
+
+        if not actividades:
+            print("sin actividades quiz")
+            no_procesados.append(
+                f"PIDM {pidm} / Curso {curso_id} ({nombre_curso}): sin actividades quiz")
+            continue
+
+        # ── Filtrar elegibles ──────────────────────────────────────────────
+        # Una actividad es elegible si su fecha efectiva (override personal si existe,
+        # o base del curso) cae dentro del límite de elegibilidad.
+        # Las que tienen override con fecha FUTURA aparecerán como ACTIVAS y
+        # quedan excluidas automáticamente (due_at_local > limite).
+        elegibles = []
+        for act in actividades:
+            due = act.get('due_at_local')
+            if due is None:
+                continue   # Sin fecha → siempre disponible, no necesita extensión
+
+            due_n = (due.replace(tzinfo=None)
+                     if hasattr(due, 'tzinfo') and due.tzinfo else due)
+
+            if due_n <= limite:
+                elegibles.append(act)
+
+        total_str = f"{len(elegibles)} elegible(s) de {len(actividades)}"
+        print(f"{'⚡ ' + total_str if elegibles else '⚪ ninguna elegible de ' + str(len(actividades))}")
+
+        if not elegibles:
+            continue
+
+        # ── Agregar al plan ────────────────────────────────────────────────
+        if pidm not in plan:
+            plan[pidm] = {'estudiante': est, 'cursos': {}}
+        plan[pidm]['cursos'][curso_id] = {
+            'nombre':      nombre_curso,
+            'actividades': elegibles,
+        }
+
+    # ── Si no hay nada que ampliar, salir ─────────────────────────────────
+    if not plan:
+        print(f"\n{'═'*62}")
+        print("  ⚪ No se encontraron actividades elegibles para ampliar.")
+        if no_procesados:
+            print(f"\n  ⚠️  Registros no procesados ({len(no_procesados)}):")
+            for np in no_procesados:
+                print(f"     • {np}")
+        print(f"{'═'*62}")
+        return
+
+    # ── Vista previa completa ──────────────────────────────────────────────
+    total_estudiantes = len(plan)
+    total_cursos      = sum(len(p['cursos']) for p in plan.values())
+    total_actividades = sum(
+        len(c['actividades'])
+        for p in plan.values()
+        for c in p['cursos'].values()
+    )
+
+    print(f"\n{'═'*62}")
+    print("  📋 VISTA PREVIA DE AMPLIACIONES")
+    print(f"  📅 Período: {fecha_inicio_str} → {fecha_fin_str}")
+    print(f"  ⚙️  Umbral aplicado: ≤{umbral_local} día(s)")
+    print(f"{'═'*62}")
+
+    for pidm, datos in plan.items():
+        est = datos['estudiante']
+        print(f"\n  👤 {est['name']}  (PIDM: {pidm})")
+        print(f"  {'─'*58}")
+        for curso_id, info_curso in datos['cursos'].items():
+            print(f"\n    📘 {info_curso['nombre']}  (ID: {curso_id})")
+            for act in info_curso['actividades']:
+                estado = _calcular_estado_fecha(
+                    act.get('due_at_local'), act.get('tiene_override_personal', False))
+                override_tag = '  🔵' if act.get('tiene_override_personal') else ''
+                nombre_fmt   = (act['name'][:45] + '…') if len(act['name']) > 47 else act['name']
+                print(f"       {estado['emoji']}  {nombre_fmt:<48} {estado['label']}{override_tag}")
+
+    print(f"\n{'═'*62}")
+    print(f"  📊 RESUMEN:  {total_estudiantes} estudiante(s)  |  "
+          f"{total_cursos} curso(s)  |  {total_actividades} actividad(es)")
+    print(f"{'═'*62}")
+
+    if no_procesados:
+        print(f"\n  ⚠️  Registros NO procesados ({len(no_procesados)}):")
+        for np in no_procesados:
+            print(f"     • {np}")
+
+    # ── Confirmación ───────────────────────────────────────────────────────
+    print()
+    confirmacion = input(
+        "❓ ¿Confirma la ampliación para todos los estudiantes de la vista previa? (s/n): "
+    ).strip().lower()
+    if confirmacion not in ('s', 'si', 'sí', 'y', 'yes'):
+        print("❌ Operación cancelada.")
+        return
+
+    # ── Ejecución ──────────────────────────────────────────────────────────
+    print(f"\n{'═'*62}")
+    print("  🔄 APLICANDO EXTENSIONES…")
+    print(f"{'═'*62}")
+
+    resumen_final = []   # [ {nombre_est, pidm, cursos_ok, cursos_fail, act_ok, act_fail} ]
+    total_ok = total_fail = 0
+
+    for pidm, datos in plan.items():
+        est    = datos['estudiante']
+        act_ok = act_fail = 0
+
+        print(f"\n  👤 {est['name']}  (PIDM: {pidm})")
+
+        for curso_id, info_curso in datos['cursos'].items():
+            print(f"\n    📘 {info_curso['nombre']}")
+
+            for act in info_curso['actividades']:
+                print(f"\n    📝 {act['name']}")
+
+                # Gestión de intentos (solo quizzes sin intentos disponibles)
+                if not gestionar_intentos_actividad(
+                        curso_id, act, est['id'], est['name']):
+                    print("    ⏭️  Saltando...")
+                    act_fail += 1
+                    continue
+
+                if extender_actividad_estudiante(
+                        curso_id, act['id'], est['id'],
+                        fecha_inicio_iso, fecha_fin_iso,
+                        act['name'], est):
+                    act_ok += 1
+                else:
+                    act_fail += 1
+
+        resumen_final.append({
+            'nombre_est': est['name'],
+            'pidm':       pidm,
+            'act_ok':     act_ok,
+            'act_fail':   act_fail,
+        })
+        total_ok   += act_ok
+        total_fail += act_fail
+        print(f"\n    ✅ {act_ok} exitosas  |  ❌ {act_fail} fallidas")
+
+    # ── Resumen final ──────────────────────────────────────────────────────
+    print(f"\n{'═'*62}")
+    print("  📊 RESULTADO FINAL — AMPLIACIÓN DE ESTUDIANTES TARDÍOS")
+    print(f"{'═'*62}")
+    print(f"  📅 Período: {fecha_inicio_str} → {fecha_fin_str}")
+    print(f"  ⚙️  Umbral: ≤{umbral_local} día(s)\n")
+    for r in resumen_final:
+        estado_icon = "✅" if r['act_fail'] == 0 else ("⚠️ " if r['act_ok'] > 0 else "❌")
+        print(f"  {estado_icon} {r['nombre_est']} (PIDM: {r['pidm']})")
+        print(f"     Exitosas: {r['act_ok']}  |  Fallidas: {r['act_fail']}")
+    print(f"\n{'─'*62}")
+    print(f"  🎯 TOTAL — Exitosas: {total_ok}  |  Fallidas: {total_fail}  "
+          f"|  Estudiantes: {total_estudiantes}")
+    print(f"{'═'*62}")
+
+    limpiar_cache()
+
+
+# ==================== FLUJO PRINCIPAL (OPCIÓN 4) ====================
+
+def flujo_ampliacion_estudiante_individual():
+    print("\n" + "=" * 62)
+    print("  🎓 AMPLIACIÓN DE ACTIVIDADES — ESTUDIANTE INDIVIDUAL")
+    print("=" * 62)
+
+    limpiar_cache()
+
+    sis_id = input("\n👤 Ingrese el SIS_ID del estudiante: ").strip()
+    if not sis_id:
+        print("❌ SIS_ID requerido.")
+        return
+
+    estudiante_info = obtener_estudiante_por_sis_id(sis_id)
+    if not estudiante_info:
+        return
+
+    print(f"\n✅ Estudiante: {estudiante_info['name']}")
+    print(f"   📧 Email:     {estudiante_info.get('email', 'N/A')}")
+    print(f"   🆔 Canvas ID: {estudiante_info['id']}")
+
+    cursos_raw = obtener_cursos_estudiante(estudiante_info['id'])
+    if not cursos_raw:
+        print("❌ No se encontraron cursos activos.")
+        return
+
+    cursos = []
+    cursos_por_termino = defaultdict(list)
+    for curso in cursos_raw:
+        term = curso.get('term') or {}
+        curso['term_name'] = term.get('name', 'Sin término')
+        curso['nombre_original'] = curso['name']
+        curso['name'] = extraer_nombre_curso(curso['name'])
+        cursos.append(curso)
+        cursos_por_termino[curso['term_name']].append(curso)
+
+    print(f"\n📚 CURSOS ACTIVOS ({len(cursos)}):")
+    print("=" * 62)
+    idx = 1
+    cursos_numerados = []
+    for termino in sorted(cursos_por_termino.keys()):
+        print(f"\n📅 {termino}")
+        print("-" * 62)
+        for curso in cursos_por_termino[termino]:
+            print(f"{idx}. {curso['name']}  (ID: {curso['id']})")
+            cursos_numerados.append(curso)
+            idx += 1
+
+    cursos = cursos_numerados
+    todas_ampliaciones = []
+    fecha_inicio_str = fecha_fin_str = ""
+
+    while True:
+        print(f"\n{'='*62}")
+        print("🎯 SELECCIÓN DE CURSOS (números separados por comas, o 'fin'):")
+        seleccion = input("Curso(s): ").strip()
+        if seleccion.lower() == 'fin':
+            break
+
+        cursos_a_procesar = []
+        try:
+            for i in [int(x.strip()) for x in seleccion.split(',')]:
+                if 1 <= i <= len(cursos):
+                    cursos_a_procesar.append(cursos[i - 1])
+                else:
+                    print(f"⚠️ Índice {i} fuera de rango.")
+        except ValueError:
+            print("❌ Use números separados por comas.")
+            continue
+
+        if not cursos_a_procesar:
+            continue
+
+        fecha_inicio, fecha_fin, _ = solicitar_fechas_extension(None)
+        if not fecha_inicio or not fecha_fin:
+            continue
+
+        fecha_inicio_iso = fecha_inicio.isoformat()
+        fecha_fin_iso    = fecha_fin.isoformat()
+        fecha_inicio_str = fecha_inicio.strftime("%d/%m/%Y")
+        fecha_fin_str    = fecha_fin.strftime("%d/%m/%Y %H:%M")
+        print(f"\n✅ 🟢 {fecha_inicio_str}  →  🔴 {fecha_fin_str}")
+
+        for idx_c, curso in enumerate(cursos_a_procesar, 1):
+            print(f"\n{'='*62}")
+            print(f"📘 CURSO {idx_c}/{len(cursos_a_procesar)}: {curso['name']}")
+            print(f"{'='*62}")
+
+            fechas_curso = obtener_fechas_curso(curso['id'])
+            if fechas_curso:
+                mostrar_fechas_curso(fechas_curso)
+                validacion = validar_fechas_actividad(fecha_inicio, fecha_fin, fechas_curso)
+                print(f"\n{validacion['mensaje']}")
+                if not validacion['valido']:
+                    amp = input("\n❓ ¿Ampliar fecha fin del curso +1 semana? (s/n): ").strip().lower()
+                    if amp in ('s', 'si', 'sí', 'y', 'yes'):
+                        fc_fin = validacion['fecha_curso_fin']
+                        if fc_fin and ampliar_fechas_curso(curso['id'], None, fc_fin + timedelta(days=7)):
+                            fechas_curso = obtener_fechas_curso(curso['id'])
+                            if fechas_curso:
+                                mostrar_fechas_curso(fechas_curso)
+                    else:
+                        if input("¿Continuar de todas formas? (s/n): ").strip().lower() not in (
+                                's', 'si', 'sí', 'y', 'yes'):
+                            print("⏭️  Saltando curso...")
+                            continue
+
+            print(f"\n🔍 Obteniendo actividades quiz...")
+            actividades = obtener_actividades_con_datos_completos(curso['id'], estudiante_info['id'])
+            if not actividades:
+                print("❌ Sin actividades quiz. Saltando...")
+                continue
+
+            print(f"\n{'='*62}")
+            print(f"📋 ACTIVIDADES QUIZ ({len(actividades)})")
+            print(f"{'='*62}")
+
+            for i, act in enumerate(actividades, 1):
+                estado = _calcular_estado_fecha(
+                    act['due_at_local'], act.get('tiene_override_personal', False))
+                override_badge = '  🔵 Con override' if act.get('tiene_override_personal') else ''
+                fv = (act['due_at_local'].strftime('%d/%m/%Y %H:%M')
+                      if act['due_at_local'] else "Sin fecha")
+                disp = act['intentos_disponibles']
+                label_int = ("♾️  ilimitados" if disp == 'Ilimitado'
+                             else "🔴 AGOTADOS" if disp == 0 else f"🟢 {disp} disp.")
+                print(f"\n{'─'*58}")
+                print(f"  {i}. {estado['emoji']} {act['name']}")
+                print(f"     📅 {fv}   {estado['label']}{override_badge}")
+                print(f"     🎯 Intentos: {label_int}  "
+                      f"(realizados: {act['intentos_realizados']} | "
+                      f"extras: {act['intentos_extras']})")
+                print(act['calificacion_display'])
+
+            print(f"\n{'='*62}")
+            print("🎯 Actividades a ampliar (ej: 1,3) o 'todas':")
+            sel = input("Actividades: ").strip()
+
+            actividades_sel = []
+            if sel.lower() in ('todas', 'all'):
+                actividades_sel = actividades
+            elif sel.lower() == 'fin':
+                break
+            else:
+                try:
+                    for i in [int(x.strip()) for x in sel.split(',')]:
+                        if 1 <= i <= len(actividades):
+                            actividades_sel.append(actividades[i - 1])
+                        else:
+                            print(f"⚠️ Índice {i} fuera de rango.")
+                except ValueError:
+                    print("❌ Formato incorrecto.")
+                    continue
+
+            if not actividades_sel:
+                continue
+
+            print(f"\n📋 RESUMEN: {estudiante_info['name']} ({sis_id}) | {curso['name']}")
+            print(f"   📅 {fecha_inicio_str} → {fecha_fin_str}")
+            for act in actividades_sel:
+                disp  = act['intentos_disponibles']
+                badge = ("♾️" if disp == 'Ilimitado' else "🔴" if disp == 0 else f"🟢 {disp}")
+                est   = _calcular_estado_fecha(act['due_at_local'], act.get('tiene_override_personal'))
+                print(f"   {est['emoji']} {act['name']}  [{badge}]")
+
+            if input("\n❓ ¿Confirma la ampliación? (s/n): ").strip().lower() not in (
+                    's', 'si', 'sí', 'y', 'yes'):
+                print("❌ Cancelada.")
+                continue
+
+            ok = fail = 0
+            for act in actividades_sel:
+                print(f"\n📝 {act['name']}")
+                if not gestionar_intentos_actividad(
+                        curso['id'], act, estudiante_info['id'], estudiante_info['name']):
+                    fail += 1
+                    continue
+                if extender_actividad_estudiante(
+                        curso['id'], act['id'], estudiante_info['id'],
+                        fecha_inicio_iso, fecha_fin_iso, act['name'], estudiante_info):
+                    ok += 1
+                else:
+                    fail += 1
+
+            todas_ampliaciones.append({'curso': curso['name'], 'exitosas': ok, 'fallidas': fail})
+            print(f"\n✅ Completado — exitosas: {ok}  |  fallidas: {fail}")
+
+    if todas_ampliaciones:
+        print(f"\n{'='*62}")
+        print("📊 RESUMEN FINAL")
+        total_ok = total_fail = 0
+        for r in todas_ampliaciones:
+            print(f"\n📘 {r['curso']}")
+            print(f"   ✅ {r['exitosas']}  ❌ {r['fallidas']}")
+            total_ok   += r['exitosas']
+            total_fail += r['fallidas']
+        print(f"\n🎯 TOTAL — Exitosas: {total_ok}  |  Fallidas: {total_fail}")
+
+    limpiar_cache()
+
+
+# ==================== FUNCIONES LEGACY ====================
+
+def obtener_cursos_por_periodo(account_id, term_id):
+    cursos = []
+    url = f"{API_URL}accounts/{account_id}/courses?enrollment_term_id={term_id}&per_page=100"
+    while url:
+        response = requests.get(url, headers=HEADERS)
+        if response.status_code != 200:
+            print(f"❌ Error al obtener cursos del periodo {term_id}")
+            return []
+        cursos.extend(response.json())
+        url = response.links['next']['url'] if 'next' in response.links else None
+    return cursos
+
+def obtener_actividades_canvas(course_id):
+    url = f"{API_URL}courses/{course_id}/assignments"
+    actividades = []
+    while url:
+        response = requests.get(url, headers=HEADERS)
+        if response.status_code != 200:
+            return []
+        actividades.extend(response.json())
+        url = response.links['next']['url'] if 'next' in response.links else None
+    return actividades
+
+def obtener_estudiantes_del_curso(course_id):
+    url    = f"{API_URL}courses/{course_id}/users"
+    params = {"enrollment_type": "student", "per_page": 100}
+    estudiantes = []
+    while url:
+        response = requests.get(url, headers=HEADERS, params=params)
+        if response.status_code != 200:
+            return []
+        estudiantes.extend(response.json())
+        url    = response.links['next']['url'] if 'next' in response.links else None
+        params = None
+    return estudiantes
+
+def buscar_estudiante_por_sis_id(course_id, sis_id):
+    for e in obtener_estudiantes_del_curso(course_id):
+        if e.get('sis_user_id') == sis_id:
+            return e
+    return None
+
+def convertir_fecha_dd_mm_yyyy_a_iso(fecha_str, es_fecha_inicio=False):
+    try:
+        fecha_dt = datetime.strptime(fecha_str, "%d/%m/%Y")
+        hora     = 0 if es_fecha_inicio else 23
+        minuto   = 0 if es_fecha_inicio else 55
+        fecha_dt = fecha_dt.replace(hour=hora, minute=minuto, second=0)
+        fecha_dt += timedelta(hours=5)
+        return fecha_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        print("❌ Use DD/MM/YYYY")
+        return None
+
+def entrada_lista_vertical(mensaje):
+    print(mensaje)
+    valores = []
+    while True:
+        linea = input()
+        if not linea.strip():
+            break
+        valores.append(linea.strip())
+    return valores
+
+def flujo_extensiones(curso_ids):
+    actividades_nombre  = entrada_lista_vertical(
+        "✏️ Nombres/fragmentos de actividades (ENTER vacío para terminar):")
+    estudiantes_sis_ids = entrada_lista_vertical(
+        "👤 SIS IDs de estudiantes (ENTER vacío para terminar):")
+    while True:
+        fi = convertir_fecha_dd_mm_yyyy_a_iso(input("📅 Fecha INICIO (DD/MM/YYYY): ").strip(), True)
+        if fi:
+            break
+    while True:
+        ff = convertir_fecha_dd_mm_yyyy_a_iso(input("📅 Fecha FIN (DD/MM/YYYY): ").strip(), False)
+        if ff:
+            break
+    ok = fail = 0
+    for curso_id in curso_ids:
+        print(f"\n📘 Procesando curso {curso_id}...")
+        actividades   = obtener_actividades_canvas(curso_id)
+        seleccionadas = [a for a in actividades
+                         if any(n.lower() in a['name'].lower() for n in actividades_nombre)]
+        if not seleccionadas:
+            print(f"⚠️ Sin coincidencias en {curso_id}.")
+            continue
+        for sis in estudiantes_sis_ids:
+            estudiante = buscar_estudiante_por_sis_id(curso_id, sis)
+            if not estudiante:
+                print(f"🚫 '{sis}' no inscrito en {curso_id}.")
+                continue
+            for act in seleccionadas:
+                if extender_actividad_estudiante(curso_id, act['id'], estudiante['id'],
+                                                 fi, ff, act['name'], estudiante):
+                    ok += 1
+                else:
+                    fail += 1
+    print(f"\n📊 Exitosas: {ok}  |  Fallidas: {fail}")
+
+def flujo_ampliacion_formato_especifico():
+    print("\n🎯 AMPLIACIÓN GENERAL CON FORMATO ESPECÍFICO")
+    curso_ids = entrada_lista_vertical("📘 IDs de cursos (ENTER vacío para terminar):")
+    if not curso_ids:
+        return
+    print("\nFormato: Tipo|Nombre|FechaInicioISO|FechaFinISO")
+    print("Ejemplo: Quiz|Unidad 1|2025-08-30T05:00:00Z|2025-09-17T04:55:59Z")
+    actividades_fmt = []
+    while True:
+        linea = input().strip()
+        if not linea:
+            break
+        partes = linea.split('|')
+        if len(partes) == 4:
+            actividades_fmt.append({
+                'tipo': partes[0].strip(), 'nombre': partes[1].strip(),
+                'fecha_inicio': partes[2].strip(), 'fecha_fin': partes[3].strip()})
+        else:
+            print("❌ Use: Tipo|Nombre|FechaInicio|FechaFin")
+    if not actividades_fmt:
+        return
+    if input(f"\n¿Confirma en {len(curso_ids)} cursos? (s/n): ").lower() not in (
+            's', 'si', 'sí', 'y', 'yes'):
+        return
+    ok = fail = 0
+    for cid in curso_ids:
+        todas = obtener_actividades_canvas(cid)
+        for fmt in actividades_fmt:
+            encontrada = next((a for a in todas if fmt['nombre'].lower() in a['name'].lower()), None)
+            if not encontrada:
+                print(f"⚠️ '{fmt['nombre']}' no encontrada en {cid}")
+                fail += 1
+                continue
+            url = f"{API_URL}courses/{cid}/assignments/{encontrada['id']}"
+            payload = {"assignment[unlock_at]": fmt['fecha_inicio'],
+                       "assignment[due_at]": fmt['fecha_fin'],
+                       "assignment[lock_at]": fmt['fecha_fin']}
+            r = requests.put(url, headers=HEADERS, data=payload)
+            if r.status_code in (200, 201):
+                print(f"✅ '{encontrada['name']}' actualizada en {cid}")
+                ok += 1
+            else:
+                print(f"❌ Error {r.status_code}")
+                fail += 1
+    print(f"\n📊 Exitosas: {ok}  |  Fallidas: {fail}")
+
+def generar_informe_detallado():
+    if not log_ampliaciones:
+        print("📭 No se realizaron operaciones para generar informe.")
+        return
+    df        = pd.DataFrame(log_ampliaciones)
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    nombre    = f"informe_ampliaciones_{timestamp}.xlsx"
+    with pd.ExcelWriter(nombre, engine='openpyxl') as writer:
+        df.to_excel(writer, sheet_name='Detalle', index=False)
+        if 'estudiante_sis_id' in df.columns:
+            df_est = df[df['estudiante_sis_id'].notna() & (df['estudiante_sis_id'] != 'GENERAL')]
+            if not df_est.empty:
+                resumen = df_est.groupby(['estudiante_sis_id', 'estudiante_nombre']).agg(
+                    Total_Actividades=('actividad_nombre', 'count'),
+                    Cursos=('curso_id', lambda x: ', '.join(map(str, x.unique())))
+                ).reset_index()
+                resumen.to_excel(writer, sheet_name='Por_Estudiante', index=False)
+        if 'actividad_nombre' in df.columns:
+            mask_ext  = df.get('accion', pd.Series(dtype=str)).str.startswith('extension', na=False)
+            df_ext    = df[mask_ext]
+            if not df_ext.empty:
+                resumen_act = df_ext.groupby('actividad_nombre').agg(
+                    Total_Estudiantes=('estudiante_canvas_id', 'count'),
+                    Cursos=('curso_id', lambda x: ', '.join(map(str, x.unique())))
+                ).reset_index()
+                resumen_act.to_excel(writer, sheet_name='Por_Actividad', index=False)
+        if 'accion' in df.columns:
+            df_int = df[df['accion'] == 'intento_extra_agregado']
+            if not df_int.empty:
+                df_int.to_excel(writer, sheet_name='Intentos_Extras', index=False)
+            df_elim = df[df['accion'] == 'override_eliminado']
+            if not df_elim.empty:
+                df_elim.to_excel(writer, sheet_name='Reversiones', index=False)
+            df_tard = df[df['accion'].str.startswith('extension', na=False) &
+                         df.get('fuente', pd.Series(dtype=str)).eq('tardios')]
+            # nota: la columna 'fuente' solo existirá si se agregó manualmente; se omite si no.
+    print(f"📤 Informe exportado: {nombre}  ({len(df)} registros)")
+    if 'curso_id' in df.columns:
+        print(f"🏫 Cursos únicos: {df['curso_id'].nunique()}")
+
+
+# ==================== MENÚ PRINCIPAL ====================
+
+def menu():
+    print("\n🚀 SISTEMA DE EXTENSIÓN DE ACTIVIDADES CANVAS v2.3")
+    print("═" * 62)
+    print("  ✅ Fix overrides detectados vía endpoint directo")
+    print("  ✅ Fix calificaciones del ESTUDIANTE (no del admin)")
+    print("  ✅ 3 presets de fecha automáticos")
+    print("  ✅ Estado de fechas: 🔴 Vencida / 🟡 Próxima / 🟢 Activa")
+    print("  ✅ Reversión de extensiones")
+    print("  🆕 Ampliación de estudiantes tardíos (lote por CSV)")
+    print("═" * 62)
+
+    while True:
+        print("\n  🧭 MENÚ")
+        print("  1️⃣   Ampliación por IDs de cursos (masiva)")
+        print("  2️⃣   Ampliación por IDs de periodos (masiva)")
+        print("  3️⃣   Ampliación con formato específico (general)")
+        print("  4️⃣   Ampliación para un estudiante individual")
+        print("  5️⃣   Ampliación de estudiantes tardíos  🆕")
+        print("  6️⃣   Ver estado de actividades")
+        print("  7️⃣   Revertir / eliminar extensión")
+        print("  8️⃣   Generar informe de operaciones")
+        print("  9️⃣   Salir")
+
+        opcion = input("\n  Seleccione una opción: ").strip()
+
+        if opcion == "1":
+            ids = entrada_lista_vertical("📘 IDs de cursos (ENTER vacío para terminar):")
+            if ids:
+                flujo_extensiones(ids)
+        elif opcion == "2":
+            term_ids = entrada_lista_vertical("📅 IDs de periodos (ENTER vacío para terminar):")
+            todos = []
+            for tid in term_ids:
+                cursos = obtener_cursos_por_periodo(ACCOUNT_ID, tid)
+                todos.extend(str(c['id']) for c in cursos)
+                print(f"   📚 Periodo {tid}: {len(cursos)} cursos")
+            if todos:
+                flujo_extensiones(todos)
+        elif opcion == "3":
+            flujo_ampliacion_formato_especifico()
+        elif opcion == "4":
+            flujo_ampliacion_estudiante_individual()
+        elif opcion == "5":
+            flujo_ampliacion_estudiantes_tardios()
+        elif opcion == "6":
+            flujo_ver_estado_actividades()
+        elif opcion == "7":
+            flujo_revertir_extension_estudiante()
+        elif opcion == "8":
+            generar_informe_detallado()
+        elif opcion == "9":
+            print("👋 ¡Hasta luego!")
+            break
+        else:
+            print("  ❌ Opción no válida.")
+
+    if log_ampliaciones:
+        print("\n📋 Generando informe final de la sesión...")
+        generar_informe_detallado()
+
+
+if __name__ == "__main__":
+    menu()

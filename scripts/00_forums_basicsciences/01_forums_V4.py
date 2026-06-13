@@ -135,7 +135,7 @@ class CanvasForumManager:
                         # Determinar estado de configuración
                         if group_cat_id:
                             group_name = group_categories.get(group_cat_id, 'Desconocido')
-                            estado = 'Correcto' if group_name == "SUBGRUPOS" else f'Asociado a: {group_name}'
+                            estado = 'Configuración correcta' if group_name == "SUBGRUPOS" else f'Asociado a: {group_name}'
                         else:
                             group_name = ''
                             estado = 'No es grupal'

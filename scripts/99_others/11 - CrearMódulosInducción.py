@@ -9,7 +9,7 @@ ACCESS_TOKEN = os.getenv('ACCESS_TOKEN')
 api_url = f'https://poli.instructure.com/api/v1/'
 
 def prin_status_response(r):
-    if r.status_code == 20:
+    if r.status_code == 200:
         color = Fore.GREEN
     else:
         color = Fore.RED
@@ -18,11 +18,12 @@ def prin_status_response(r):
 api_url = f'https://poli.instructure.com/api/v1/'
 account_id = 1
 headers = {
-    "Authorization": f"Bearer {ACCESS_TOKEN}"
+    "Authorization": f"Bearer {ACCESS_TOKEN}",
+    "User-Agent": "CursosInduccion/1.0.0"
 }
 
 source_course_id = 8853
-for n in range(12):
+for n in range(1):
     url = f'{api_url}accounts/{account_id}/courses'
     payload = {
         "course[name]": f"TALLER DE PREPARACION SER PRO -[GRUPO {n+1}]",
@@ -44,14 +45,14 @@ for n in range(12):
         course_id = response["id"]
         print(f'Curso creado, id: {response["id"]}')
 
-    url = f'{api_url}courses/{course_id}/content_migrations'
-    payload = {
-        "migration_type": "course_copy_importer",
-        "settings[source_course_id]": str(source_course_id)
-    }
+        url = f'{api_url}courses/{course_id}/content_migrations'
+        payload = {
+            "migration_type": "course_copy_importer",
+            "settings[source_course_id]": str(source_course_id)
+        }
 
-    r = requests.post(url=url, headers=headers, data=payload)
-    prin_status_response(r)
-    if r.status_code == 200:
-        response = r.json()
-        print(json.dumps(response, indent=2))
+        r = requests.post(url=url, headers=headers, data=payload)
+        prin_status_response(r)
+        if r.status_code == 200:
+            response = r.json()
+            print(json.dumps(response, indent=2))

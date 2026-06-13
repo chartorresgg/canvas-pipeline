@@ -6,9 +6,13 @@ from collections import defaultdict
 
 # ---------------------- CONFIGURACIÓN BASE ----------------------
 Access_Token = os.getenv('Access_Token')
-API_URL = 'https://poli.instructure.com/api/v1/'
+API_URL = 'https://poli.test.instructure.com/api/v1/'
 ACCOUNT_ID = "1"
-HEADERS = {"Authorization": f"Bearer {Access_Token}"}
+
+HEADERS = {
+    "Authorization": f"Bearer {Access_Token}",
+    "User-Agent": "Ampliacion de Actividades/1.0.0"
+}
 
 log_ampliaciones = []
 
@@ -406,6 +410,123 @@ def agregar_intento_extra(course_id, assignment_id, student_id, intentos_a_agreg
         return False
 
 
+# ==================== NUEVAS FUNCIONES PARA GESTIONAR OVERRIDES ====================
+
+def obtener_overrides_actividad(course_id, assignment_id):
+    """
+    Obtiene todos los overrides (ampliaciones) de una actividad
+    
+    Args:
+        course_id: ID del curso
+        assignment_id: ID de la actividad
+        
+    Returns:
+        list: Lista de overrides existentes
+    """
+    url = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/overrides"
+    
+    try:
+        response = requests.get(url, headers=HEADERS, timeout=10)
+        if response.status_code == 200:
+            return response.json()
+        else:
+            print(f"⚠️  Advertencia al obtener overrides: {response.status_code}")
+            return []
+    except requests.exceptions.RequestException as e:
+        print(f"❌ Error de conexión al obtener overrides: {str(e)}")
+        return []
+
+
+def buscar_override_estudiante(course_id, assignment_id, student_id):
+    """
+    Busca si existe un override para un estudiante específico en una actividad
+    
+    Args:
+        course_id: ID del curso
+        assignment_id: ID de la actividad
+        student_id: ID del estudiante
+        
+    Returns:
+        dict: Override encontrado o None si no existe
+    """
+    overrides = obtener_overrides_actividad(course_id, assignment_id)
+    
+    for override in overrides:
+        # Los overrides pueden tener 'student_ids' (lista) o ser para grupos/secciones
+        student_ids = override.get('student_ids', [])
+        if student_id in student_ids:
+            return override
+    
+    return None
+
+
+def eliminar_override(course_id, assignment_id, override_id):
+    """
+    Elimina un override específico
+    
+    Args:
+        course_id: ID del curso
+        assignment_id: ID de la actividad
+        override_id: ID del override a eliminar
+        
+    Returns:
+        bool: True si fue exitoso
+    """
+    url = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/overrides/{override_id}"
+    
+    try:
+        response = requests.delete(url, headers=HEADERS, timeout=10)
+        if response.status_code == 200:
+            print("   🗑️  Override anterior eliminado exitosamente")
+            return True
+        else:
+            print(f"   ⚠️  Error al eliminar override: {response.status_code}")
+            print(f"   Respuesta: {response.text}")
+            return False
+    except requests.exceptions.RequestException as e:
+        print(f"   ❌ Error de conexión al eliminar override: {str(e)}")
+        return False
+
+
+def actualizar_override(course_id, assignment_id, override_id, fecha_inicio, fecha_fin, student_name):
+    """
+    Actualiza un override existente con nuevas fechas
+    
+    Args:
+        course_id: ID del curso
+        assignment_id: ID de la actividad
+        override_id: ID del override a actualizar
+        fecha_inicio: Nueva fecha de inicio
+        fecha_fin: Nueva fecha de fin
+        student_name: Nombre del estudiante (para el título)
+        
+    Returns:
+        bool: True si fue exitoso
+    """
+    url = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/overrides/{override_id}"
+    
+    payload = {
+        "assignment_override": {
+            "title": f"Extension para {student_name}",
+            "due_at": fecha_fin,
+            "unlock_at": fecha_inicio,
+            "lock_at": fecha_fin
+        }
+    }
+    
+    try:
+        response = requests.put(url, headers=HEADERS, json=payload, timeout=10)
+        if response.status_code == 200:
+            print("   🔄 Override actualizado exitosamente")
+            return True
+        else:
+            print(f"   ❌ Error al actualizar override: {response.status_code}")
+            print(f"   Respuesta: {response.text}")
+            return False
+    except requests.exceptions.RequestException as e:
+        print(f"   ❌ Error de conexión al actualizar override: {str(e)}")
+        return False
+
 
 def obtener_actividad_detallada_con_intentos(course_id, assignment_id, student_id):
     """
@@ -608,7 +729,88 @@ def obtener_assignments_curso(course_id):
     
     return all_assignments
 
+
 def extender_actividad_estudiante(course_id, assignment_id, student_id, fecha_inicio, fecha_fin, assignment_name, estudiante_info):
+    """
+    Extiende o actualiza las fechas de una actividad para un estudiante.
+    VERSIÓN MEJORADA: Maneja overrides existentes automáticamente.
+    
+    Args:
+        course_id: ID del curso
+        assignment_id: ID de la actividad
+        student_id: ID del estudiante
+        fecha_inicio: Fecha de inicio de la extensión
+        fecha_fin: Fecha de fin de la extensión
+        assignment_name: Nombre de la actividad
+        estudiante_info: Información del estudiante
+        
+    Returns:
+        bool: True si fue exitoso, False en caso contrario
+    """
+    
+    # 🔍 PASO 1: Verificar si ya existe un override para este estudiante
+    print(f"   🔍 Verificando si existe ampliación previa...")
+    override_existente = buscar_override_estudiante(course_id, assignment_id, student_id)
+    
+    if override_existente:
+        override_id = override_existente['id']
+        print(f"   ⚠️  Ya existe una ampliación para este estudiante")
+        
+        # Mostrar fechas anteriores
+        if override_existente.get('due_at'):
+            fecha_anterior = datetime.fromisoformat(override_existente['due_at'].replace('Z', '+00:00'))
+            print(f"   📅 Fecha anterior: {fecha_anterior.strftime('%d/%m/%Y %H:%M')}")
+        
+        # Preguntar qué hacer
+        print(f"\n   ❓ ¿Qué desea hacer?")
+        print(f"   1. Actualizar las fechas del override existente")
+        print(f"   2. Eliminar y crear uno nuevo")
+        print(f"   3. Saltar esta actividad")
+        
+        opcion = input("   Seleccione una opción (1/2/3): ").strip()
+        
+        if opcion == '1':
+            # Actualizar el override existente
+            if actualizar_override(course_id, assignment_id, override_id, fecha_inicio, fecha_fin, estudiante_info['name']):
+                print(f"✅ Actividad '{assignment_name}' actualizada correctamente")
+                
+                # Registrar en el log
+                log_ampliaciones.append({
+                    "curso_id": course_id,
+                    "estudiante_canvas_id": student_id,
+                    "estudiante_sis_id": estudiante_info.get('sis_user_id', 'N/A'),
+                    "estudiante_nombre": estudiante_info['name'],
+                    "actividad_id": assignment_id,
+                    "actividad_nombre": assignment_name,
+                    "fecha_inicio": fecha_inicio,
+                    "fecha_fin": fecha_fin,
+                    "fecha_procesado": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "accion": "actualizacion_override"
+                })
+                
+                return True
+            else:
+                return False
+        
+        elif opcion == '2':
+            # Eliminar y crear nuevo
+            print(f"   🔄 Eliminando override existente...")
+            if eliminar_override(course_id, assignment_id, override_id):
+                # Continuar con la creación normal
+                print(f"   ✨ Creando nuevo override...")
+            else:
+                print(f"   ❌ No se pudo eliminar el override existente")
+                return False
+        
+        elif opcion == '3':
+            print(f"   ⏭️  Saltando esta actividad...")
+            return False
+        
+        else:
+            print(f"   ⚠️  Opción no válida, saltando actividad...")
+            return False
+    
+    # 📝 PASO 2: Crear nuevo override (si no existía o si se eliminó el anterior)
     url = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/overrides"
     
     payload = {
@@ -636,7 +838,7 @@ def extender_actividad_estudiante(course_id, assignment_id, student_id, fecha_in
                 "fecha_inicio": fecha_inicio,
                 "fecha_fin": fecha_fin,
                 "fecha_procesado": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "accion": "extension_fechas"
+                "accion": "creacion_override"
             })
             
             return True
@@ -647,6 +849,7 @@ def extender_actividad_estudiante(course_id, assignment_id, student_id, fecha_in
     except requests.exceptions.RequestException as e:
         print(f"❌ Error de conexión: {str(e)}")
         return False
+
 
 def sugerir_fechas_automaticas():
     """
@@ -964,7 +1167,7 @@ def flujo_ampliacion_estudiante_individual():
                     due_date_local = due_date - timedelta(hours=5)  # Ajustar a zona horaria Colombia
                     fecha_vencimiento = due_date_local.strftime('%d/%m/%Y %H:%M')
                 
-                # Estado de intentosdd
+                # Estado de intentos
                 estado_intentos = ""
                 if act['intentos_disponibles'] == 'Ilimitado':
                     estado_intentos = "♾️  Ilimitados"
@@ -1060,7 +1263,7 @@ def flujo_ampliacion_estudiante_individual():
                     extensiones_fallidas += 1
                     continue
                 
-                # Extender la actividad
+                # Extender la actividad (AHORA CON GESTIÓN DE OVERRIDES)
                 if extender_actividad_estudiante(
                     curso_seleccionado['id'],
                     act_info['id'],
@@ -1173,6 +1376,7 @@ def menu():
     print("3. Gestión de fechas del curso")
     print("4. Validación de fechas de actividades")
     print("5. Fechas automáticas (Sábado → Martes)")
+    print("6. ✨ NUEVO: Gestión automática de overrides existentes")
     print("=" * 60)
     
     while True:

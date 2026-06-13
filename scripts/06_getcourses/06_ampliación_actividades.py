@@ -7,7 +7,9 @@ from datetime import datetime, timedelta
 Access_Token = os.getenv('Access_Token')
 API_URL = 'https://poli.instructure.com/api/v1/'
 ACCOUNT_ID = "1"
-HEADERS = {"Authorization": f"Bearer {Access_Token}"}
+HEADERS = {
+    "Authorization": f"Bearer {Access_Token}"
+}
 
 log_ampliaciones = []
 

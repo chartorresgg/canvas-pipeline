@@ -8,7 +8,10 @@ from collections import defaultdict
 Access_Token = os.getenv('Access_Token')
 API_URL = 'https://poli.instructure.com/api/v1/'
 ACCOUNT_ID = "1"
-HEADERS = {"Authorization": f"Bearer {Access_Token}"}
+HEADERS = {
+    "Authorization": f"Bearer {Access_Token}",
+    "User-Agent": "Ampliacion de Actividades/0.1.0"
+}
 
 log_ampliaciones = []
 

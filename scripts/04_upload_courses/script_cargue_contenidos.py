@@ -2,7 +2,6 @@
 Refactored Upload Courses Script - Canvas LMS Automation
 """
 
-
 import os
 import time
 import zipfile
@@ -22,7 +21,8 @@ API_URL = 'https://poli.instructure.com/api/v1/'
 ACCOUNT_ID = 1
 
 HEADERS = {
-    'Authorization': f'Bearer {ACCESS_TOKEN}'
+    'Authorization': f'Bearer {ACCESS_TOKEN}',
+    "User-Agent": "Cargue de contenidos por Unidades/0.1.0"
 }
 
 # ---------------------- CONFIGURACIÓN DINÁMICA DEL ZIP ----------------------
@@ -30,14 +30,14 @@ HEADERS = {
 print(Fore.YELLOW + "\nIngrese el NOMBRE del archivo .ZIP (sin extensión):")
 nombre_zip = input("Nombre del archivo ZIP: ").strip()
 
-base_path = r'C:\Users\Charlie\Documents'
+base_path = r'C:\Users\ceguzman\Documents'
 zip_file_path = os.path.join(base_path, f"{nombre_zip}.zip")
 temp_extract_folder = os.path.join(base_path, f"{nombre_zip}_temp")
 
 if not os.path.isfile(zip_file_path):
     raise FileNotFoundError(Fore.RED + f"❌ No se encontró el archivo: {zip_file_path}")
 
-plantilla_excel_path = r'C:\Users\Charlie\OneDrive - Politécnico Grancolombiano\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_upload_courses\templates_aulasmaster.xlsx'
+plantilla_excel_path = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_data_pipeline\scripts\04_upload_courses\templates_aulasmaster.xlsx'
 
 # ---------------------- FUNCIONES ----------------------
 
@@ -174,21 +174,51 @@ def corregir_estructura_contenido(ruta_base):
 
     # 2. Renombrar subcarpetas internas
     nombres_correctos = {
+        # Variaciones de la carpeta: Presentación.
         "presentacion": "1. Presentación",
+        "presentación": "1. Presentación",
+        "Presentación": "1. Presentación",
+        "presentación": "1. Presentación",
+        "Presentación": "1. Presentación",
+        "presentación": "1. Presentación",
+        "Presentación": "1. Presentación",
+        "presentación": "1. Presentación",
+
+        # Variaciones de la carpeta: Material fundamental.
         "materialfundamental": "2. Material fundamental",
+        "Material Fundamental": "2. Material fundamental",
+        "material fundamental": "2. Material fundamental",
+        "material Fundamental": "2. Material fundamental",
+        "Material fundamental": "2. Material fundamental",
+
+        # Variaciones de la carpeta: Material de trabajo.
         "materialdetrabajo": "3. Material de trabajo",
-        "complemento": "4. Complementos",
-        "complementaria": "4. Complementos",
-        "complementarias": "4. Complementos",
-        "complementarios": "4. Complementos",
-        "Complementarios": "4. Complementos",
+        "Material de trabajo": "3. Material de trabajo",
+        "Material de Trabajo": "3. Material de trabajo",
+        "material de trabajo": "3. Material de trabajo",
+        "material de Trabajo": "3. Material de trabajo",
+        "Material de Trabajo": "3. Material de trabajo",
+        "material de Trabajo": "3. Material de trabajo",
+
+        # Variaciones de la carpeta: Complementos.
         "materialcomplementario": "4. Complementos",
         "materialcomplementarios": "4. Complementos",
         "MaterialComplementarios": "4. Complementos",
         "MaterialComplementario": "4. Complementos",
         "Material Complementario": "4. Complementos",
+        "complemento": "4. Complementos",
+        "complementos": "4. Complementos",
+        "Complementos": "4. Complementos",
+        "Complemento": "4. Complementos",
+        "complementaria": "4. Complementos",
+        "complementarias": "4. Complementos",
+        "complementarios": "4. Complementos",
+        "Complementarios": "4. Complementos",
+
+        # Varaciones de la carpeta: Cierre.
         "cierre": "5. Cierre",
-        "presentación": "1. Presentación"
+        "Cierre": "5. Cierre"
+        
     }
 
     for subcarpeta in os.listdir(ruta_1archivos):
@@ -231,7 +261,9 @@ def corregir_estructura_contenido(ruta_base):
 
             # Detectar tipo
             tipo = ""
-            if "material" in nombre_limpio and "fundamental" in nombre_limpio:
+            if nombre_limpio.startswith("mf") or nombre_limpio.endswith("mf"):
+                tipo = "Material_Fundamental"
+            elif "material" in nombre_limpio and "fundamental" in nombre_limpio:
                 tipo = "Material_Fundamental"
             elif "lectura" in nombre_limpio:
                 tipo = "Lectura_Fundamental"
@@ -245,7 +277,7 @@ def corregir_estructura_contenido(ruta_base):
                 tipo = "Desconocido"
 
             if tipo == "Desconocido":
-                print(Fore.YELLOW + f"⚠ Tipo no reconocido para archivo: {archivo}")
+                print(Fore.RED + f"⚠ Tipo no reconocido para archivo: {archivo}")
                 continue
 
             # Detectar si ya tiene número secuencial
@@ -675,8 +707,8 @@ def actualizar_pagina_material_trabajo(course_id, page_url, archivos_ids):
 import re
 
 def actualizar_front_del_curso(course_id, nombre_curso):
-    ruta_excel = r'C:\Users\Charlie\OneDrive - Politécnico Grancolombiano\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_upload_courses\GM_ESC562.xlsx'
-    ruta_html = r'C:\Users\Charlie\OneDrive - Politécnico Grancolombiano\1 - Engineer Sytems\Programmer\2 - Python\00_scripts_apicanvas\scripts\04_upload_courses\course_front.html'
+    ruta_excel = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_data_pipeline\scripts\04_upload_courses\GM_ESC562.xlsx'
+    ruta_html = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_data_pipeline\scripts\04_upload_courses\course_front.html'
 
     with open(ruta_html, 'r', encoding='utf-8') as f:
         template_html = f.read()
@@ -754,7 +786,14 @@ def detectar_contenido_interactivo(archivos_ids):
                     # Patrón mejorado para manejar ambos casos:
                     # U1_Material fundamental (sin enumerar)
                     # U1_Material fundamental_1 (enumerado)
-                    match = re.match(r'U(\d+)_Material\s*fundamental(?:_(\d+))?', carpeta_contenido, re.IGNORECASE)
+                    # Reconocer ambos formatos: MF_U1 y U1_Material fundamental
+                    match = re.match(r'MF_U(\d+)(?:_(\d+))?', carpeta_contenido, re.IGNORECASE)
+                    if not match:
+                        # Intentar formato antiguo si el nuevo no coincide
+                        match = re.match(r'U(\d+)_Material\s*fundamental(?:_(\d+))?', carpeta_contenido, re.IGNORECASE)
+                    if not match:
+                        # Nuevo patrón: U4_MF4, U4_MF3, U4_MF2, U4_MF1, etc.
+                        match = re.match(r'U(\d+)_MF(\d+)', carpeta_contenido, re.IGNORECASE)
                     if match:
                         unidad = int(match.group(1))
                         # Si no hay número específico, asignar 1 por defecto (contenido principal)
@@ -879,6 +918,34 @@ def actualizar_material_fundamental(course_id, paginas_interactivas=None):
         data-api-endpoint="https://imgact.poligran.edu.co/dise_Instruc_v1/cabezote_mat_fund.png"
         data-api-returntype="File" /></p>
 """
+    # Leer URLs de videos de introducción del Excel
+    ruta_excel = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_data_pipeline\scripts\04_upload_courses\GM_ESC562.xlsx'
+    df_videos = pd.read_excel(ruta_excel, sheet_name="Cargar", header=None)
+    videos_introduccion = {}
+
+    print(Fore.YELLOW + "\n📹 Leyendo videos de introducción del Excel...")
+
+    for i in range(len(df_videos)):
+        try:
+            clave_original = str(df_videos.iloc[i, 0]).strip()
+            clave_limpia = limpiar_texto(clave_original)  # Usa la función existente
+            
+            # Detectar si es un video de introducción
+            if "video" in clave_limpia and "introduccion" in clave_limpia:
+                # Extraer número de unidad del final
+                partes = clave_original.split()
+                if partes and partes[-1].isdigit():
+                    numero_unidad = int(partes[-1])
+                    url_video = str(df_videos.iloc[i, 1]).strip()
+                    videos_introduccion[numero_unidad] = url_video
+                    print(Fore.GREEN + f"   ✅ Video U{numero_unidad}: {url_video}")
+        except Exception as e:
+            continue
+
+    if not videos_introduccion:
+        print(Fore.YELLOW + "   ⚠️ No se encontraron videos de introducción en el Excel")
+    else:
+        print(Fore.CYAN + f"   📊 Total videos encontrados: {len(videos_introduccion)}")
 
     print(Fore.YELLOW + "\n🔄 Actualizando páginas de Material Fundamental...")
     
@@ -888,6 +955,22 @@ def actualizar_material_fundamental(course_id, paginas_interactivas=None):
         botones_lectura = []
         botones_actividad = []
         botones_interactivos = []
+        botones_video = []
+
+        # Generar botón de video de introducción si existe
+        if unidad in videos_introduccion:
+            url_video = videos_introduccion[unidad]
+            codigo_img = f"012VINT0{unidad}"
+            
+            # Validar que la URL no esté vacía
+            if url_video and url_video != "nan":
+                boton_video_html = f"""<a class="toModal" title="Vídeo de introducción" href="{url_video}" target="_blank" rel="noopener"><span class="iconos"><img id="20605" style="width: 190px;" src="https://imgact.poligran.edu.co/dise_Instruc_v1/{codigo_img}.png" alt="video" data-api-endpoint="https://imgact.poligran.edu.co/dise_Instruc_v1/{codigo_img}.png" data-api-returntype="File" /></span></a>"""
+                botones_video.append(boton_video_html)
+                print(Fore.GREEN + f"   🎥 Video U{unidad}: {codigo_img} → {url_video[:50]}...")
+            else:
+                print(Fore.YELLOW + f"   ⚠️ URL vacía para video U{unidad}")
+        else:
+            print(Fore.YELLOW + f"   ℹ️ No hay video de introducción para U{unidad}")
 
         # Agrupar archivos por tipo y ordenar por número secuencial
         archivos_unidad = {}
@@ -906,10 +989,10 @@ def actualizar_material_fundamental(course_id, paginas_interactivas=None):
 
             # Determinar tipo y código de imagen base
             tipo_info = None
+            # ✅ DEBE ESTAR PRIMERO
             if "materialfundamental" in nombre_limpio:
                 tipo_info = {"tipo": "material", "codigo_base": "013INF00", "categoria": "actividad"}
             elif "lecturafundamental" in nombre_limpio:
-                # Código basado en el número secuencial del archivo
                 numero_secuencial = None
                 match_numero = re.search(r'_(\d+)$', nombre_sin_ext)
                 if match_numero:
@@ -917,7 +1000,6 @@ def actualizar_material_fundamental(course_id, paginas_interactivas=None):
                     codigo_lectura = f"02LF{numero_secuencial:02d}"
                 else:
                     codigo_lectura = "02LF01"
-                
                 tipo_info = {"tipo": "lectura", "codigo_base": codigo_lectura, "categoria": "lectura"}
             elif "formativa" in nombre_limpio:
                 tipo_info = {"tipo": "actividad_formativa", "codigo_base": f"04AF0{unidad}", "categoria": "actividad"}
@@ -966,8 +1048,11 @@ def actualizar_material_fundamental(course_id, paginas_interactivas=None):
                 codigo_img = tipo_info["codigo_base"]
                 
                 # Logging para verificar códigos
+                # Logging para verificar códigos
                 if tipo_info["tipo"] == "lectura":
                     print(Fore.CYAN + f"   📚 {nombre_completo} → {codigo_img}")
+                elif tipo_info["tipo"] == "material":  # ✅ AGREGAR ESTO
+                    print(Fore.CYAN + f"   📄 {nombre_completo} → {codigo_img}")
 
                 # Generar botón HTML
                 boton_html = f"""
@@ -1002,27 +1087,32 @@ def actualizar_material_fundamental(course_id, paginas_interactivas=None):
         else:
             print(Fore.YELLOW + f"   ⚠ No hay contenido interactivo para Unidad {unidad}")
 
-        # Orden de contenido: Banner > Lecturas > Contenido Interactivo > Actividades
+        # Orden de contenido: Banner > Video Intro > Lecturas > Contenido Interactivo > Actividades
         contenido_html_parts = [
             encabezado_html,
             "\n<p>\n"
         ]
-        
+
+        # Agregar video de introducción si existe (PRIMERO)
+        if botones_video:
+            contenido_html_parts.extend(botones_video)
+            contenido_html_parts.append("\n")
+
         # Agregar lecturas si existen
         if botones_lectura:
             contenido_html_parts.extend(botones_lectura)
             contenido_html_parts.append("\n")
-        
+
         # Agregar contenido interactivo si existe
         if botones_interactivos:
             contenido_html_parts.extend(botones_interactivos)
             contenido_html_parts.append("\n")
-        
+
         # Agregar actividades si existen
         if botones_actividad:
             contenido_html_parts.extend(botones_actividad)
             contenido_html_parts.append("\n")
-        
+
         contenido_html_parts.append("</p>")
         
         cuerpo_html = "".join(contenido_html_parts)
@@ -1043,12 +1133,14 @@ def actualizar_material_fundamental(course_id, paginas_interactivas=None):
         total_interactivos = len(botones_interactivos)
         total_lecturas = len(botones_lectura)
         total_actividades = len(botones_actividad)
+        total_videos = len(botones_video)
         
         print(Fore.CYAN + f"   📊 Unidad {unidad} - Resumen:")
+        print(Fore.CYAN + f"      • Videos: {total_videos}")
         print(Fore.CYAN + f"      • Lecturas: {total_lecturas}")
         print(Fore.CYAN + f"      • Contenidos Interactivos: {total_interactivos}")
         print(Fore.CYAN + f"      • Actividades: {total_actividades}")
-        print(Fore.CYAN + f"      • Total: {total_lecturas + total_interactivos + total_actividades}")
+        print(Fore.CYAN + f"      • Total: {total_videos + total_lecturas + total_interactivos + total_actividades}")
 
 
 def mostrar_resumen_contenido_interactivo(contenido_interactivo, paginas_interactivas):
