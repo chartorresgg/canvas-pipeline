@@ -1,8 +1,8 @@
 """Cliente HTTP para la API de Canvas: sesión con pool de conexiones,
-reintentos con backoff y paginación automática."""
+reintentos con backoff (errores de red y límite de tasa 429) y
+paginación automática."""
 
 import time
-from functools import wraps
 from typing import Any, Iterator, Optional
 
 import requests
@@ -12,30 +12,8 @@ from .logging_setup import get_logger
 
 logger = get_logger("canvas_toolkit")
 
-
-def retry_con_backoff(max_intentos: int = 3, backoff_base: int = 2):
-    """Reintenta una función ante errores de red, con espera exponencial."""
-
-    def decorator(func):
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            for intento in range(max_intentos):
-                try:
-                    return func(*args, **kwargs)
-                except requests.exceptions.RequestException as e:
-                    if intento == max_intentos - 1:
-                        logger.error(f"{func.__name__} falló después de {max_intentos} intentos: {e}")
-                        raise
-                    espera = backoff_base ** intento
-                    logger.warning(
-                        f"{func.__name__} error, reintentando en {espera}s "
-                        f"(intento {intento + 1}/{max_intentos}): {e}"
-                    )
-                    time.sleep(espera)
-
-        return wrapper
-
-    return decorator
+MAX_INTENTOS_DEFAULT = 5
+BACKOFF_BASE_DEFAULT = 2
 
 
 class CanvasClient:
@@ -77,28 +55,70 @@ class CanvasClient:
         logger.error(f"Token inválido o expirado (status {response.status_code})")
         return False
 
-    @retry_con_backoff()
+    def _send(self, method: str, endpoint: str,
+              max_intentos: int = MAX_INTENTOS_DEFAULT,
+              backoff_base: int = BACKOFF_BASE_DEFAULT,
+              **kwargs) -> requests.Response:
+        """Envía una petición HTTP reintentando ante errores de red y ante
+        límite de tasa excedido (429), con espera exponencial (o el valor
+        de la cabecera Retry-After, si Canvas la envía)."""
+        url = self._url(endpoint)
+
+        for intento in range(max_intentos):
+            try:
+                response = self.session.request(method, url, timeout=self.timeout, **kwargs)
+            except requests.exceptions.RequestException as e:
+                if intento == max_intentos - 1:
+                    logger.error(f"{method} {url} falló después de {max_intentos} intentos: {e}")
+                    raise
+                espera = backoff_base ** intento
+                logger.warning(
+                    f"{method} {url} error de red, reintentando en {espera}s "
+                    f"(intento {intento + 1}/{max_intentos}): {e}"
+                )
+                time.sleep(espera)
+                continue
+
+            if response.status_code == 429:
+                if intento == max_intentos - 1:
+                    logger.error(f"{method} {url}: límite de tasa excedido tras {max_intentos} intentos")
+                    return response
+                espera = self._espera_rate_limit(response, intento, backoff_base)
+                logger.warning(
+                    f"{method} {url}: límite de tasa alcanzado (429), reintentando en "
+                    f"{espera:.1f}s (intento {intento + 1}/{max_intentos})"
+                )
+                time.sleep(espera)
+                continue
+
+            return response
+
+        return response
+
+    @staticmethod
+    def _espera_rate_limit(response: requests.Response, intento: int, backoff_base: int) -> float:
+        retry_after = response.headers.get("Retry-After")
+        if retry_after:
+            try:
+                return float(retry_after)
+            except ValueError:
+                pass
+        return float(backoff_base ** (intento + 1))
+
     def get(self, endpoint: str, params: Optional[dict] = None, operation: str = "") -> Optional[Any]:
-        url = self._url(endpoint)
-        response = self.session.get(url, params=params, timeout=self.timeout)
+        response = self._send("GET", endpoint, params=params)
         return self._handle_response(response, operation)
 
-    @retry_con_backoff()
     def post(self, endpoint: str, data: Optional[dict] = None, operation: str = "") -> Optional[Any]:
-        url = self._url(endpoint)
-        response = self.session.post(url, data=data, timeout=self.timeout)
+        response = self._send("POST", endpoint, data=data)
         return self._handle_response(response, operation)
 
-    @retry_con_backoff()
     def put(self, endpoint: str, data: Optional[dict] = None, operation: str = "") -> Optional[Any]:
-        url = self._url(endpoint)
-        response = self.session.put(url, data=data, timeout=self.timeout)
+        response = self._send("PUT", endpoint, data=data)
         return self._handle_response(response, operation)
 
-    @retry_con_backoff()
     def delete(self, endpoint: str, params: Optional[dict] = None, operation: str = "") -> Optional[Any]:
-        url = self._url(endpoint)
-        response = self.session.delete(url, params=params, timeout=self.timeout)
+        response = self._send("DELETE", endpoint, params=params)
         if response.status_code in (200, 204):
             return {"success": True}
         logger.error(f"DELETE falló ({operation}) {response.status_code}: {response.text}")
@@ -106,11 +126,11 @@ class CanvasClient:
 
     def paginate(self, endpoint: str, params: Optional[dict] = None, operation: str = "") -> Iterator[Any]:
         """Itera sobre todas las páginas de un endpoint, devolviendo cada elemento."""
-        url = self._url(endpoint)
+        url = endpoint
         current_params = params
 
         while url:
-            response = self.session.get(url, params=current_params, timeout=self.timeout)
+            response = self._send("GET", url, params=current_params)
             data = self._handle_response(response, operation)
             if data is None:
                 return

@@ -194,26 +194,64 @@ class CanvasForumManager:
 
     # ── Análisis de contenido ────────────────────────────────────────────────
 
-    def check_rubric_association(self, asgn: Dict) -> Dict:
+    def resolve_rubric_association_id(self, course_id: int, rubric_id: int,
+                                       assignment_id: Optional[int] = None) -> Optional[int]:
+        """
+        Resuelve el ID real de la RubricAssociation a partir del ID de la rúbrica.
+
+        rubric_settings.id (en GET /assignments/:id) es el ID de la Rubric,
+        NO de la RubricAssociation — por eso PUT /rubric_associations/:id con
+        ese valor devuelve 404.
+
+        GET /courses/:course_id/rubrics/:rubric_id?include[]=associations
+        requiere permisos de gestión de rúbricas (403 con un token de
+        profesor/TA normal), así que en su lugar listamos las asociaciones
+        del curso:
+
+            GET /courses/:course_id/rubric_associations
+
+        y filtramos por la rúbrica y el assignment buscados.
+        """
+        if not rubric_id:
+            return None
+
+        url = f"{self.API_URL}/courses/{course_id}/rubric_associations"
+        try:
+            r = self.client.session.get(url, timeout=10)
+            if r.status_code != 200:
+                return None
+
+            associations = r.json() or []
+            for assoc in associations:
+                if assoc.get("rubric_id") != rubric_id:
+                    continue
+                if assoc.get("association_type") != "Assignment":
+                    continue
+                if assignment_id and assoc.get("association_id") != assignment_id:
+                    continue
+                return assoc.get("id")
+        except requests.exceptions.RequestException as e:
+            print(Fore.RED + f"❌ Error resolviendo rubric_association_id "
+                             f"(rúbrica {rubric_id}, curso {course_id}): {e}")
+        return None
+
+    def check_rubric_association(self, asgn: Dict, course_id: Optional[int] = None,
+                                  assignment_id: Optional[int] = None) -> Dict:
         """
         Extrae info de rúbrica del assignment.
 
         Estructura de la respuesta Canvas (GET /assignments/:id):
 
-            rubric_settings: {
-                "id":    <int>   ← Es el ID de la RubricAssociation, NO de la rúbrica.
-                                   Se usa en PUT /rubric_associations/:id
-                "title": <str>
-                ...
-            }
-            rubric: [           ← Array de criterios de la rúbrica
-                { "id": <rubric_criterion_id>, ... }
-            ]
+            rubric_settings: { "id": <rubric_id>, "title": <str>, ... }
+            rubric: [ { "id": <rubric_criterion_id>, ... } ]
 
-        Por eso guardamos rubric_settings.id como 'rubric_association_id'.
+        rubric_settings.id es el ID de la Rubric. El ID de la RubricAssociation
+        (necesario para PUT /rubric_associations/:id) se resuelve aparte vía
+        resolve_rubric_association_id().
         """
         has_rubric           = False
-        rubric_association_id = None   # ID para PUT /rubric_associations/:id
+        rubric_id            = None
+        rubric_association_id = None   # ID real para PUT /rubric_associations/:id
         rubric_title         = ""
         use_rubric           = asgn.get("use_rubric_for_grading", False)
 
@@ -225,13 +263,18 @@ class CanvasForumManager:
 
         rubric_settings = asgn.get("rubric_settings")
         if rubric_settings and isinstance(rubric_settings, dict):
-            # Canvas expone el ID de la RubricAssociation en rubric_settings.id
-            rubric_association_id = rubric_settings.get("id")
-            rubric_title          = rubric_settings.get("title", rubric_title)
-            has_rubric            = True
+            rubric_id    = rubric_settings.get("id")
+            rubric_title = rubric_settings.get("title", rubric_title)
+            has_rubric   = True
+
+        if rubric_id and course_id:
+            rubric_association_id = self.resolve_rubric_association_id(
+                course_id, rubric_id, assignment_id
+            )
 
         return {
             "has_rubric":           has_rubric,
+            "rubric_id":            rubric_id,
             "rubric_association_id": rubric_association_id,
             "rubric_title":         rubric_title,
             "use_rubric_for_grading": use_rubric,
@@ -329,7 +372,7 @@ class CanvasForumManager:
                     assignment_id = disc.get("assignment_id")
 
                     asgn        = self.get_assignment_details(course_id, assignment_id) if assignment_id else {}
-                    rubric_info = self.check_rubric_association(asgn)
+                    rubric_info = self.check_rubric_association(asgn, course_id, assignment_id)
                     pdf_info    = self.check_pdf_in_discussion(disc)
                     has_image   = self.check_image_in_discussion(disc)
 
