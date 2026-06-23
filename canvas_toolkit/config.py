@@ -38,7 +38,7 @@ class Config:
             )
         return {
             "Authorization": f"Bearer {token}",
-            "User-Agent": "CanvasToolkit/1.0",
+            "User-Agent": "PoligranCanvasToolkit/1.0 (solicitudesambientes@poligran.edu.co)",
         }
 
     @classmethod

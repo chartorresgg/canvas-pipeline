@@ -2,6 +2,7 @@
 reintentos con backoff (errores de red y límite de tasa 429) y
 paginación automática."""
 
+import atexit
 import time
 from typing import Any, Iterator, Optional
 
@@ -14,6 +15,11 @@ logger = get_logger("canvas_toolkit")
 
 MAX_INTENTOS_DEFAULT = 5
 BACKOFF_BASE_DEFAULT = 2
+
+# Umbral de cuota restante (header X-Rate-Limit-Remaining) bajo el cual se
+# advierte en el log; no hay forma de saber la cuota máxima (Canvas no la
+# expone), así que es un aviso de "se está agotando", no un porcentaje.
+QUOTA_WARNING_THRESHOLD = 200.0
 
 
 class CanvasClient:
@@ -33,6 +39,10 @@ class CanvasClient:
         )
         self.session.mount("https://", adapter)
         self.session.mount("http://", adapter)
+
+        self._costo_acumulado = 0.0
+        self._cuota_baja_advertida = False
+        atexit.register(self._loguear_resumen_consumo)
 
     def _url(self, endpoint: str) -> str:
         if endpoint.startswith("http"):
@@ -60,8 +70,14 @@ class CanvasClient:
               backoff_base: int = BACKOFF_BASE_DEFAULT,
               **kwargs) -> requests.Response:
         """Envía una petición HTTP reintentando ante errores de red y ante
-        límite de tasa excedido (429), con espera exponencial (o el valor
-        de la cabecera Retry-After, si Canvas la envía)."""
+        límite de tasa excedido, con espera exponencial (o el valor de la
+        cabecera Retry-After, si Canvas la envía).
+
+        Canvas señaliza el throttling con 429 o con 403 (su doc oficial de
+        "Throttling" dice textualmente 403 Forbidden / Rate Limit Exceeded;
+        algunos despliegues devuelven 429). Un 403 normal (sin permisos) no
+        trae la cabecera X-Rate-Limit-Remaining, así que esa cabecera es lo
+        que distingue throttling de un error de permisos real."""
         url = self._url(endpoint)
 
         for intento in range(max_intentos):
@@ -79,13 +95,18 @@ class CanvasClient:
                 time.sleep(espera)
                 continue
 
-            if response.status_code == 429:
+            self._registrar_consumo(response)
+
+            if self._es_rate_limit(response):
                 if intento == max_intentos - 1:
-                    logger.error(f"{method} {url}: límite de tasa excedido tras {max_intentos} intentos")
+                    logger.error(
+                        f"{method} {url}: límite de tasa excedido tras {max_intentos} intentos "
+                        f"(status {response.status_code})"
+                    )
                     return response
                 espera = self._espera_rate_limit(response, intento, backoff_base)
                 logger.warning(
-                    f"{method} {url}: límite de tasa alcanzado (429), reintentando en "
+                    f"{method} {url}: límite de tasa alcanzado ({response.status_code}), reintentando en "
                     f"{espera:.1f}s (intento {intento + 1}/{max_intentos})"
                 )
                 time.sleep(espera)
@@ -94,6 +115,50 @@ class CanvasClient:
             return response
 
         return response
+
+    @staticmethod
+    def _es_rate_limit(response: requests.Response) -> bool:
+        if response.status_code == 429:
+            return True
+        return response.status_code == 403 and "X-Rate-Limit-Remaining" in response.headers
+
+    def _registrar_consumo(self, response: requests.Response) -> None:
+        """Acumula el costo de cada request (X-Request-Cost) y advierte una
+        sola vez (hasta que la cuota se recupere) si la cuota restante
+        (X-Rate-Limit-Remaining) cae bajo el umbral, para detectar a tiempo
+        un script que esté a punto de ser limitado por Canvas."""
+        costo = response.headers.get("X-Request-Cost")
+        if costo:
+            try:
+                self._costo_acumulado += float(costo)
+            except ValueError:
+                pass
+
+        restante = response.headers.get("X-Rate-Limit-Remaining")
+        if restante is None:
+            return
+        try:
+            restante_val = float(restante)
+        except ValueError:
+            return
+
+        if restante_val < QUOTA_WARNING_THRESHOLD:
+            if not self._cuota_baja_advertida:
+                logger.warning(
+                    f"Cuota de la API de Canvas baja: quedan {restante_val:.1f} puntos "
+                    f"(umbral de aviso: {QUOTA_WARNING_THRESHOLD:.0f}). Si sigue bajando, "
+                    "Canvas empezará a rechazar requests con 403/429."
+                )
+                self._cuota_baja_advertida = True
+        else:
+            self._cuota_baja_advertida = False
+
+    def _loguear_resumen_consumo(self) -> None:
+        if self._costo_acumulado > 0:
+            logger.info(
+                f"Consumo total de cuota de la API de Canvas en esta corrida: "
+                f"{self._costo_acumulado:.1f} puntos"
+            )
 
     @staticmethod
     def _espera_rate_limit(response: requests.Response, intento: int, backoff_base: int) -> float:

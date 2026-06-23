@@ -35,7 +35,8 @@ class Config:
             raise ValueError("Canvas access token not found in environment variables")
         
         return {
-            "Authorization": f"Bearer {token}"
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "PoligranCanvasToolkit/1.0 (solicitudesambientes@poligran.edu.co)",
             # Don't set Content-Type to let requests determine it automatically
         }
     
