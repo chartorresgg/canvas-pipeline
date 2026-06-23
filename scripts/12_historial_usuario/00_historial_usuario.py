@@ -38,12 +38,16 @@ init(autoreset=True)
 ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
 MAX_WORKERS = 3
 OFFSET_COLOMBIA = timedelta(hours=5)
-DATE_COLUMNS = {"fecha_hora", "fecha_entrega", "ultima_conexion", "fecha_apertura", "fecha_cierre"}
+DATE_COLUMNS = {
+    "fecha_hora", "fecha_entrega", "ultima_conexion", "fecha_apertura", "fecha_cierre",
+    "fecha_matricula", "fecha_apertura_ampliacion", "fecha_cierre_ampliacion",
+}
 
 COL_LABELS_RESUMEN = {
     "curso_id": "ID Curso (URL)",
     "curso_nombre": "Nombre del curso",
     "curso_sis_id": "SIS_ID Curso",
+    "fecha_matricula": "Fecha de matrícula",
     "ultima_conexion": "Última conexión",
     "total_actividades": "Total actividades",
     "actividades_sin_entregar": "Actividades sin entregar",
@@ -68,8 +72,10 @@ COL_LABELS_ACTIVIDADES = {
     "curso_sis_id": "SIS_ID Curso",
     "actividad_id": "ID Actividad",
     "actividad_nombre": "Nombre actividad",
-    "fecha_apertura": "Fecha de apertura (estudiante)",
-    "fecha_cierre": "Fecha de cierre (estudiante)",
+    "fecha_apertura": "Fecha de apertura (curso)",
+    "fecha_cierre": "Fecha de cierre (curso)",
+    "fecha_apertura_ampliacion": "Fecha de apertura (ampliación)",
+    "fecha_cierre_ampliacion": "Fecha de cierre (ampliación)",
     "fecha_entrega": "Fecha de entrega",
     "estado": "Estado",
     "puntaje_obtenido": "Puntaje obtenido",
@@ -147,18 +153,10 @@ def resolver_dispositivo(pv: Dict) -> str:
     return " / ".join(partes) if partes else "Navegador web"
 
 
-def resolver_fechas_estudiante(act: Dict, student_id: int) -> Dict[str, Optional[str]]:
-    """Fecha de apertura (unlock_at) y cierre (lock_at/due_at) de una
-    actividad PARA ESE ESTUDIANTE puntual: respeta ampliaciones/overrides
-    individuales antes de caer a las fechas base del curso."""
-    for override in act.get("overrides") or []:
-        if student_id in (override.get("student_ids") or []):
-            return {
-                "unlock_at": override.get("unlock_at"),
-                "due_at": override.get("due_at"),
-                "lock_at": override.get("lock_at"),
-            }
-
+def resolver_fechas_generales(act: Dict) -> Dict[str, Optional[str]]:
+    """Fecha de apertura (unlock_at) y cierre (lock_at/due_at) GENERALES de
+    la actividad dentro del curso (fechas "base", sin overrides), tal como
+    se ven en la página de Tareas para la mayoría de estudiantes."""
     for date_obj in act.get("all_dates") or []:
         if date_obj.get("base"):
             return {
@@ -171,6 +169,19 @@ def resolver_fechas_estudiante(act: Dict, student_id: int) -> Dict[str, Optional
         "unlock_at": act.get("unlock_at"),
         "due_at": act.get("due_at"),
         "lock_at": act.get("lock_at"),
+    }
+
+
+def resolver_fechas_override(override: Optional[Dict]) -> Optional[Dict[str, Optional[str]]]:
+    """Fechas de la ampliación/override puntual de un estudiante, a partir
+    del override traído desde el endpoint canónico
+    (/assignments/{id}/overrides, ver `obtener_override_estudiante`)."""
+    if override is None:
+        return None
+    return {
+        "unlock_at": override.get("unlock_at"),
+        "due_at": override.get("due_at"),
+        "lock_at": override.get("lock_at"),
     }
 
 
@@ -219,6 +230,7 @@ class HistorialUsuarioManager:
         # reutilizan en vez de volver a pedirlos a la API.
         self._cache_actividades = ThreadSafeCache()
         self._cache_foros = ThreadSafeCache()
+        self._cache_overrides_actividad = ThreadSafeCache()
 
     # ── Búsqueda de estudiante ───────────────────────────────────────────
 
@@ -243,11 +255,34 @@ class HistorialUsuarioManager:
             params={"enrollment_state": "active", "include": ["term"], "per_page": 100},
             operation=f"Cursos activos del usuario {student_id}",
         ))
+        fechas_matricula = self._obtener_fechas_matricula(student_id)
         for curso in cursos:
             term = curso.get("term") or {}
             curso["term_name"] = term.get("name", "Sin término")
             curso["name"] = extraer_nombre_curso(curso["name"])
+            curso["fecha_matricula"] = fechas_matricula.get(curso["id"])
         return cursos
+
+    def _obtener_fechas_matricula(self, student_id: int) -> Dict[int, datetime]:
+        """El endpoint users/:id/courses no expone la fecha de matrícula
+        (su include[] no admite "enrollments"); hay que pedirla aparte vía
+        /enrollments, que es lo que Canvas muestra como "Creado" en la
+        página de People de cada curso. Si el estudiante quedó matriculado
+        más de una vez en el mismo curso, se toma la matrícula más antigua."""
+        matriculas = self.client.paginate(
+            f"users/{student_id}/enrollments",
+            params={"state[]": ["active"], "per_page": 100},
+            operation=f"Matrículas del usuario {student_id}",
+        )
+        fechas: Dict[int, datetime] = {}
+        for matricula in matriculas:
+            course_id = matricula.get("course_id")
+            creado = _a_fecha_local(matricula.get("created_at"))
+            if course_id is None or creado is None:
+                continue
+            if course_id not in fechas or creado < fechas[course_id]:
+                fechas[course_id] = creado
+        return fechas
 
     # ── Historial de páginas (page views) ───────────────────────────────
 
@@ -327,6 +362,29 @@ class HistorialUsuarioManager:
         self._cache_actividades.set(course_id, actividades)
         return actividades
 
+    def obtener_overrides_actividad(self, course_id: int, assignment_id: int) -> List[Dict]:
+        """Consulta el endpoint canónico de overrides de una actividad
+        (/courses/:id/assignments/:id/overrides). A diferencia del
+        include[]=overrides de /assignments, este endpoint siempre refleja
+        el estado real en Canvas, incluyendo overrides de estudiante
+        individual creados después de que se cacheó la lista de actividades."""
+        cache_key = (course_id, assignment_id)
+        if cache_key in self._cache_overrides_actividad:
+            return self._cache_overrides_actividad.get(cache_key)
+        overrides = list(self.client.paginate(
+            f"courses/{course_id}/assignments/{assignment_id}/overrides",
+            params={"per_page": 100},
+            operation=f"Overrides de la actividad {assignment_id} (curso {course_id})",
+        ))
+        self._cache_overrides_actividad.set(cache_key, overrides)
+        return overrides
+
+    def obtener_override_estudiante(self, course_id: int, assignment_id: int, student_id: int) -> Optional[Dict]:
+        for override in self.obtener_overrides_actividad(course_id, assignment_id):
+            if student_id in (override.get("student_ids") or []):
+                return override
+        return None
+
     def obtener_foros_curso(self, course_id: int) -> List[Dict]:
         if course_id in self._cache_foros:
             return self._cache_foros.get(course_id)
@@ -376,7 +434,14 @@ class HistorialUsuarioManager:
             sub = submissions_map.get(act["id"], {})
             score = sub.get("score")
             porcentaje = round((score / puntos_max) * 100, 1) if score is not None else None
-            fechas = resolver_fechas_estudiante(act, student_id)
+            fechas_generales = resolver_fechas_generales(act)
+
+            # Se consulta siempre el endpoint canónico de overrides (no el
+            # campo "overrides" embebido en /assignments, que puede venir
+            # incompleto y es justamente la causa de que una ampliación no
+            # se reflejara en el reporte).
+            override = self.obtener_override_estudiante(course_id, act["id"], student_id)
+            fechas_override = resolver_fechas_override(override)
 
             filas_actividades.append({
                 "curso_id": course_id,
@@ -384,8 +449,13 @@ class HistorialUsuarioManager:
                 "curso_sis_id": curso.get("sis_course_id") or "",
                 "actividad_id": act["id"],
                 "actividad_nombre": act.get("name"),
-                "fecha_apertura": _a_fecha_local(fechas["unlock_at"]),
-                "fecha_cierre": _a_fecha_local(fechas["lock_at"] or fechas["due_at"]),
+                "fecha_apertura": _a_fecha_local(fechas_generales["unlock_at"]),
+                "fecha_cierre": _a_fecha_local(fechas_generales["lock_at"] or fechas_generales["due_at"]),
+                "fecha_apertura_ampliacion": _a_fecha_local(fechas_override["unlock_at"]) if fechas_override else None,
+                "fecha_cierre_ampliacion": (
+                    _a_fecha_local(fechas_override["lock_at"] or fechas_override["due_at"])
+                    if fechas_override else None
+                ),
                 "fecha_entrega": _a_fecha_local(sub.get("submitted_at")),
                 "estado": traducir_estado(sub.get("workflow_state", "unsubmitted")),
                 "puntaje_obtenido": score,
@@ -535,6 +605,7 @@ def construir_resumen(cursos: List[Dict], filas_acceso: List[Dict], filas_activi
             "curso_id": course_id,
             "curso_nombre": curso["name"],
             "curso_sis_id": curso.get("sis_course_id") or "",
+            "fecha_matricula": curso.get("fecha_matricula"),
             "ultima_conexion": ultima_conexion,
             "total_actividades": len(actividades_curso),
             "actividades_sin_entregar": sin_entregar,
