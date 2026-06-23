@@ -18,7 +18,7 @@ from tqdm import tqdm
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from canvas_toolkit import config, CanvasClient
-from canvas_toolkit.io_utils import load_excel, validate_columns, generate_timestamp, save_excel
+from canvas_toolkit.io_utils import load_excel, validate_columns, generate_timestamp, save_excel, get_output_dir
 
 init(autoreset=True)
 
@@ -144,7 +144,7 @@ class MassiveEnrollmentProcessor:
         barra.close()
 
         self._print_summary(results)
-        self._guardar_reportes(excel_file, results)
+        self._guardar_reportes(results)
 
         return results
 
@@ -328,14 +328,14 @@ class MassiveEnrollmentProcessor:
 
         print(Fore.CYAN + BAR)
 
-    def _guardar_reportes(self, excel_file: Path, results: Dict[str, Any]) -> None:
+    def _guardar_reportes(self, results: Dict[str, Any]) -> None:
         timestamp = generate_timestamp()
         sufijo = "_simulado" if self.dry_run else ""
 
-        xlsx_path = excel_file.parent / f"matriculaciones_resultados_{timestamp}{sufijo}.xlsx"
+        xlsx_path = get_output_dir(__file__) / f"matriculaciones_resultados_{timestamp}{sufijo}.xlsx"
         self._save_results_excel(results, xlsx_path)
 
-        print(Fore.GREEN + f"📊 Reporte de Excel:  {xlsx_path.name}")
+        print(Fore.GREEN + f"📊 Reporte de Excel:  {xlsx_path}")
 
     @staticmethod
     def _save_results_txt(results: Dict[str, Any], output_file: Path) -> None:

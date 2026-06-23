@@ -46,6 +46,17 @@ def generate_timestamp() -> str:
     return datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
+def get_output_dir(script_file: Union[str, Path]) -> Path:
+    """Devuelve (y crea si no existe) data/<carpeta_del_script>/ en la raíz
+    del proyecto, para que los reportes generados queden en una ruta fija
+    sin importar desde dónde se ejecute el script."""
+    script_path = Path(script_file).resolve()
+    project_root = script_path.parents[2]
+    output_dir = project_root / "data" / script_path.parent.name
+    output_dir.mkdir(parents=True, exist_ok=True)
+    return output_dir
+
+
 def backup_file(file_path: Union[str, Path]) -> Path | None:
     """Crea una copia con timestamp del archivo dado. Devuelve la ruta de la copia o None si no existe."""
     path = Path(file_path)

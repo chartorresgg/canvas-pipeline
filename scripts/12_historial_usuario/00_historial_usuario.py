@@ -3,16 +3,18 @@ Historial de acceso y calificaciones de un estudiante en Canvas LMS.
 
 Busca un estudiante por SIS_ID/PIDM, permite elegir entre sus cursos
 activos (agrupados por periodo) y genera un .xlsx con tres pestañas:
-  - Resumen: una fila por curso con última conexión, total de visitas,
-    actividades sin entregar y promedio de % logrado.
+  - Resumen: una fila por curso con última conexión, total de actividades,
+    actividades sin entregar y calificación obtenida/máxima.
   - Historial_Acceso: páginas visitadas en los cursos elegidos (últimos
     30/60 días), con fecha, hora e IP.
-  - Actividades_Calificaciones: todas las actividades de esos cursos con
-    fecha de entrega, puntaje obtenido y puntaje máximo.
+  - Actividades_Calificaciones: actividades con ponderación (las que
+    aparecen en la página de Tareas/Assignments) con fecha de entrega,
+    estado, puntaje obtenido y puntaje máximo.
 """
 
 import re
 import sys
+import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
@@ -24,28 +26,28 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 import pandas as pd
+from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from canvas_toolkit import config, CanvasClient
-from canvas_toolkit.io_utils import generate_timestamp
+from canvas_toolkit import config, CanvasClient, ThreadSafeCache
+from canvas_toolkit.io_utils import generate_timestamp, get_output_dir
 
 init(autoreset=True)
 
 ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
 MAX_WORKERS = 3
 OFFSET_COLOMBIA = timedelta(hours=5)
-DATE_COLUMNS = {"fecha_hora", "fecha_entrega", "ultima_conexion"}
+DATE_COLUMNS = {"fecha_hora", "fecha_entrega", "ultima_conexion", "fecha_apertura", "fecha_cierre"}
 
 COL_LABELS_RESUMEN = {
     "curso_id": "ID Curso (URL)",
     "curso_nombre": "Nombre del curso",
     "curso_sis_id": "SIS_ID Curso",
     "ultima_conexion": "Última conexión",
-    "total_visitas": "Total visitas",
     "total_actividades": "Total actividades",
     "actividades_sin_entregar": "Actividades sin entregar",
-    "promedio_porcentaje": "% Logrado promedio",
+    "calificacion_total": "Calificación obtenida/máxima",
 }
 
 COL_LABELS_ACCESO = {
@@ -54,10 +56,10 @@ COL_LABELS_ACCESO = {
     "curso_sis_id": "SIS_ID Curso",
     "pagina_visitada": "Página visitada",
     "actividad_nombre": "Nombre de la actividad",
-    "url": "URL completa",
     "fecha_hora": "Fecha y hora",
     "ip_remota": "IP",
-    "duracion_segundos": "Duración (s)",
+    "dispositivo": "Dispositivo / Navegador",
+    "url": "URL completa",
 }
 
 COL_LABELS_ACTIVIDADES = {
@@ -66,11 +68,14 @@ COL_LABELS_ACTIVIDADES = {
     "curso_sis_id": "SIS_ID Curso",
     "actividad_id": "ID Actividad",
     "actividad_nombre": "Nombre actividad",
+    "fecha_apertura": "Fecha de apertura (estudiante)",
+    "fecha_cierre": "Fecha de cierre (estudiante)",
     "fecha_entrega": "Fecha de entrega",
     "estado": "Estado",
     "puntaje_obtenido": "Puntaje obtenido",
     "puntaje_maximo": "Puntaje máximo",
     "porcentaje": "% Logrado",
+    "comentarios": "Comentarios (autor)",
 }
 
 
@@ -81,6 +86,92 @@ RESOURCE_PATTERNS = {
     "quizzes": re.compile(r"/quizzes/(\d+)"),
     "discussion_topics": re.compile(r"/discussion_topics/(\d+)"),
 }
+
+# Actividades administrativas que no son evaluación real del estudiante;
+# se excluyen de todas las pestañas del informe (Resumen incluido).
+ACTIVIDADES_EXCLUIDAS = {"validación de módulo", "creación de preguntas"}
+
+# Traducción del workflow_state de la submission (Canvas) a un estado claro
+# en español. "submitted" es justamente "entregó, pero aún no lo califican".
+ESTADO_LABELS = {
+    "unsubmitted": "Sin entregar",
+    "submitted": "Entregada (en proceso de calificación)",
+    "pending_review": "Pendiente de revisión",
+    "graded": "Calificada",
+    "excused": "Eximida",
+}
+
+
+def es_actividad_excluida(nombre: Optional[str]) -> bool:
+    return (nombre or "").strip().lower() in ACTIVIDADES_EXCLUIDAS
+
+
+def traducir_estado(workflow_state: str) -> str:
+    return ESTADO_LABELS.get(workflow_state, workflow_state)
+
+
+def consolidar_comentarios(comentarios: Optional[List[Dict]]) -> str:
+    """Junta los comentarios de una submission en un solo texto, indicando
+    quién escribió cada uno (docente o estudiante)."""
+    partes = []
+    for c in comentarios or []:
+        autor = c.get("author_name") or "Desconocido"
+        texto = (c.get("comment") or "").strip()
+        if texto:
+            partes.append(f"{autor}: {texto}")
+    return " | ".join(partes)
+
+
+def resolver_dispositivo(pv: Dict) -> str:
+    """Identifica si el acceso fue desde la app oficial de Canvas o desde un
+    navegador, usando app_name (app móvil) o, en su defecto, el user_agent."""
+    app_name = pv.get("app_name")
+    if app_name:
+        return app_name
+
+    ua = pv.get("user_agent") or ""
+    if not ua:
+        return ""
+
+    so = ("Android" if "Android" in ua else
+          "iOS" if ("iPhone" in ua or "iPad" in ua) else
+          "Windows" if "Windows" in ua else
+          "Mac" if "Macintosh" in ua else
+          "Linux" if "Linux" in ua else "")
+    navegador = ("Edge" if "Edg/" in ua else
+                 "Chrome" if "Chrome/" in ua else
+                 "Firefox" if "Firefox/" in ua else
+                 "Safari" if "Safari/" in ua else "")
+
+    partes = [p for p in (navegador, so) if p]
+    return " / ".join(partes) if partes else "Navegador web"
+
+
+def resolver_fechas_estudiante(act: Dict, student_id: int) -> Dict[str, Optional[str]]:
+    """Fecha de apertura (unlock_at) y cierre (lock_at/due_at) de una
+    actividad PARA ESE ESTUDIANTE puntual: respeta ampliaciones/overrides
+    individuales antes de caer a las fechas base del curso."""
+    for override in act.get("overrides") or []:
+        if student_id in (override.get("student_ids") or []):
+            return {
+                "unlock_at": override.get("unlock_at"),
+                "due_at": override.get("due_at"),
+                "lock_at": override.get("lock_at"),
+            }
+
+    for date_obj in act.get("all_dates") or []:
+        if date_obj.get("base"):
+            return {
+                "unlock_at": date_obj.get("unlock_at"),
+                "due_at": date_obj.get("due_at"),
+                "lock_at": date_obj.get("lock_at"),
+            }
+
+    return {
+        "unlock_at": act.get("unlock_at"),
+        "due_at": act.get("due_at"),
+        "lock_at": act.get("lock_at"),
+    }
 
 
 def resolver_nombre_actividad(pv: Dict, lookup: Dict[tuple, str]) -> str:
@@ -123,6 +214,11 @@ class HistorialUsuarioManager:
         if not config.validate():
             sys.exit(1)
         self.client = CanvasClient()
+        # Actividades y foros no dependen del estudiante: si en la misma
+        # sesión se consultan varios estudiantes de los mismos cursos, se
+        # reutilizan en vez de volver a pedirlos a la API.
+        self._cache_actividades = ThreadSafeCache()
+        self._cache_foros = ThreadSafeCache()
 
     # ── Búsqueda de estudiante ───────────────────────────────────────────
 
@@ -155,29 +251,30 @@ class HistorialUsuarioManager:
 
     # ── Historial de páginas (page views) ───────────────────────────────
 
-    def obtener_page_views(self, student_id: int, dias: int) -> List[Dict]:
-        end_time = datetime.now(timezone.utc)
-        start_time = end_time - timedelta(days=dias)
-        crudos = self.client.paginate(
+    def obtener_page_views(self, student_id: int, start_time: datetime, end_time: datetime) -> List[Dict]:
+        crudos_iter = self.client.paginate(
             f"users/{student_id}/page_views",
             params={
                 "start_time": start_time.isoformat(),
                 "end_time": end_time.isoformat(),
                 "per_page": 100,
             },
-            operation=f"Page views del usuario {student_id} ({dias} días)",
+            operation=f"Page views del usuario {student_id} "
+                      f"({start_time.date()} a {end_time.date()})",
         )
 
         # Canvas pagina page_views por bookmark y a veces repite registros
         # en el borde entre páginas: deduplicamos por el id único del evento.
         vistos = set()
         unicos = []
-        for pv in crudos:
+        barra = tqdm(crudos_iter, desc="  Page views", unit=" registro", colour="cyan")
+        for pv in barra:
             pv_id = pv.get("id")
             if pv_id in vistos:
                 continue
             vistos.add(pv_id)
             unicos.append(pv)
+        barra.close()
         return unicos
 
     @staticmethod
@@ -187,7 +284,14 @@ class HistorialUsuarioManager:
         for pv in page_views:
             if pv.get("context_type") != "Course":
                 continue
-            curso_id = (pv.get("links") or {}).get("context")
+
+            links = pv.get("links") or {}
+            if links.get("real_user"):
+                # Un administrador estaba actuando como el estudiante
+                # ("Act as User"): no es actividad real del estudiante.
+                continue
+
+            curso_id = links.get("context")
             curso = curso_por_id.get(curso_id)
             if not curso:
                 continue
@@ -201,10 +305,10 @@ class HistorialUsuarioManager:
                 "curso_sis_id": curso.get("sis_course_id") or "",
                 "pagina_visitada": pagina_visitada,
                 "actividad_nombre": resolver_nombre_actividad(pv, lookup_actividades),
-                "url": pv.get("url"),
                 "fecha_hora": _a_fecha_local(pv.get("created_at")),
                 "ip_remota": pv.get("remote_ip") or "",
-                "duracion_segundos": pv.get("interaction_seconds") or 0,
+                "dispositivo": resolver_dispositivo(pv),
+                "url": pv.get("url"),
             })
 
         filas.sort(key=lambda r: r["fecha_hora"] or datetime.min, reverse=True)
@@ -213,23 +317,31 @@ class HistorialUsuarioManager:
     # ── Actividades, foros y calificaciones ──────────────────────────────
 
     def obtener_actividades_curso(self, course_id: int) -> List[Dict]:
-        return list(self.client.paginate(
+        if course_id in self._cache_actividades:
+            return self._cache_actividades.get(course_id)
+        actividades = list(self.client.paginate(
             f"courses/{course_id}/assignments",
-            params={"per_page": 100},
+            params={"per_page": 100, "include": ["overrides", "all_dates"]},
             operation=f"Actividades del curso {course_id}",
         ))
+        self._cache_actividades.set(course_id, actividades)
+        return actividades
 
     def obtener_foros_curso(self, course_id: int) -> List[Dict]:
-        return list(self.client.paginate(
+        if course_id in self._cache_foros:
+            return self._cache_foros.get(course_id)
+        foros = list(self.client.paginate(
             f"courses/{course_id}/discussion_topics",
             params={"per_page": 100},
             operation=f"Foros del curso {course_id}",
         ))
+        self._cache_foros.set(course_id, foros)
+        return foros
 
     def obtener_submissions_estudiante(self, course_id: int, student_id: int) -> Dict[int, Dict]:
         submissions = self.client.paginate(
             f"courses/{course_id}/students/submissions",
-            params={"student_ids[]": student_id, "per_page": 100},
+            params={"student_ids[]": student_id, "include[]": ["submission_comments"], "per_page": 100},
             operation=f"Submissions usuario {student_id} en curso {course_id}",
         )
         return {s["assignment_id"]: s for s in submissions}
@@ -239,7 +351,8 @@ class HistorialUsuarioManager:
         devuelve tanto las filas de calificaciones como el lookup de nombres
         de actividad, que luego se reutiliza para el historial de acceso."""
         course_id = curso["id"]
-        actividades = self.obtener_actividades_curso(course_id)
+        actividades = [a for a in self.obtener_actividades_curso(course_id)
+                       if not es_actividad_excluida(a.get("name"))]
         foros = self.obtener_foros_curso(course_id)
         submissions_map = self.obtener_submissions_estudiante(course_id, student_id)
 
@@ -251,12 +364,19 @@ class HistorialUsuarioManager:
         for foro in foros:
             lookup[("discussion_topics", foro["id"])] = foro.get("title", "")
 
+        # Solo actividades con ponderación (puntaje máximo > 0): así esta
+        # pestaña queda limitada a lo que realmente aparece en la página de
+        # Tareas/Assignments con peso en la nota, sin foros sin calificar.
         filas_actividades = []
         for act in actividades:
-            sub = submissions_map.get(act["id"], {})
             puntos_max = act.get("points_possible") or 0
+            if puntos_max <= 0:
+                continue
+
+            sub = submissions_map.get(act["id"], {})
             score = sub.get("score")
-            porcentaje = round((score / puntos_max) * 100, 1) if (score is not None and puntos_max) else None
+            porcentaje = round((score / puntos_max) * 100, 1) if score is not None else None
+            fechas = resolver_fechas_estudiante(act, student_id)
 
             filas_actividades.append({
                 "curso_id": course_id,
@@ -264,11 +384,14 @@ class HistorialUsuarioManager:
                 "curso_sis_id": curso.get("sis_course_id") or "",
                 "actividad_id": act["id"],
                 "actividad_nombre": act.get("name"),
+                "fecha_apertura": _a_fecha_local(fechas["unlock_at"]),
+                "fecha_cierre": _a_fecha_local(fechas["lock_at"] or fechas["due_at"]),
                 "fecha_entrega": _a_fecha_local(sub.get("submitted_at")),
-                "estado": sub.get("workflow_state", "unsubmitted"),
+                "estado": traducir_estado(sub.get("workflow_state", "unsubmitted")),
                 "puntaje_obtenido": score,
                 "puntaje_maximo": puntos_max,
                 "porcentaje": porcentaje,
+                "comentarios": consolidar_comentarios(sub.get("submission_comments")),
             })
 
         return {"lookup": lookup, "filas_actividades": filas_actividades}
@@ -281,15 +404,17 @@ class HistorialUsuarioManager:
                 executor.submit(self.preparar_curso, curso, student_id): curso
                 for curso in cursos
             }
-            for futuro in as_completed(futuros):
+            barra = tqdm(as_completed(futuros), total=len(futuros), desc="  Cursos", unit=" curso", colour="green")
+            for futuro in barra:
                 curso = futuros[futuro]
                 try:
                     resultado = futuro.result()
                     lookup_global.update(resultado["lookup"])
                     filas_actividades.extend(resultado["filas_actividades"])
-                    print(Fore.GREEN + f"  ✅ {curso['name']} — actividades procesadas")
+                    tqdm.write(Fore.GREEN + f"  ✅ {curso['name']} — actividades procesadas")
                 except Exception as e:
-                    print(Fore.RED + f"  ❌ {curso['name']}: error procesando actividades — {e}")
+                    tqdm.write(Fore.RED + f"  ❌ {curso['name']}: error procesando actividades — {e}")
+            barra.close()
         return {"lookup": lookup_global, "filas_actividades": filas_actividades}
 
 
@@ -332,24 +457,61 @@ def seleccionar_cursos(cursos: List[Dict]) -> List[Dict]:
     return seleccionados
 
 
-def preguntar_dias() -> int:
-    print("\n¿Historial de cuántos días hacia atrás?")
-    print("  1. 30 días")
-    print("  2. 60 días")
-    print("  3. Otro número de días")
-    opcion = input("Seleccione (1/2/3): ").strip()
-    if opcion == "1":
-        return 30
-    if opcion == "2":
-        return 60
+def _parsear_fecha_rango(texto: str, es_inicio: bool) -> datetime:
+    """Convierte una fecha DD/MM/YYYY (hora de Colombia) al instante UTC
+    correspondiente: 00:00:00 si es el límite de inicio, 23:59:59 si es fin."""
+    fecha = datetime.strptime(texto.strip(), "%d/%m/%Y")
+    if es_inicio:
+        fecha = fecha.replace(hour=0, minute=0, second=0)
+    else:
+        fecha = fecha.replace(hour=23, minute=59, second=59)
+    return (fecha + OFFSET_COLOMBIA).replace(tzinfo=timezone.utc)
+
+
+def _pedir_rango_manual() -> tuple[datetime, datetime]:
     while True:
         try:
-            return int(input("¿Cuántos días?: ").strip())
+            inicio = _parsear_fecha_rango(input("Fecha de inicio (DD/MM/YYYY): "), es_inicio=True)
+            fin = _parsear_fecha_rango(input("Fecha de fin (DD/MM/YYYY): "), es_inicio=False)
+        except ValueError:
+            print(Fore.RED + "❌ Formato inválido. Use DD/MM/YYYY.")
+            continue
+        if fin < inicio:
+            print(Fore.RED + "❌ La fecha de fin no puede ser anterior a la de inicio.")
+            continue
+        return inicio, fin
+
+
+def preguntar_rango_fechas() -> tuple[datetime, datetime]:
+    print("\n¿Historial de qué periodo deseas consultar?")
+    print("  1. Últimos 30 días")
+    print("  2. Últimos 60 días")
+    print("  3. Otro número de días hacia atrás")
+    print("  4. Rango de fechas específico (inicio y fin)")
+    opcion = input("Seleccione (1/2/3/4): ").strip()
+
+    ahora = datetime.now(timezone.utc)
+
+    if opcion == "1":
+        return ahora - timedelta(days=30), ahora
+    if opcion == "2":
+        return ahora - timedelta(days=60), ahora
+    if opcion == "4":
+        return _pedir_rango_manual()
+
+    while True:
+        try:
+            dias = int(input("¿Cuántos días hacia atrás?: ").strip())
+            return ahora - timedelta(days=dias), ahora
         except ValueError:
             print(Fore.RED + "❌ Ingrese un número válido.")
 
 
 # ── Resumen por curso ────────────────────────────────────────────────────
+
+def _fmt_num(n: float) -> str:
+    return str(int(n)) if float(n).is_integer() else f"{n:.1f}"
+
 
 def construir_resumen(cursos: List[Dict], filas_acceso: List[Dict], filas_actividades: List[Dict]) -> List[Dict]:
     resumen = []
@@ -361,19 +523,22 @@ def construir_resumen(cursos: List[Dict], filas_acceso: List[Dict], filas_activi
         ultima_conexion = max(
             (f["fecha_hora"] for f in visitas_curso if f["fecha_hora"]), default=None
         )
-        sin_entregar = sum(1 for a in actividades_curso if a["estado"] == "unsubmitted")
-        porcentajes = [a["porcentaje"] for a in actividades_curso if a["porcentaje"] is not None]
-        promedio_pct = round(sum(porcentajes) / len(porcentajes), 1) if porcentajes else None
+        sin_entregar = sum(1 for a in actividades_curso if a["estado"] == ESTADO_LABELS["unsubmitted"])
+
+        # "Calificación obtenida/máxima": suma de puntos obtenidos (las
+        # actividades sin entregar cuentan como 0) sobre el total posible.
+        total_obtenido = sum(a["puntaje_obtenido"] or 0 for a in actividades_curso)
+        total_maximo = sum(a["puntaje_maximo"] or 0 for a in actividades_curso)
+        calificacion_total = f"{_fmt_num(total_obtenido)}/{_fmt_num(total_maximo)}"
 
         resumen.append({
             "curso_id": course_id,
             "curso_nombre": curso["name"],
             "curso_sis_id": curso.get("sis_course_id") or "",
             "ultima_conexion": ultima_conexion,
-            "total_visitas": len(visitas_curso),
             "total_actividades": len(actividades_curso),
             "actividades_sin_entregar": sin_entregar,
-            "promedio_porcentaje": promedio_pct,
+            "calificacion_total": calificacion_total,
         })
     return resumen
 
@@ -416,7 +581,8 @@ def _estilizar_hoja(ws, df: pd.DataFrame, labels: Dict[str, str]) -> None:
 def exportar_reporte(resumen: List[Dict], filas_acceso: List[Dict], filas_actividades: List[Dict],
                       sis_id: str) -> str:
     timestamp = generate_timestamp()
-    nombre = f"historial_usuario_{sis_id}_{timestamp}.xlsx"
+    nombre = f"historial_usuario_{timestamp}.xlsx"
+    ruta = get_output_dir(__file__) / nombre
 
     wb = Workbook()
 
@@ -433,26 +599,26 @@ def exportar_reporte(resumen: List[Dict], filas_acceso: List[Dict], filas_activi
     df2 = pd.DataFrame(filas_actividades, columns=list(COL_LABELS_ACTIVIDADES.keys()))
     _estilizar_hoja(ws2, df2, COL_LABELS_ACTIVIDADES)
 
-    wb.save(nombre)
-    return nombre
+    wb.save(ruta)
+    return str(ruta)
 
 
 # ── Flujo principal ──────────────────────────────────────────────────────
 
-def main():
-    manager = HistorialUsuarioManager()
-
-    titulo("🎓 HISTORIAL DE ACCESO Y CALIFICACIONES — CANVAS")
+def ejecutar_consulta(manager: HistorialUsuarioManager) -> bool:
+    """Ejecuta una consulta completa para un estudiante. Devuelve False si el
+    usuario decide cancelar a mitad de camino (no se llegó a exportar nada)."""
+    inicio = time.time()
 
     sis_id = input("\n👤 SIS_ID o PIDM del estudiante: ").strip()
     if not sis_id:
         print(Fore.RED + "❌ Debe ingresar un valor.")
-        return
+        return False
 
     estudiante = manager.buscar_estudiante_por_sis_id(sis_id)
     if not estudiante:
         print(Fore.RED + f"❌ No se encontró un usuario con SIS_ID/PIDM: {sis_id}")
-        return
+        return False
 
     print(Fore.GREEN + f"\n✅ Estudiante encontrado: {estudiante['name']} (Canvas ID: {estudiante['id']})")
 
@@ -460,14 +626,14 @@ def main():
     cursos = manager.obtener_cursos_activos(estudiante["id"])
     if not cursos:
         print(Fore.RED + "❌ No se encontraron cursos activos para este estudiante.")
-        return
+        return False
 
     cursos_seleccionados = seleccionar_cursos(cursos)
     if not cursos_seleccionados:
         print(Fore.RED + "❌ No se seleccionaron cursos válidos.")
-        return
+        return False
 
-    dias = preguntar_dias()
+    inicio_rango, fin_rango = preguntar_rango_fechas()
     curso_por_id = {c["id"]: c for c in cursos_seleccionados}
 
     titulo("📊 ACTIVIDADES Y CALIFICACIONES")
@@ -476,9 +642,8 @@ def main():
     lookup_actividades = resultado_cursos["lookup"]
     print(Fore.GREEN + f"✅ {len(filas_actividades)} actividades procesadas en total.")
 
-    titulo(f"📖 HISTORIAL DE ACCESO — últimos {dias} días")
-    print("🔍 Consultando page views del estudiante...")
-    page_views = manager.obtener_page_views(estudiante["id"], dias)
+    titulo(f"📖 HISTORIAL DE ACCESO — {inicio_rango.date()} a {fin_rango.date()}")
+    page_views = manager.obtener_page_views(estudiante["id"], inicio_rango, fin_rango)
     print(f"   {len(page_views)} registros totales obtenidos (todos los cursos).")
 
     filas_acceso = manager.filtrar_page_views_por_cursos(page_views, curso_por_id, lookup_actividades)
@@ -489,6 +654,30 @@ def main():
     titulo("📤 EXPORTANDO INFORME")
     nombre_archivo = exportar_reporte(resumen, filas_acceso, filas_actividades, sis_id)
     print(Fore.GREEN + f"✅ Archivo generado: {nombre_archivo}")
+
+    duracion = time.time() - inicio
+    print(Fore.CYAN + f"⏱️  Tiempo total: {duracion:.1f}s")
+    return True
+
+
+def preguntar_continuar() -> bool:
+    print(Fore.CYAN + "\n" + "-" * 60)
+    print(Fore.WHITE + "  1. 🔁 Consultar otro estudiante")
+    print(Fore.WHITE + "  2. 🚪 Salir")
+    opcion = input(Fore.MAGENTA + "\nSelecciona (1/2): ").strip()
+    return opcion == "1"
+
+
+def main():
+    manager = HistorialUsuarioManager()
+
+    while True:
+        titulo("🎓 HISTORIAL DE ACCESO Y CALIFICACIONES — CANVAS")
+        ejecutar_consulta(manager)
+
+        if not preguntar_continuar():
+            print(Fore.GREEN + "\n👋 ¡Hasta luego!")
+            break
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from canvas_toolkit import config, CanvasClient
+from canvas_toolkit.io_utils import get_output_dir
 
 init(autoreset=True)
 
@@ -491,11 +492,12 @@ class CanvasForumManager:
 
         ts       = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"reporte_foros_{ts}.xlsx"
+        ruta     = get_output_dir(__file__) / filename
 
         wb = Workbook()
         self._build_data_sheet(wb, df)
         self._build_summary_sheet(wb, df)
-        wb.save(filename)
+        wb.save(ruta)
 
         # Resumen rápido en consola
         print(Fore.WHITE + "\n📈 RESUMEN:")
@@ -514,7 +516,7 @@ class CanvasForumManager:
         for label, value in rows:
             print(f"  {label:<35}: {value}")
 
-        print(Fore.GREEN + f"\n✅ Archivo generado: 📄 {filename}")
+        print(Fore.GREEN + f"\n✅ Archivo generado: 📄 {ruta}")
 
     def _border(self):
         side = Side(style="thin", color=CLR["border"])
