@@ -63,40 +63,36 @@ Crea cursos masivamente en Canvas y copia el contenido de un curso fuente (Bluep
 | **Salida** | Excel + CSV de reporte en `data/02_creación_de_cursos/00_pregrado_presencial/` |
 | **Configurable en el script** | ID del curso fuente para la migración de contenido |
 
-> `9 - CreateCourse.py` — versión legacy del mismo proceso, no usar.
-
 ---
 
-## 03 — Limpieza de Fechas de Actividades
+## 03 — Usuarios
 
-### `scripts/03_clear_activities_dates/clear_activities_dates.py` `legacy`
+### `scripts/03_users/00_historial_usuario.py` `canvas_toolkit`
 
-Elimina las fechas de disponibilidad, entrega y cierre de assignments y quizzes en los cursos listados en un CSV.
+Busca un estudiante por SIS_ID o PIDM y genera un reporte Excel completo de su historial en Canvas para los cursos activos de su período.
 
 | | |
 |---|---|
-| **Entrada** | `aulasmaster.csv` (cursos) + `activitiesmaster.csv` (actividades a limpiar) |
-| **Salida** | Sin archivo de salida — aplica cambios directamente en Canvas |
-| **Estado** | Pendiente de migración a `canvas_toolkit` y corrección de rutas hardcodeadas |
+| **Entrada** | SIS_ID o PIDM del estudiante (ingresado interactivamente por consola) |
+| **Salida** | Excel con 3 pestañas en `data/03_users/`: |
+| | — **Resumen**: una fila por curso con última conexión, actividades y calificación |
+| | — **Historial_Acceso**: páginas visitadas (últimos 30/60 días) con fecha, hora e IP |
+| | — **Actividades_Calificaciones**: puntaje obtenido vs máximo por actividad ponderada |
 
 ---
 
-## 04 — Actualización de Fechas de Actividades
+### `scripts/03_users/00_diagnostico_page_views.py` `canvas_toolkit`
 
-### `scripts/04_activities_dates/activities_dates.py` `legacy`
-
-Actualiza las fechas de assignments y quizzes a partir de un CSV de actividades con fechas absolutas.
+Diagnóstico complementario de page views de un usuario: analiza patrones de acceso sin cruzar con datos de calificaciones.
 
 | | |
 |---|---|
-| **Entrada** | `aulasmaster.csv` (cursos) + `activitiesmaster.csv` con columnas `tipo`, `nombre`, `fecha_inicio`, `fecha_fin` |
-| **Separador CSV** | `;` (punto y coma) |
-| **Salida** | Sin archivo de salida — aplica cambios directamente en Canvas |
-| **Estado** | Rutas hardcodeadas — requiere ajustar antes de usar y migrar a `canvas_toolkit` |
+| **Entrada** | SIS_ID o PIDM del estudiante |
+| **Salida** | Reporte de diagnóstico de accesos |
 
 ---
 
-## 04 — Carga de Contenido a Cursos (Upload)
+## 04 — Carga de Contenido a Cursos
 
 ### `scripts/04_upload_courses/run_upload.py` → `upload_aulamaster_refactored.py`
 
@@ -104,39 +100,40 @@ Sube contenido estructurado (plantillas HTML, materiales de trabajo, páginas) a
 
 | | |
 |---|---|
-| **Punto de entrada** | `run_upload.py` (wrapper que configura el path y llama a `upload_aulamaster_refactored.py`) |
+| **Punto de entrada** | `run_upload.py` |
 | **Entrada de datos** | Configuración en `config/templates_config.py` |
 | **Salida** | Contenido cargado directamente en Canvas; log de progreso en consola |
+| **Estado** | Pendiente de revisión y limpieza (carpeta contiene scripts legacy sueltos) |
 
-**Arquitectura interna de esta carpeta:**
+**Arquitectura interna:**
 
 ```
 04_upload_courses/
 ├── run_upload.py                     # Punto de entrada
 ├── upload_aulamaster_refactored.py   # Orquestador principal
 ├── managers/
-│   ├── template_manager.py           # Gestión de plantillas HTML
-│   ├── course_upload_manager.py      # Subida de contenido a cursos
-│   ├── file_structure_manager.py     # Estructura de archivos
-│   ├── content_migration_manager.py  # Migración de contenido
-│   └── page_updater.py               # Actualización de páginas
+│   ├── template_manager.py
+│   ├── course_upload_manager.py
+│   ├── file_structure_manager.py
+│   ├── content_migration_manager.py
+│   └── page_updater.py
 ├── models/
-│   ├── course_template.py            # Modelo de plantilla de curso
-│   ├── file_structure.py             # Modelo de estructura de archivos
-│   └── upload_config.py              # Configuración de carga
+│   ├── course_template.py
+│   ├── file_structure.py
+│   └── upload_config.py
 ├── config/
-│   └── templates_config.py           # Definición de plantillas
+│   └── templates_config.py
 └── local_utils/
-    ├── file_utils.py                 # Utilidades de archivos
-    ├── html_generator.py             # Generación de HTML
-    └── progress_tracker.py           # Seguimiento de progreso
+    ├── file_utils.py
+    ├── html_generator.py
+    └── progress_tracker.py
 ```
-
-> Los scripts `upload_*.py` sueltos (upload_courses.py, upload_aulamaster.py, etc.) son versiones anteriores — usar `run_upload.py` como punto de entrada.
 
 ---
 
-## 06 — Consulta de Cursos y Gestión de Fechas
+## 06 — Consulta de Cursos y Fechas
+
+> Esta carpeta está pendiente de revisión y limpieza. Contiene scripts activos junto a versiones anteriores.
 
 ### `scripts/06_getcourses/07_fechas_por_periodo.py` `canvas_toolkit`
 
@@ -144,8 +141,8 @@ Aplica fechas a las actividades de todos los cursos de un período usando **offs
 
 | | |
 |---|---|
-| **Entrada 1** | `Calendario de actividades - Oferta Académica.xlsx` (hojas "Pregrado" y "Posgrado") con actividades de referencia fechadas desde `2026-05-05` |
-| **Entrada 2** | `terms_power_bi.csv` con columna `ID TERM CANVAS` para mapear período → nivel de estudio |
+| **Entrada 1** | `Calendario de actividades - Oferta Académica.xlsx` (hojas "Pregrado" y "Posgrado") |
+| **Entrada 2** | `terms_power_bi.csv` con columna `ID TERM CANVAS` |
 | **Salida** | Fechas aplicadas en Canvas; registro local de cursos procesados por término |
 | **Ventaja** | Un solo Excel de referencia sirve para cualquier período futuro |
 
@@ -158,7 +155,7 @@ Amplía las fechas de entrega de actividades para usuarios específicos (overrid
 | | |
 |---|---|
 | **Entrada** | CSV con `course_id`, `assignment_id`, `student_id`, `nueva_fecha` |
-| **Salida** | Sin archivo de salida — aplica overrides directamente en Canvas |
+| **Salida** | Overrides aplicados directamente en Canvas |
 
 ---
 
@@ -188,38 +185,13 @@ Configura y gestiona cursos de supletorios en Canvas.
 
 ### `scripts/07_planes_de_estudio/01_planes_estudio.py`
 
-Copia la hoja "Estructura" de un archivo Excel plantilla a múltiples archivos de planes de estudio. Opera sobre archivos locales — no consume la API de Canvas.
+Copia la hoja "Estructura" de un Excel plantilla a múltiples archivos de planes de estudio. Opera sobre archivos locales — no consume la API de Canvas.
 
 | | |
 |---|---|
 | **Entrada** | `Template.xlsx` (hoja `Estructura`) + carpeta con archivos `.xlsx` destino |
 | **Salida** | Archivos Excel actualizados en la carpeta destino |
-| **Configurable en el script** | `ruta_template`, `ruta_destino`, `nombre_hoja_template` |
 | **Nota** | Requiere ajustar las rutas hardcodeadas antes de ejecutar |
-
----
-
-## 08 — Notas y Calificaciones
-
-### `scripts/08_notas/nota_actividad.py` `legacy`
-
-Consulta las notas de actividades de estudiantes en cursos de uno o varios períodos académicos.
-
-| | |
-|---|---|
-| **Entrada** | Períodos académicos ingresados interactivamente por consola |
-| **Salida** | Reporte por consola |
-
----
-
-### `scripts/08_notas/estudiante.py` `legacy`
-
-Consulta el historial académico de un estudiante específico.
-
-| | |
-|---|---|
-| **Entrada** | ID de estudiante ingresado interactivamente |
-| **Salida** | Reporte por consola |
 
 ---
 
@@ -227,7 +199,7 @@ Consulta el historial académico de un estudiante específico.
 
 ### `scripts/09_question_banks/01_questions.py` `canvas_toolkit`
 
-Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáticamente a Canvas como bancos de preguntas (Quiz Question Groups).
+Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáticamente a Canvas como bancos de preguntas.
 
 | | |
 |---|---|
@@ -241,78 +213,33 @@ Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáti
 
 ### `scripts/10_duplicar_cursos/duplicate_courses.py`
 
-Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos) usando migraciones de contenido. Optimizado para velocidad con `ThreadPoolExecutor`.
+Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos) usando migraciones de contenido.
 
 | | |
 |---|---|
 | **Entrada** | Excel con IDs de cursos a duplicar (configurable en el script) |
 | **Salida** | Cursos duplicados en la cuenta destino; log de estado por migración |
-| **Variables de entorno requeridas** | `ACCESS_TOKEN`, `TARGET_ACCOUNT_ID` (default: `311`) |
+| **Variables de entorno** | `ACCESS_TOKEN`, `TARGET_ACCOUNT_ID` (default: `311`) |
 | **Configurable en el script** | `MAX_CONCURRENT_COURSES` (default: 10), `MAX_MIGRATION_TIME` (default: 600s) |
 
 ---
 
-## 11 — Supletorios
+## legacy/ — Scripts anteriores
 
-### `scripts/11_supletorios/supletorios.py` `legacy`
+`scripts/legacy/` contiene todos los scripts de la arquitectura anterior, pendientes de migración o conservados como referencia.
 
-Configura los cursos de supletorios (exámenes de recuperación): visibilidad, fechas, acceso de estudiantes. Procesamiento concurrente con log propio rotativo.
-
-| | |
+| Subcarpeta | Contenido |
 |---|---|
-| **Entrada** | Configuración directa en el script (IDs de cursos, fechas) |
-| **Salida** | Cambios aplicados en Canvas; `supletorios.log` con detalle de ejecución |
-| **Estado** | Pendiente de migración a `canvas_toolkit` |
-
----
-
-## 12 — Historial de Usuario
-
-### `scripts/12_historial_usuario/00_historial_usuario.py` `canvas_toolkit`
-
-Busca un estudiante por SIS_ID o PIDM y genera un reporte Excel completo de su historial en Canvas para los cursos activos de su período.
-
-| | |
-|---|---|
-| **Entrada** | SIS_ID o PIDM del estudiante (ingresado interactivamente por consola) |
-| **Salida** | Excel con 3 pestañas en `data/12_historial_usuario/`: |
-| | — **Resumen**: una fila por curso con última conexión, actividades y calificación |
-| | — **Historial_Acceso**: páginas visitadas (últimos 30/60 días) con fecha, hora e IP |
-| | — **Actividades_Calificaciones**: puntaje obtenido vs máximo por actividad ponderada |
-
----
-
-### `scripts/12_historial_usuario/00_diagnostico_page_views.py` `canvas_toolkit`
-
-Diagnóstico complementario de page views de un usuario: analiza patrones de acceso sin cruzar con datos de calificaciones.
-
-| | |
-|---|---|
-| **Entrada** | SIS_ID o PIDM del estudiante |
-| **Salida** | Reporte de diagnóstico de accesos |
-
----
-
-## 99 — Otros (Legacy / Experimental)
-
-`scripts/99_others/` contiene scripts de talleres, pruebas de concepto y versiones anteriores de funcionalidades que ya fueron migradas. **No usar en producción.**
-
-| Script | Descripción original |
-|---|---|
-| `1 - UserProfile.py` | Consulta de perfil de usuario |
-| `2 - HistoryUser.py` | Historial de usuario (versión anterior a `12_historial_usuario/`) |
-| `3 - CourseUsers.py` | Lista de usuarios de un curso |
-| `4 - ExportCourseUsers.py` | Exportar usuarios de cursos |
-| `5 - ContentMigrations.py` | Migraciones de contenido |
-| `6 - AssignmentsCourse.py` | Actividades de un curso |
-| `7 - ObtenerConfigCurso.py` | Obtener configuración de curso |
-| `8 - ActualizarConfigCurso.py` | Actualizar configuración de curso |
-| `11 - CrearMódulosInducción.py` | Crear módulos de inducción |
-| `12 - AmpliarQuizzes.py` | Ampliar quizzes |
-| `13 - CrearSemilleros.py` | Crear semilleros |
-| `14 - Questions.py` | Manejo de preguntas |
-| `16 - RenombrarActividades.py` | Renombrar actividades |
-| `Taller - *.py` | Scripts de talleres de formación |
+| `clear_activities_dates/` | Limpieza de fechas de actividades (era `03_`) |
+| `activities_dates/` | Actualización de fechas absolutas (era `04_`) |
+| `notas/` | Consulta de notas y calificaciones (era `08_`) |
+| `supletorios/` | Gestión de cursos supletorios (era `11_`) |
+| `courses/` | Versión anterior de creación de cursos |
+| `controllers/` | Capa de negocio de la arquitectura MVC original |
+| `models/` | Modelos de datos de la arquitectura MVC original |
+| `utils/` | Cliente API y helpers de la arquitectura MVC original |
+| `examples/` | Ejemplo de uso de la arquitectura MVC (obsoleto) |
+| `others/` | Scripts experimentales y de talleres |
 
 ---
 
@@ -323,12 +250,11 @@ Diagnóstico complementario de page views de un usuario: analiza patrones de acc
 | `00_forums_basicsciences` | ✅ Migrado |
 | `01_massive_enrollment` | ✅ Migrado |
 | `02_courses_pregradopresencial` | ✅ Migrado |
+| `03_users` | ✅ Migrado |
 | `06_getcourses/07_fechas_por_periodo.py` | ✅ Migrado |
 | `09_question_banks` | ✅ Migrado |
-| `12_historial_usuario` | ✅ Migrado |
-| `03_clear_activities_dates` | Pendiente |
-| `04_activities_dates` | Pendiente |
+| `04_upload_courses` | Pendiente de revisión |
 | `06_getcourses` (scripts restantes) | Pendiente |
-| `08_notas` | Pendiente |
+| `07_planes_de_estudio` | Sin API (local) |
 | `10_duplicar_cursos` | Parcial (usa `dotenv` directo) |
-| `11_supletorios` | Pendiente |
+| `legacy/` | Pendiente de migración o eliminación |
