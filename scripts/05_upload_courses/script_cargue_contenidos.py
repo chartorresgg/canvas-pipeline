@@ -16,7 +16,7 @@ import shutil
 
 init(autoreset=True)
 
-ACCESS_TOKEN = os.getenv('Access_Token')
+ACCESS_TOKEN = os.getenv('ACCESS_TOKEN')
 API_URL = 'https://poli.instructure.com/api/v1/'
 ACCOUNT_ID = 1
 
@@ -37,7 +37,8 @@ temp_extract_folder = os.path.join(base_path, f"{nombre_zip}_temp")
 if not os.path.isfile(zip_file_path):
     raise FileNotFoundError(Fore.RED + f"❌ No se encontró el archivo: {zip_file_path}")
 
-plantilla_excel_path = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_data_pipeline\scripts\04_upload_courses\templates_aulasmaster.xlsx'
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+plantilla_excel_path = os.path.join(SCRIPT_DIR, 'templates_aulasmaster.xlsx')
 
 # ---------------------- FUNCIONES ----------------------
 
@@ -531,73 +532,6 @@ def sanitize_filename(filename):
     
     return filename
 
-def subir_archivos_con_reintentos(course_id, ruta_contenido):
-    """
-    Función mejorada para subir archivos con reintentos y mejor manejo de errores
-    """
-    archivos_ids = subir_archivos_con_reintentos(nuevo_course_id, ruta_contenido)
-    
-    # Obtener lista de todos los archivos
-    todos_los_archivos = []
-    for root, _, files in os.walk(ruta_contenido):
-        for file in files:
-            full_path = os.path.join(root, file)
-            relative_path = os.path.relpath(full_path, ruta_contenido).replace("\\", "/")
-            todos_los_archivos.append((full_path, relative_path))
-    
-    total_archivos = len(todos_los_archivos)
-    print(Fore.CYAN + f"📁 Total de archivos a subir: {total_archivos}")
-    
-    # Subir archivos con progreso
-    for i, (full_path, relative_path) in enumerate(todos_los_archivos, 1):
-        print(Fore.CYAN + f"Subiendo ({i}/{total_archivos}): {relative_path}")
-        
-        # Intentar subir archivo
-        file_id = subir_archivo(course_id, full_path, relative_path)
-        
-        if file_id:
-            archivos_ids[relative_path] = file_id
-        else:
-            archivos_fallidos.append((full_path, relative_path))
-            print(Fore.RED + f"❌ Falló: {relative_path}")
-        
-        # Mostrar progreso cada 10 archivos
-        if i % 10 == 0 or i == total_archivos:
-            exitosos = len(archivos_ids)
-            fallidos = len(archivos_fallidos)
-            porcentaje = (i / total_archivos) * 100
-            print(Fore.YELLOW + f"Progreso: {i}/{total_archivos} ({porcentaje:.1f}%) - ✅{exitosos} ❌{fallidos}")
-    
-    # Reintentar archivos fallidos
-    if archivos_fallidos:
-        print(Fore.YELLOW + f"\n🔄 Reintentando {len(archivos_fallidos)} archivos fallidos...")
-        archivos_fallidos_final = []
-        
-        for full_path, relative_path in archivos_fallidos:
-            print(Fore.YELLOW + f"Reintentando: {relative_path}")
-            time.sleep(2)  # Pausa entre reintentos
-            
-            file_id = subir_archivo(course_id, full_path, relative_path)
-            if file_id:
-                archivos_ids[relative_path] = file_id
-                print(Fore.GREEN + f"✅ Éxito en reintento: {relative_path}")
-            else:
-                archivos_fallidos_final.append(relative_path)
-    
-    # Resumen final
-    exitosos = len(archivos_ids)
-    fallidos = len(archivos_fallidos_final) if archivos_fallidos else 0
-    
-    print(Fore.CYAN + f"\n📊 Resumen de subida:")
-    print(Fore.GREEN + f"   ✅ Exitosos: {exitosos}")
-    if fallidos > 0:
-        print(Fore.RED + f"   ❌ Fallidos: {fallidos}")
-        print(Fore.YELLOW + f"   📋 Archivos fallidos:")
-        for archivo in archivos_fallidos_final:
-            print(Fore.YELLOW + f"      • {archivo}")
-    
-    return archivos_ids
-
 def actualizar_pagina_con_iframe(course_id, page_url, file_id):
     html = f"""
 <p>
@@ -707,8 +641,8 @@ def actualizar_pagina_material_trabajo(course_id, page_url, archivos_ids):
 import re
 
 def actualizar_front_del_curso(course_id, nombre_curso):
-    ruta_excel = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_data_pipeline\scripts\04_upload_courses\GM_ESC562.xlsx'
-    ruta_html = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_data_pipeline\scripts\04_upload_courses\course_front.html'
+    ruta_excel = os.path.join(SCRIPT_DIR, 'GM_ESC562.xlsx')
+    ruta_html = os.path.join(SCRIPT_DIR, 'course_front.html')
 
     with open(ruta_html, 'r', encoding='utf-8') as f:
         template_html = f.read()
@@ -919,7 +853,7 @@ def actualizar_material_fundamental(course_id, paginas_interactivas=None):
         data-api-returntype="File" /></p>
 """
     # Leer URLs de videos de introducción del Excel
-    ruta_excel = r'C:\Users\ceguzman\OneDrive - Politécnico Grancolombiano (1)\1 - Engineer Sytems\Programmer\2 - Python\00_data_pipeline\scripts\04_upload_courses\GM_ESC562.xlsx'
+    ruta_excel = os.path.join(SCRIPT_DIR, 'GM_ESC562.xlsx')
     df_videos = pd.read_excel(ruta_excel, sheet_name="Cargar", header=None)
     videos_introduccion = {}
 
@@ -1563,51 +1497,6 @@ def actualizar_pagina_complementaria_multiple(course_id, page_url, archivos_list
     response.raise_for_status()
     print(Fore.GREEN + f"✅ Página '{page_url}' actualizada con {len(archivos_lista)} archivos complementarios.")
 
-
-# ---------------------- FUNCIÓN AUXILIAR PARA DEBUGGING ----------------------
-
-def mostrar_resumen_contenido_interactivo(contenido_interactivo, paginas_interactivas):
-    """
-    Muestra un resumen detallado del contenido interactivo procesado
-    """
-    if not contenido_interactivo:
-        print(Fore.YELLOW + "📋 No hay contenido interactivo para mostrar")
-        return
-    
-    print(Fore.CYAN + "\n📋 RESUMEN DE CONTENIDO INTERACTIVO:")
-    print("=" * 50)
-    
-    for unidad, contenidos in contenido_interactivo.items():
-        print(Fore.YELLOW + f"\n📚 Unidad {unidad} ({len(contenidos)} contenido(s)):")
-        
-        for contenido in contenidos:
-            numero = contenido['numero']
-            file_id = contenido['file_id']
-            carpeta = contenido['carpeta']
-            
-            print(Fore.CYAN + f"   📄 Contenido {numero}:")
-            print(Fore.CYAN + f"      📁 Carpeta: {carpeta}")
-            print(Fore.CYAN + f"      🆔 File ID: {file_id}")
-            
-            # Buscar página correspondiente
-            if unidad in paginas_interactivas:
-                pagina_correspondiente = next(
-                    (p for p in paginas_interactivas[unidad] if p['numero'] == numero), 
-                    None
-                )
-                if pagina_correspondiente:
-                    print(Fore.GREEN + f"      🌐 Página: {pagina_correspondiente['titulo']}")
-                    print(Fore.GREEN + f"      🔗 URL: {pagina_correspondiente['url']}")
-                else:
-                    print(Fore.RED + f"      ❌ No se encontró página correspondiente")
-
-# ---------------------- LLAMADA OPCIONAL EN EJECUCIÓN PRINCIPAL ----------------------
-# AGREGAR DESPUÉS DE: paginas_interactivas = crear_paginas_contenido_interactivo(...)
-
-        # Mostrar resumen detallado (opcional, para debugging)
-        if contenido_interactivo:
-            mostrar_resumen_contenido_interactivo(contenido_interactivo, paginas_interactivas)
-    
 
 # ---------------------- EJECUCIÓN PRINCIPAL MEJORADA ----------------------
 if __name__ == '__main__':
