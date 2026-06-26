@@ -71,7 +71,35 @@ Audita el contenido HTML de las páginas de los cursos usando BeautifulSoup: det
 
 ---
 
+## 02c — Creación de Cursos desde Plantilla
+
+### `scripts/02_courses/04_plantilla/00_crear_desde_plantilla.py` `canvas_toolkit`
+
+Crea cursos en Canvas copiando el contenido de un curso plantilla/blueprint. Consolida y reemplaza `13 - CrearSemilleros.py`, `9_CreateCourse.py` y `11 - CrearMódulosInducción.py`.
+
+| | |
+|---|---|
+| **Entrada** | `scripts/02_courses/04_plantilla/cursos_plantilla.xlsx` |
+| **Columna requerida** | `NOMBRE_CURSO` |
+| **Columnas opcionales** | `ID_SIS`, `ACCOUNT_ID`, `TERM_ID`, `SOURCE_COURSE_ID` |
+| **Valores por defecto** | Se ingresan interactivamente al iniciar (account_id, source_course_id, term_id) |
+| **Salida** | Cursos creados en Canvas + Excel de resultados en `data/02_courses/plantilla/` |
+| **Nota** | La migración de contenido se inicia pero no se monitorea (async) |
+
+---
+
 ## 03 — Usuarios
+
+### `scripts/03_users/03_course_users/00_export_course_users.py` `canvas_toolkit`
+
+Exporta el listado de usuarios matriculados en un curso de Canvas a un archivo Excel.
+
+| | |
+|---|---|
+| **Entrada** | Canvas Course ID (ingresado interactivamente) |
+| **Salida** | Excel con todos los campos de usuario en `data/03_users/course_users/` |
+
+---
 
 ### `scripts/03_users/01_enrollments/00_enrollment.py` `canvas_toolkit`
 
@@ -294,5 +322,8 @@ Copia la hoja "Estructura" de un Excel plantilla a múltiples archivos de planes
 | `02_courses/03_aulas_master` | Pendiente de migración a canvas_toolkit |
 | `04_activities/quizzes_&_question_banks` (auditoria_bancos.py) | ✅ Migrado |
 | `local/planes_de_estudio` | Sin API (local) |
-| `10_duplicar_cursos` | Parcial (usa `dotenv` directo) |
+| `02_courses/04_plantilla` | ✅ Migrado |
+| `03_users/03_course_users` | ✅ Migrado |
+| `02_courses/duplicacion` | ✅ Migrado |
+| `03_users/02_profile` | ✅ Migrado |
 | `legacy/` | Pendiente de migración o eliminación |
