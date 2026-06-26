@@ -52,3 +52,9 @@ tmp/
 config.ini
 secrets.json
 **/.env
+
+# PyInstaller
+build/
+dist/
+*.spec
+*.exe
