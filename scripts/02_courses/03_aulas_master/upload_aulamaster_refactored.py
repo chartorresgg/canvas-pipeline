@@ -10,7 +10,7 @@ from colorama import Fore, Style, init
 
 # Add current directory and project root to path for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))
-project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, current_dir)  # Current directory first (for local modules)
 sys.path.insert(0, project_root)  # Project root second (for api_client, config)
 

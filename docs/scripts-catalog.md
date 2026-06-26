@@ -152,9 +152,9 @@ Aplica fechas a las actividades de todos los cursos de un período usando **offs
 
 ---
 
-## 05 — Carga de Contenido a Cursos
+## 02c — Aulas Máster (Carga de Contenido)
 
-### `scripts/05_upload_courses/run_upload.py` → `upload_aulamaster_refactored.py` `legacy`
+### `scripts/02_courses/03_aulas_master/run_upload.py` → `upload_aulamaster_refactored.py` `legacy`
 
 Sube contenido estructurado (plantillas HTML, materiales de trabajo, páginas) a cursos de Canvas. Arquitectura modular interna con managers separados por responsabilidad.
 
@@ -165,13 +165,26 @@ Sube contenido estructurado (plantillas HTML, materiales de trabajo, páginas) a
 | **Salida** | Contenido cargado directamente en Canvas; log de progreso en consola |
 | **Estado** | Pendiente de migración a canvas_toolkit (managers usan `requests` directamente) |
 
+---
+
+### `scripts/02_courses/03_aulas_master/script_cargue_contenidos.py` `legacy`
+
+Monolito completo para carga de contenido desde ZIP. Implementa el pipeline de 9 pasos: extracción → normalización de carpetas → subida de archivos → detección de contenido interactivo → actualización de páginas (presentación, cierre, complementarios, material de trabajo, front-del-curso, material fundamental) → vinculación de PDFs a actividades.
+
+| | |
+|---|---|
+| **Entrada** | Nombre del ZIP en `C:\Users\ceguzman\Documents\` + selección interactiva de plantilla |
+| **Recursos** | `templates_aulasmaster.xlsx`, `GM_ESC562.xlsx`, `course_front.html` (en la misma carpeta) |
+| **Salida** | Contenido cargado y páginas actualizadas en Canvas |
+| **Estado** | Referencia funcional más completa; pendiente de migración a canvas_toolkit |
+
 **Arquitectura interna:**
 
 ```
-05_upload_courses/
-├── run_upload.py                     # Punto de entrada
-├── upload_aulamaster_refactored.py   # Orquestador principal (arquitectura modular)
-├── script_cargue_contenidos.py       # Monolito v7 más completo (referencia funcional)
+02_courses/03_aulas_master/
+├── run_upload.py                     # Punto de entrada (arquitectura modular)
+├── upload_aulamaster_refactored.py   # Orquestador principal
+├── script_cargue_contenidos.py       # Monolito v7 (pipeline completo)
 ├── managers/
 │   ├── template_manager.py
 │   ├── course_upload_manager.py
@@ -188,12 +201,24 @@ Sube contenido estructurado (plantillas HTML, materiales de trabajo, páginas) a
 │   ├── file_utils.py
 │   ├── html_generator.py
 │   └── progress_tracker.py
-└── [archivos de recursos: xlsx, html]
+└── [recursos: templates_aulasmaster.xlsx, GM_ESC562.xlsx, course_front.html]
 ```
 
 ---
 
-## 06 — Auditoría de Bancos de Preguntas
+## 06 — Bancos de Preguntas
+
+### `scripts/06_question_banks/01_questions.py` `canvas_toolkit`
+
+Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáticamente a Canvas como bancos de preguntas.
+
+| | |
+|---|---|
+| **Entrada** | Archivo `.docx` con preguntas en formato estructurado |
+| **Salida** | Banco de preguntas creado directamente en Canvas |
+| **Configurable en el script** | ID del curso destino, ruta del archivo Word |
+
+---
 
 ### `scripts/06_question_banks/auditoria_bancos.py` `legacy`
 
@@ -218,20 +243,6 @@ Copia la hoja "Estructura" de un Excel plantilla a múltiples archivos de planes
 | **Entrada** | `Template.xlsx` (hoja `Estructura`) + carpeta con archivos `.xlsx` destino |
 | **Salida** | Archivos Excel actualizados en la carpeta destino |
 | **Nota** | Requiere ajustar las rutas hardcodeadas antes de ejecutar |
-
----
-
-## 09 — Bancos de Preguntas
-
-### `scripts/09_question_banks/01_questions.py` `canvas_toolkit`
-
-Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáticamente a Canvas como bancos de preguntas.
-
-| | |
-|---|---|
-| **Entrada** | Archivo `.docx` con preguntas en formato estructurado |
-| **Salida** | Banco de preguntas creado directamente en Canvas |
-| **Configurable en el script** | ID del curso destino, ruta del archivo Word |
 
 ---
 
@@ -278,13 +289,13 @@ Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos)
 | `03_users/00_history_user` | ✅ Migrado |
 | `03_users/01_enrollments` | ✅ Migrado |
 | `04_activities/01_periodos` | ✅ Migrado |
-| `09_question_banks` | ✅ Migrado |
+| `06_question_banks` (01_questions.py) | ✅ Migrado |
 | `02_courses/00_auditoria` | Pendiente de migración |
 | `02_courses/02_configuraciones` | Pendiente de migración |
 | `02_courses/05_content_links` | Pendiente de migración |
 | `04_activities/00_ampliación` | Pendiente de migración |
-| `05_upload_courses` | Pendiente de migración a canvas_toolkit |
-| `06_question_banks` | Pendiente de migración |
+| `02_courses/03_aulas_master` | Pendiente de migración a canvas_toolkit |
+| `06_question_banks` (auditoria_bancos.py) | Pendiente de migración |
 | `07_planes_de_estudio` | Sin API (local) |
 | `10_duplicar_cursos` | Parcial (usa `dotenv` directo) |
 | `legacy/` | Pendiente de migración o eliminación |
