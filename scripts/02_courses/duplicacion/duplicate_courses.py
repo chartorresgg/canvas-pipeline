@@ -5,22 +5,21 @@ Autor: Automatización Educativa
 Descripción: Procesa múltiples cursos simultáneamente para máxima velocidad
 """
 
-import pandas as pd
-import requests
+import sys
 import os
+import pandas as pd
 import time
-from typing import Dict, Optional, List, Tuple
+from pathlib import Path
+from typing import Dict, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-from dotenv import load_dotenv
 
-load_dotenv()
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from canvas_toolkit import CanvasClient
 
 # ============================================================================
 # CONFIGURACIÓN
 # ============================================================================
-API_BASE_URL = os.getenv('CANVAS_API_URL', 'https://poli.instructure.com/api/v1/')
-API_TOKEN = os.getenv('ACCESS_TOKEN')
 TARGET_ACCOUNT_ID = os.getenv('TARGET_ACCOUNT_ID', '311')
 
 # CONFIGURACIÓN DE CONCURRENCIA
@@ -29,125 +28,61 @@ MIGRATION_CHECK_INTERVAL = 15  # Segundos entre cada verificación de estado
 MAX_MIGRATION_TIME = 600  # Tiempo máximo de espera por migración (10 min)
 # ============================================================================
 
-# Validar que el token esté configurado
-if not API_TOKEN:
-    raise ValueError("⚠️ ERROR: API_TOKEN no está configurado")
 
-# Headers para las peticiones
-HEADERS = {
-    'Authorization': f'Bearer {API_TOKEN}',
-    'Content-Type': 'application/json'
-}
-
-
-def validate_course_exists(course_id: int) -> Tuple[bool, Optional[str]]:
+def validate_course_exists(course_id: int, client: CanvasClient) -> Tuple[bool, Optional[str]]:
     """Valida si un curso existe en Canvas."""
-    url = f"{API_BASE_URL}courses/{course_id}"
-    
-    try:
-        response = requests.get(url, headers=HEADERS, timeout=10)
-        if response.status_code == 200:
-            course_data = response.json()
-            return True, course_data.get('name', 'Sin nombre')
-        else:
-            return False, None
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error de conexión al validar curso {course_id}: {e}")
-        return False, None
+    result = client.get(f"courses/{course_id}")
+    if result is not None:
+        return True, result.get('name', 'Sin nombre')
+    return False, None
 
 
-def create_empty_course(new_course_name: str) -> Optional[int]:
+def create_empty_course(new_course_name: str, client: CanvasClient) -> Optional[int]:
     """Crea un curso vacío y retorna su ID."""
-    create_url = f"{API_BASE_URL}accounts/{TARGET_ACCOUNT_ID}/courses"
-    
-    course_payload = {
-        'course': {
-            'name': new_course_name,
-            'course_code': new_course_name,
-        }
-    }
-    
-    try:
-        response = requests.post(create_url, headers=HEADERS, json=course_payload, timeout=15)
-        
-        if response.status_code == 200:
-            new_course = response.json()
-            return new_course['id']
-        else:
-            print(f"  ❌ Error al crear curso: {response.status_code}")
-            return None
-            
-    except requests.exceptions.RequestException as e:
-        print(f"  ❌ Error de conexión al crear curso: {e}")
-        return None
+    payload = {'course': {'name': new_course_name, 'course_code': new_course_name}}
+    response = client._send("POST", f"accounts/{TARGET_ACCOUNT_ID}/courses", json=payload)
+    if response.status_code in (200, 201):
+        return response.json()['id']
+    print(f"  ❌ Error al crear curso: {response.status_code}")
+    return None
 
 
-def start_migration(source_course_id: int, target_course_id: int) -> Optional[int]:
+def start_migration(source_course_id: int, target_course_id: int, client: CanvasClient) -> Optional[int]:
     """Inicia la migración de contenido y retorna el migration_id."""
-    migration_url = f"{API_BASE_URL}courses/{target_course_id}/content_migrations"
-    
-    migration_payload = {
+    payload = {
         'migration_type': 'course_copy_importer',
-        'settings': {
-            'source_course_id': source_course_id
-        }
+        'settings': {'source_course_id': source_course_id}
     }
-    
-    try:
-        response = requests.post(migration_url, headers=HEADERS, json=migration_payload, timeout=15)
-        
-        if response.status_code == 200:
-            migration_data = response.json()
-            return migration_data['id']
-        else:
-            print(f"  ⚠️ Error al iniciar migración: {response.status_code}")
-            return None
-            
-    except requests.exceptions.RequestException as e:
-        print(f"  ❌ Error durante migración: {e}")
-        return None
+    response = client._send("POST", f"courses/{target_course_id}/content_migrations", json=payload)
+    if response.status_code in (200, 201):
+        return response.json()['id']
+    print(f"  ⚠️ Error al iniciar migración: {response.status_code}")
+    return None
 
 
-def check_migration_status(target_course_id: int, migration_id: int) -> str:
+def check_migration_status(target_course_id: int, migration_id: int, client: CanvasClient) -> str:
     """Verifica el estado de una migración."""
-    status_url = f"{API_BASE_URL}courses/{target_course_id}/content_migrations/{migration_id}"
-    
-    try:
-        response = requests.get(status_url, headers=HEADERS, timeout=10)
-        
-        if response.status_code == 200:
-            status_data = response.json()
-            return status_data.get('workflow_state', 'unknown')
-        else:
-            return 'error'
-            
-    except requests.exceptions.RequestException:
-        return 'error'
+    result = client.get(f"courses/{target_course_id}/content_migrations/{migration_id}")
+    if result is not None:
+        return result.get('workflow_state', 'unknown')
+    return 'error'
 
 
-def publish_course(course_id: int) -> bool:
+def publish_course(course_id: int, client: CanvasClient) -> bool:
     """Publica un curso."""
-    publish_url = f"{API_BASE_URL}courses/{course_id}"
-    publish_payload = {
-        'course': {
-            'event': 'offer'
-        }
-    }
-    
-    try:
-        response = requests.put(publish_url, headers=HEADERS, json=publish_payload, timeout=10)
-        return response.status_code == 200
-    except requests.exceptions.RequestException:
-        return False
+    result = client.put(f"courses/{course_id}", data={"course[event]": "offer"})
+    return result is not None
 
 
 def process_single_course(course_data: Tuple[int, int, str, str]) -> Dict:
     """
     Procesa un curso completo: crear, migrar, monitorear y publicar.
     Esta función se ejecutará en paralelo para múltiples cursos.
+    Cada hilo crea su propio CanvasClient para evitar problemas de concurrencia.
     """
     index, course_id, original_name, new_name = course_data
-    
+    client = CanvasClient()
+
     result = {
         'index': index,
         'original_id': course_id,
@@ -158,51 +93,51 @@ def process_single_course(course_data: Tuple[int, int, str, str]) -> Dict:
         'error': None,
         'start_time': datetime.now()
     }
-    
+
     print(f"\n🔷 [{index}] Iniciando: {original_name}")
-    
+
     try:
         # Paso 1: Validar curso original
-        exists, actual_name = validate_course_exists(course_id)
+        exists, actual_name = validate_course_exists(course_id, client)
         if not exists:
             result['error'] = 'Curso no existe o no es accesible'
             print(f"  ❌ [{index}] Curso {course_id} no accesible")
             return result
-        
+
         print(f"  ✅ [{index}] Curso validado: {actual_name}")
-        
+
         # Paso 2: Crear curso vacío
         print(f"  📝 [{index}] Creando curso vacío...")
-        new_course_id = create_empty_course(new_name)
-        
+        new_course_id = create_empty_course(new_name, client)
+
         if not new_course_id:
             result['error'] = 'No se pudo crear el curso vacío'
             print(f"  ❌ [{index}] Error al crear curso")
             return result
-        
+
         result['nuevo_id'] = new_course_id
         print(f"  ✅ [{index}] Curso creado: ID {new_course_id}")
-        
+
         # Paso 3: Iniciar migración
         print(f"  🔄 [{index}] Iniciando migración de contenido...")
-        migration_id = start_migration(course_id, new_course_id)
-        
+        migration_id = start_migration(course_id, new_course_id, client)
+
         if not migration_id:
             result['error'] = 'No se pudo iniciar la migración'
             print(f"  ❌ [{index}] Error al iniciar migración")
             return result
-        
+
         print(f"  ⏳ [{index}] Migración iniciada (ID: {migration_id})")
-        
+
         # Paso 4: Monitorear migración
         max_attempts = MAX_MIGRATION_TIME // MIGRATION_CHECK_INTERVAL
         attempt = 0
-        
+
         while attempt < max_attempts:
             time.sleep(MIGRATION_CHECK_INTERVAL)
-            
-            status = check_migration_status(new_course_id, migration_id)
-            
+
+            status = check_migration_status(new_course_id, migration_id, client)
+
             if status == 'completed':
                 print(f"  ✅ [{index}] Migración completada")
                 break
@@ -213,29 +148,29 @@ def process_single_course(course_data: Tuple[int, int, str, str]) -> Dict:
             else:
                 progress_bar = "█" * (attempt % 10) + "░" * (10 - (attempt % 10))
                 print(f"  ⏳ [{index}] {progress_bar} Estado: {status} ({attempt + 1}/{max_attempts})")
-            
+
             attempt += 1
-        
+
         if attempt >= max_attempts:
             result['error'] = 'Tiempo de espera agotado'
             print(f"  ⚠️ [{index}] Timeout - pero el curso puede completarse después")
-        
+
         # Paso 5: Publicar curso
         print(f"  🌐 [{index}] Publicando curso...")
-        if publish_course(new_course_id):
+        if publish_course(new_course_id, client):
             print(f"  ✅ [{index}] Curso publicado")
         else:
             print(f"  ⚠️ [{index}] No se pudo publicar automáticamente")
-        
+
         result['success'] = True
         result['url'] = f"https://poli.instructure.com/courses/{new_course_id}"
         duration = (datetime.now() - result['start_time']).total_seconds()
         print(f"  🎉 [{index}] COMPLETADO en {duration:.1f}s - ID: {new_course_id}")
-        
+
     except Exception as e:
         result['error'] = str(e)
         print(f"  ❌ [{index}] ERROR INESPERADO: {e}")
-    
+
     return result
 
 
