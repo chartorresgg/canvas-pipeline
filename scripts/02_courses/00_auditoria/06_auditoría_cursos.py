@@ -2,15 +2,18 @@ import os
 import sys
 import argparse
 import pandas as pd
-import requests
 from datetime import datetime
 import logging
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from canvas_toolkit import CanvasClient
 
 # ---------------------- CONFIGURACIÓN Y LOGGING ----------------------
 def get_access_token():
-    token = os.getenv('Access_Token')
+    token = os.getenv('ACCESS_TOKEN')
     if not token:
-        logging.error("❌ Access_Token environment variable not set.")
+        logging.error("❌ ACCESS_TOKEN environment variable not set.")
         sys.exit(1)
     return token
 
@@ -198,174 +201,81 @@ def seleccionar_cursos_para_informe(cursos_por_periodo):
 
 # ---------------------- API CANVAS ----------------------
 class CanvasAPI:
-    def __init__(self, api_url, token):
-        self.api_url = api_url
-        self.headers = {"Authorization": f"Bearer {token}"}
+    def __init__(self, api_url=None, token=None):
+        self.client = CanvasClient()
 
     def obtener_cursos_por_periodo(self, account_id, term_id):
-        url = f"{self.api_url}accounts/{account_id}/courses"
-        params = {"enrollment_term_id": term_id, "per_page": 100}
-        cursos = []
-        while url:
-            response = requests.get(url, headers=self.headers, params=params)
-            response.raise_for_status()
-            cursos.extend(response.json())
-            url = response.links['next']['url'] if 'next' in response.links else None
-            params = None
-        return cursos
+        return list(self.client.paginate(
+            f"accounts/{account_id}/courses",
+            params={"enrollment_term_id": term_id, "per_page": 100}
+        ))
 
     def obtener_actividades_canvas(self, course_id):
-        url = f"{self.api_url}courses/{course_id}/assignments"
-        actividades = []
-        while url:
-            response = requests.get(url, headers=self.headers)
-            if response.status_code != 200:
-                logging.error(f"❌ Error al obtener actividades del curso {course_id}")
-                return []
-            actividades.extend(response.json())
-            url = response.links['next']['url'] if 'next' in response.links else None
-        return actividades
+        return list(self.client.paginate(f"courses/{course_id}/assignments"))
 
     def actualizar_fecha(self, course_id, actividad_canvas, fecha_inicio, fecha_fin):
-        url_update = f"{self.api_url}courses/{course_id}/assignments/{actividad_canvas['id']}"
         payload = {
             "assignment[unlock_at]": fecha_inicio,
             "assignment[due_at]": fecha_fin,
             "assignment[lock_at]": fecha_fin
         }
-        response = requests.put(url_update, headers=self.headers, data=payload)
-        if response.status_code != 200:
-            return False, f"Error {response.status_code}: {response.text}"
+        result = self.client.put(
+            f"courses/{course_id}/assignments/{actividad_canvas['id']}",
+            data=payload
+        )
+        if result is None:
+            return False, "Error"
         return True, "Modificada"
 
     def obtener_conjuntos_grupos(self, course_id):
-        """
-        Obtiene todos los conjuntos de grupos de un curso
-        """
-        url = f"{self.api_url}courses/{course_id}/group_categories"
-        
-        try:
-            response = requests.get(url, headers=self.headers, timeout=10)
-            if response.status_code == 200:
-                return response.json()
-            elif response.status_code == 401:
-                logging.warning(f"⚠️ Sin autorización para obtener grupos del curso {course_id}")
-            elif response.status_code == 404:
-                logging.warning(f"⚠️ Curso {course_id} no encontrado")
-            else:
-                logging.warning(f"⚠️ Código de respuesta {response.status_code} para curso {course_id}")
-        except requests.exceptions.Timeout:
-            logging.error(f"❌ Timeout al obtener grupos del curso {course_id}")
-        except requests.exceptions.RequestException as e:
-            logging.error(f"❌ Error de conexión al obtener grupos del curso {course_id}: {str(e)}")
-        
-        return []
+        result = self.client.get(
+            f"courses/{course_id}/group_categories",
+            params={"per_page": 100}
+        )
+        return result if result is not None else []
 
     def verificar_tiene_subgrupos(self, course_id):
-        """
-        Verifica si un curso tiene un conjunto de grupos llamado 'SUBGRUPOS'
-        Retorna 'SÍ', 'NO' o 'ERROR'
-        """
         try:
             conjuntos = self.obtener_conjuntos_grupos(course_id)
-            
             for conjunto in conjuntos:
-                nombre_conjunto = conjunto.get('name', '').upper().strip()
-                if nombre_conjunto == 'SUBGRUPOS':
+                if conjunto.get('name', '').upper().strip() == 'SUBGRUPOS':
                     return 'SÍ'
-            
             return 'NO'
         except Exception as e:
             logging.error(f"❌ Error verificando subgrupos en curso {course_id}: {str(e)}")
             return 'ERROR'
-    
+
     def obtener_profesores_curso(self, course_id):
-        """
-        Obtiene la información de los profesores de un curso específico
-        Retorna una lista con la información de los profesores
-        """
-        url = f"{self.api_url}courses/{course_id}/users"
-        params = {"enrollment_type": "teacher", "per_page": 100}
-        
-        try:
-            response = requests.get(url, headers=self.headers, params=params, timeout=10)
-            if response.status_code == 200:
-                profesores = response.json()
-                return profesores
-            elif response.status_code == 401:
-                logging.warning(f"⚠️ Sin autorización para obtener profesores del curso {course_id}")
-            elif response.status_code == 404:
-                logging.warning(f"⚠️ Curso {course_id} no encontrado")
-            else:
-                logging.warning(f"⚠️ Código de respuesta {response.status_code} para profesores del curso {course_id}")
-        except requests.exceptions.Timeout:
-            logging.error(f"❌ Timeout al obtener profesores del curso {course_id}")
-        except requests.exceptions.RequestException as e:
-            logging.error(f"❌ Error de conexión al obtener profesores del curso {course_id}: {str(e)}")
-        
-        return []
+        result = self.client.get(
+            f"courses/{course_id}/users",
+            params={"enrollment_type": "teacher", "per_page": 100}
+        )
+        return result if result is not None else []
 
     def obtener_estudiantes_matriculados(self, course_id):
-        """
-        Obtiene la cantidad de estudiantes matriculados en un curso
-        Retorna el número de estudiantes o 0 si hay error
-        """
-        url = f"{self.api_url}courses/{course_id}/users"
-        params = {"enrollment_type": "student", "per_page": 100}
-        
         try:
-            estudiantes_total = 0
-            
-            while url:
-                response = requests.get(url, headers=self.headers, params=params, timeout=10)
-                if response.status_code == 200:
-                    estudiantes = response.json()
-                    estudiantes_total += len(estudiantes)
-                    # Verificar si hay más páginas
-                    url = response.links['next']['url'] if 'next' in response.links else None
-                    params = None  # Solo usar params en la primera solicitud
-                elif response.status_code == 401:
-                    logging.warning(f"⚠️ Sin autorización para obtener estudiantes del curso {course_id}")
-                    return 0
-                elif response.status_code == 404:
-                    logging.warning(f"⚠️ Curso {course_id} no encontrado")
-                    return 0
-                else:
-                    logging.warning(f"⚠️ Código de respuesta {response.status_code} para estudiantes del curso {course_id}")
-                    return 0
-            
-            return estudiantes_total
-            
-        except requests.exceptions.Timeout:
-            logging.error(f"❌ Timeout al obtener estudiantes del curso {course_id}")
-            return 0
-        except requests.exceptions.RequestException as e:
-            logging.error(f"❌ Error de conexión al obtener estudiantes del curso {course_id}: {str(e)}")
+            return sum(1 for _ in self.client.paginate(
+                f"courses/{course_id}/users",
+                params={"enrollment_type": "student", "per_page": 100}
+            ))
+        except Exception:
             return 0
 
     def procesar_informacion_profesor(self, profesores):
-        """
-        Procesa la lista de profesores y retorna nombres y emails formateados
-        """
         if not profesores:
             return "Sin profesor asignado", "Sin email"
-        
+
         nombres_profesores = []
         emails_profesores = []
-        
+
         for profesor in profesores:
             nombre = profesor.get('name', 'Sin nombre')
             email = profesor.get('email', profesor.get('login_id', 'Sin email'))
-            
             nombres_profesores.append(nombre)
             emails_profesores.append(email)
-        
-        # Si hay múltiples profesores, separarlos con " | "
-        nombres_str = " | ".join(nombres_profesores)
-        emails_str = " | ".join(emails_profesores)
-        
-        return nombres_str, emails_str
-    
+
+        return " | ".join(nombres_profesores), " | ".join(emails_profesores)
+
 
 # ---------------------- INFORME DE ACTIVIDADES MULTI-PERÍODO (MODIFICADO) ----------------------
 def generar_informe_actividades_multiperiodo(api, cursos_por_periodo, ids_cursos_filtrar=None):
@@ -1141,8 +1051,8 @@ def main():
     parser.add_argument('--account_id', type=int, default=1, help='ID de la cuenta Canvas')
     args = parser.parse_args()
 
-    token = get_access_token()
-    api = CanvasAPI(args.api_url, token)
+    get_access_token()
+    api = CanvasAPI()
 
     try:
         actividades_df = cargar_archivo_csv(args.csv)

@@ -9,12 +9,16 @@ from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
 import time
 from collections import defaultdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from canvas_toolkit import CanvasClient
 
 # ---------------------- CONFIGURACIÓN Y LOGGING ----------------------
 def get_access_token():
-    token = os.getenv('Access_Token')
+    token = os.getenv('ACCESS_TOKEN')
     if not token:
-        logging.error("❌ Access_Token environment variable not set.")
+        logging.error("❌ ACCESS_TOKEN environment variable not set.")
         sys.exit(1)
     return token
 
@@ -27,76 +31,27 @@ def setup_logging():
 
 # ---------------------- API CANVAS ----------------------
 class CanvasAPI:
-    def __init__(self, api_url, token):
-        self.api_url = api_url
-        self.headers = {"Authorization": f"Bearer {token}"}
-        self.base_domain = urlparse(api_url).netloc
+    def __init__(self, api_url=None, token=None):
+        self.client = CanvasClient()
+        from canvas_toolkit import config
+        base = (api_url or config.CANVAS_API_URL).rstrip('/')
+        self.base_domain = urlparse(base).netloc
 
     def obtener_cursos_por_periodo(self, account_id, term_id):
-        """Obtiene todos los cursos de un período específico"""
-        url = f"{self.api_url}accounts/{account_id}/courses"
-        params = {"enrollment_term_id": term_id, "per_page": 100}
-        cursos = []
-        
-        while url:
-            try:
-                response = requests.get(url, headers=self.headers, params=params, timeout=30)
-                response.raise_for_status()
-                cursos.extend(response.json())
-                url = response.links['next']['url'] if 'next' in response.links else None
-                params = None
-            except requests.exceptions.RequestException as e:
-                logging.error(f"❌ Error obteniendo cursos del período {term_id}: {str(e)}")
-                break
-        
-        return cursos
+        return list(self.client.paginate(
+            f"accounts/{account_id}/courses",
+            params={"enrollment_term_id": term_id, "per_page": 100}
+        ))
 
     def obtener_paginas_curso(self, course_id):
-        """Obtiene todas las páginas de un curso"""
-        url = f"{self.api_url}courses/{course_id}/pages"
-        params = {"per_page": 100}
-        paginas = []
-        
-        while url:
-            try:
-                response = requests.get(url, headers=self.headers, params=params, timeout=30)
-                
-                if response.status_code == 401:
-                    logging.warning(f"⚠️ Sin autorización para acceder a páginas del curso {course_id}")
-                    return []
-                elif response.status_code == 404:
-                    logging.warning(f"⚠️ Curso {course_id} no encontrado")
-                    return []
-                elif response.status_code != 200:
-                    logging.warning(f"⚠️ Código {response.status_code} al obtener páginas del curso {course_id}")
-                    return []
-                
-                paginas.extend(response.json())
-                url = response.links['next']['url'] if 'next' in response.links else None
-                params = None
-                
-            except requests.exceptions.RequestException as e:
-                logging.error(f"❌ Error obteniendo páginas del curso {course_id}: {str(e)}")
-                break
-        
-        return paginas
+        result = self.client.get(
+            f"courses/{course_id}/pages",
+            params={"per_page": 100}
+        )
+        return result if result is not None else []
 
     def obtener_contenido_pagina(self, course_id, page_url):
-        """Obtiene el contenido HTML completo de una página específica"""
-        url = f"{self.api_url}courses/{course_id}/pages/{page_url}"
-        
-        try:
-            response = requests.get(url, headers=self.headers, timeout=30)
-            
-            if response.status_code == 200:
-                return response.json()
-            else:
-                logging.warning(f"⚠️ Código {response.status_code} al obtener contenido de página {page_url}")
-                return None
-                
-        except requests.exceptions.RequestException as e:
-            logging.error(f"❌ Error obteniendo contenido de página {page_url}: {str(e)}")
-            return None
+        return self.client.get(f"courses/{course_id}/pages/{page_url}")
 
 # ---------------------- VALIDADOR DE ENLACES ----------------------
 class LinkValidator:
@@ -855,8 +810,8 @@ def main():
     args = parser.parse_args()
     
     # Obtener token
-    token = get_access_token()
-    api = CanvasAPI(args.api_url, token)
+    get_access_token()
+    api = CanvasAPI()
     
     # Configuración de períodos
     periodos_list = obtener_periodos_usuario()

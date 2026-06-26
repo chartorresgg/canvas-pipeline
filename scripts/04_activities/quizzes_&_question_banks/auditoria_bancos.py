@@ -2,15 +2,18 @@ import os
 import sys
 import argparse
 import pandas as pd
-import requests
 from datetime import datetime
 import logging
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from canvas_toolkit import CanvasClient
 
 # ---------------------- CONFIGURACIÓN Y LOGGING ----------------------
 def get_access_token():
-    token = os.getenv('Access_Token')
+    token = os.getenv('ACCESS_TOKEN')
     if not token:
-        logging.error("❌ Access_Token environment variable not set.")
+        logging.error("❌ ACCESS_TOKEN environment variable not set.")
         sys.exit(1)
     return token
 
@@ -174,70 +177,44 @@ def seleccionar_cursos_para_informe(cursos_por_periodo):
 
 # ---------------------- API CANVAS ----------------------
 class CanvasAPI:
-    def __init__(self, api_url, token):
-        self.api_url = api_url
-        self.headers = {"Authorization": f"Bearer {token}"}
+    def __init__(self, api_url=None, token=None):
+        self.client = CanvasClient()
 
     def obtener_cursos_por_periodo(self, account_id, term_id):
-        url = f"{self.api_url}accounts/{account_id}/courses"
-        params = {"enrollment_term_id": term_id, "per_page": 100}
-        cursos = []
-        while url:
-            response = requests.get(url, headers=self.headers, params=params)
-            response.raise_for_status()
-            cursos.extend(response.json())
-            url = response.links['next']['url'] if 'next' in response.links else None
-            params = None
-        return cursos
+        return list(self.client.paginate(
+            f"accounts/{account_id}/courses",
+            params={"enrollment_term_id": term_id, "per_page": 100}
+        ))
 
     def obtener_actividades_canvas(self, course_id):
-        url = f"{self.api_url}courses/{course_id}/assignments"
-        actividades = []
-        while url:
-            response = requests.get(url, headers=self.headers)
-            if response.status_code != 200:
-                logging.error(f"❌ Error al obtener actividades del curso {course_id}")
-                return []
-            actividades.extend(response.json())
-            url = response.links['next']['url'] if 'next' in response.links else None
-        return actividades
+        return list(self.client.paginate(f"courses/{course_id}/assignments"))
 
     def actualizar_fecha(self, course_id, actividad_canvas, fecha_inicio, fecha_fin):
-        url_update = f"{self.api_url}courses/{course_id}/assignments/{actividad_canvas['id']}"
         payload = {
             "assignment[unlock_at]": fecha_inicio,
             "assignment[due_at]": fecha_fin,
             "assignment[lock_at]": fecha_fin
         }
-        response = requests.put(url_update, headers=self.headers, data=payload)
-        if response.status_code != 200:
-            return False, f"Error {response.status_code}: {response.text}"
+        result = self.client.put(
+            f"courses/{course_id}/assignments/{actividad_canvas['id']}",
+            data=payload
+        )
+        if result is None:
+            return False, "Error"
         return True, "Modificada"
 
     def obtener_conjuntos_grupos(self, course_id):
-        url = f"{self.api_url}courses/{course_id}/group_categories"
-        try:
-            response = requests.get(url, headers=self.headers, timeout=10)
-            if response.status_code == 200:
-                return response.json()
-            elif response.status_code == 401:
-                logging.warning(f"⚠️ Sin autorización para obtener grupos del curso {course_id}")
-            elif response.status_code == 404:
-                logging.warning(f"⚠️ Curso {course_id} no encontrado")
-            else:
-                logging.warning(f"⚠️ Código de respuesta {response.status_code} para curso {course_id}")
-        except requests.exceptions.Timeout:
-            logging.error(f"❌ Timeout al obtener grupos del curso {course_id}")
-        except requests.exceptions.RequestException as e:
-            logging.error(f"❌ Error de conexión al obtener grupos del curso {course_id}: {str(e)}")
-        return []
+        result = self.client.get(
+            f"courses/{course_id}/group_categories",
+            params={"per_page": 100}
+        )
+        return result if result is not None else []
 
     def verificar_tiene_subgrupos(self, course_id):
         try:
             conjuntos = self.obtener_conjuntos_grupos(course_id)
             for conjunto in conjuntos:
-                nombre_conjunto = conjunto.get('name', '').upper().strip()
-                if nombre_conjunto == 'SUBGRUPOS':
+                if conjunto.get('name', '').upper().strip() == 'SUBGRUPOS':
                     return 'SÍ'
             return 'NO'
         except Exception as e:
@@ -245,51 +222,19 @@ class CanvasAPI:
             return 'ERROR'
 
     def obtener_profesores_curso(self, course_id):
-        url = f"{self.api_url}courses/{course_id}/users"
-        params = {"enrollment_type": "teacher", "per_page": 100}
-        try:
-            response = requests.get(url, headers=self.headers, params=params, timeout=10)
-            if response.status_code == 200:
-                return response.json()
-            elif response.status_code == 401:
-                logging.warning(f"⚠️ Sin autorización para obtener profesores del curso {course_id}")
-            elif response.status_code == 404:
-                logging.warning(f"⚠️ Curso {course_id} no encontrado")
-            else:
-                logging.warning(f"⚠️ Código de respuesta {response.status_code} para profesores del curso {course_id}")
-        except requests.exceptions.Timeout:
-            logging.error(f"❌ Timeout al obtener profesores del curso {course_id}")
-        except requests.exceptions.RequestException as e:
-            logging.error(f"❌ Error de conexión al obtener profesores del curso {course_id}: {str(e)}")
-        return []
+        result = self.client.get(
+            f"courses/{course_id}/users",
+            params={"enrollment_type": "teacher", "per_page": 100}
+        )
+        return result if result is not None else []
 
     def obtener_estudiantes_matriculados(self, course_id):
-        url = f"{self.api_url}courses/{course_id}/users"
-        params = {"enrollment_type": "student", "per_page": 100}
         try:
-            estudiantes_total = 0
-            while url:
-                response = requests.get(url, headers=self.headers, params=params, timeout=10)
-                if response.status_code == 200:
-                    estudiantes = response.json()
-                    estudiantes_total += len(estudiantes)
-                    url = response.links['next']['url'] if 'next' in response.links else None
-                    params = None
-                elif response.status_code == 401:
-                    logging.warning(f"⚠️ Sin autorización para obtener estudiantes del curso {course_id}")
-                    return 0
-                elif response.status_code == 404:
-                    logging.warning(f"⚠️ Curso {course_id} no encontrado")
-                    return 0
-                else:
-                    logging.warning(f"⚠️ Código de respuesta {response.status_code} para estudiantes del curso {course_id}")
-                    return 0
-            return estudiantes_total
-        except requests.exceptions.Timeout:
-            logging.error(f"❌ Timeout al obtener estudiantes del curso {course_id}")
-            return 0
-        except requests.exceptions.RequestException as e:
-            logging.error(f"❌ Error de conexión al obtener estudiantes del curso {course_id}: {str(e)}")
+            return sum(1 for _ in self.client.paginate(
+                f"courses/{course_id}/users",
+                params={"enrollment_type": "student", "per_page": 100}
+            ))
+        except Exception:
             return 0
 
     def procesar_informacion_profesor(self, profesores):
@@ -305,105 +250,26 @@ class CanvasAPI:
             nombres_profesores.append(nombre)
             emails_profesores.append(email)
 
-        nombres_str = " | ".join(nombres_profesores)
-        emails_str = " | ".join(emails_profesores)
-        return nombres_str, emails_str
+        return " | ".join(nombres_profesores), " | ".join(emails_profesores)
 
     # ----------------------------------------------------------------
-    # NUEVOS MÉTODOS: BANCOS DE PREGUNTAS
+    # MÉTODOS: BANCOS DE PREGUNTAS
     # ----------------------------------------------------------------
 
     def obtener_bancos_preguntas(self, course_id):
-        """
-        Obtiene todos los bancos de preguntas (Question Banks) del curso.
-
-        Endpoint: GET /api/v1/courses/:course_id/question_banks
-        Requiere el permiso 'manage_assignments' o 'read_question_banks' en Canvas.
-
-        Retorna una lista de dicts con los metadatos de cada banco.
-        En caso de error retorna una lista vacía junto con una cadena de descripción
-        del error para facilitar el diagnóstico en el informe.
-        """
-        url = f"{self.api_url}courses/{course_id}/question_banks"
-        params = {"per_page": 100}
-        bancos = []
-
-        try:
-            while url:
-                response = requests.get(url, headers=self.headers, params=params, timeout=15)
-
-                if response.status_code == 200:
-                    bancos.extend(response.json())
-                    url = response.links['next']['url'] if 'next' in response.links else None
-                    params = None  # Solo en la primera solicitud
-                elif response.status_code == 401:
-                    logging.warning(f"⚠️ Sin autorización para obtener bancos del curso {course_id}")
-                    return bancos, "Sin autorización"
-                elif response.status_code == 404:
-                    logging.warning(f"⚠️ Curso {course_id} no encontrado al consultar bancos")
-                    return bancos, "Curso no encontrado"
-                else:
-                    logging.warning(
-                        f"⚠️ Código {response.status_code} al obtener bancos del curso {course_id}"
-                    )
-                    return bancos, f"HTTP {response.status_code}"
-
-        except requests.exceptions.Timeout:
-            logging.error(f"❌ Timeout al obtener bancos del curso {course_id}")
-            return bancos, "Timeout"
-        except requests.exceptions.RequestException as e:
-            logging.error(f"❌ Error de conexión al obtener bancos del curso {course_id}: {str(e)}")
-            return bancos, str(e)
-
-        return bancos, None  # None = sin error
+        bancos = list(self.client.paginate(
+            f"courses/{course_id}/question_banks",
+            params={"per_page": 100}
+        ))
+        return bancos, None
 
     def obtener_cantidad_preguntas_banco(self, course_id, bank_id):
-        """
-        Retorna el número total de preguntas en un banco específico.
-
-        Endpoint: GET /api/v1/courses/:course_id/question_banks/:id/questions
-        Itera por paginación para obtener el total real.
-
-        Retorna un entero (0 si hay error).
-        """
-        url = f"{self.api_url}courses/{course_id}/question_banks/{bank_id}/questions"
-        params = {"per_page": 100}
-        total_preguntas = 0
-
-        try:
-            while url:
-                response = requests.get(url, headers=self.headers, params=params, timeout=15)
-
-                if response.status_code == 200:
-                    preguntas = response.json()
-                    total_preguntas += len(preguntas)
-                    url = response.links['next']['url'] if 'next' in response.links else None
-                    params = None
-                else:
-                    logging.warning(
-                        f"⚠️ Código {response.status_code} al obtener preguntas del banco "
-                        f"{bank_id} (curso {course_id})"
-                    )
-                    break
-
-        except requests.exceptions.Timeout:
-            logging.error(f"❌ Timeout al obtener preguntas del banco {bank_id}")
-        except requests.exceptions.RequestException as e:
-            logging.error(f"❌ Error de conexión al obtener preguntas del banco {bank_id}: {str(e)}")
-
-        return total_preguntas
+        return sum(1 for _ in self.client.paginate(
+            f"courses/{course_id}/question_banks/{bank_id}/questions",
+            params={"per_page": 100}
+        ))
 
     def obtener_metricas_bancos_preguntas(self, course_id):
-        """
-        Consolida las métricas de bancos de preguntas para un curso:
-
-        Retorna un dict con:
-          - total_bancos          (int)  : número de bancos encontrados
-          - total_preguntas       (int)  : suma de todas las preguntas de todos los bancos
-          - promedio_por_banco    (float): promedio de preguntas por banco (0 si no hay bancos)
-          - detalle_bancos        (list) : lista con nombre y cantidad de cada banco
-          - error                 (str|None): descripción del error si lo hubo, si no None
-        """
         bancos, error_carga = self.obtener_bancos_preguntas(course_id)
 
         if error_carga:
@@ -426,11 +292,7 @@ class CanvasAPI:
             qty = self.obtener_cantidad_preguntas_banco(course_id, bank_id)
             total_preguntas += qty
 
-            detalle_bancos.append({
-                'nombre': bank_name,
-                'id': bank_id,
-                'preguntas': qty
-            })
+            detalle_bancos.append({'nombre': bank_name, 'id': bank_id, 'preguntas': qty})
             logging.info(f"       → {qty} pregunta(s)")
 
         total_bancos = len(bancos)
@@ -1251,8 +1113,8 @@ def main():
     parser.add_argument('--account_id', type=int, default=1)
     args = parser.parse_args()
 
-    token = get_access_token()
-    api   = CanvasAPI(args.api_url, token)
+    get_access_token()
+    api = CanvasAPI()
 
     try:
         actividades_df = cargar_archivo_csv(args.csv)

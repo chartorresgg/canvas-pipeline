@@ -1,54 +1,41 @@
-import os
-import requests
+import sys
+from pathlib import Path
 from colorama import Fore, init
 
-# Configuración
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from canvas_toolkit import CanvasClient
+
 init(autoreset=True)
-ACCESS_TOKEN = os.getenv('ACCESS_TOKEN')
-api_url = 'https://poli.instructure.com/api/v1/'
-HEADERS = {
-    'Authorization': f'Bearer {ACCESS_TOKEN}'
-}
+client = CanvasClient()
+
 
 def publicar_curso(course_id):
-    url = f"{api_url}courses/{course_id}"
-    payload = {
-        "offer": "true"  # CLAVE: fuera de "course"
-    }
-    response = requests.put(url, headers=HEADERS, data=payload)  # usar 'data' para parámetros planos
-    if response.status_code == 200:
+    result = client.put(f"courses/{course_id}", data={"offer": "true"})
+    if result is not None:
         print(Fore.GREEN + "✅ Curso publicado exitosamente.")
     else:
-        print(Fore.RED + "❌ Error al publicar el curso:")
-        print(response.text)
+        print(Fore.RED + "❌ Error al publicar el curso.")
+
 
 def mover_curso_a_subcuenta(course_id, term_id, account_id):
-    url = f"{api_url}courses/{course_id}"
-    payload = {
-        "course": {
-            "enrollment_term_id": term_id,
-            "account_id": account_id
-        }
-    }
-    response = requests.put(url, headers=HEADERS, json=payload)
-    if response.status_code == 200:
+    result = client.put(f"courses/{course_id}", data={
+        "course[enrollment_term_id]": term_id,
+        "course[account_id]": account_id,
+    })
+    if result is not None:
         print(Fore.GREEN + f"✅ Término actualizado a ID {term_id} y subcuenta movida a ID {account_id}.")
         publicar_curso(course_id)
     else:
-        print(Fore.RED + "❌ No se pudo actualizar el término o subcuenta:")
-        print(response.text)
+        print(Fore.RED + "❌ No se pudo actualizar el término o subcuenta.")
+
 
 def diagnostico_y_ajuste(course_id):
-    url = f"{api_url}courses/{course_id}?include[]=term&include[]=permissions"
-    response = requests.get(url, headers=HEADERS)
-    if response.status_code != 200:
+    data = client.get(f"courses/{course_id}?include[]=term&include[]=permissions")
+    if data is None:
         print(Fore.RED + "❌ No se pudo obtener el curso.")
-        print(response.text)
         return
 
-    data = response.json()
     estado = data.get("workflow_state")
-    offer = data.get("offer")
     start = data.get("start_at")
     term = data.get("term", {})
     term_start = term.get("start_at")
@@ -74,6 +61,7 @@ def diagnostico_y_ajuste(course_id):
             publicar_curso(course_id)
         else:
             print(Fore.BLUE + "ℹ️ Publicación cancelada.")
+
 
 if __name__ == "__main__":
     course_id = input("🆔 Ingrese el ID del curso: ").strip()
