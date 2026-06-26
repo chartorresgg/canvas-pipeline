@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+"""
+Aplica fechas de actividades a los cursos de un periodo de Canvas, a partir
+de una plantilla de offsets relativos (semana/día respecto al inicio de
+clases) en vez de fechas absolutas fijas como activitiesmaster.csv.
+
+Detecta automáticamente qué cursos del término son nuevos (no se les ha
+aplicado fechas todavía) usando un registro local por término, sin tener
+que releer curso por curso en cada corrida -- solo UNA llamada paginada
+para listar los cursos del término, comparada contra el registro.
+
+Fuentes (solo lectura, nunca se modifican):
+- Plantilla de actividades: Downloads/Calendario de actividades - Oferta
+  Académica.xlsx (hojas "Pregrado" y "Posgrado"). Cada hoja tiene actividades
+  de ejemplo ya fechadas para un periodo de referencia que inicia clases el
+  2026-05-05; el offset de cada actividad respecto a esa fecha es lo que se
+  reproyecta sobre el periodo real.
+- Periodos: Ambientes de Aprendizaje BI/Canvas Data/terms_power_bi.csv,
+  columna "ID TERM CANVAS" (= canvas_term_id), de donde se obtiene el nivel
+  de estudio (Pregrado/Posgrado, decide qué hoja usar) y la fecha real de
+  inicio/fin de clases del periodo (reemplaza el ancla 2026-05-05).
+
+Nota: se ignora la columna MODELO INSTRUCCIONAL de la plantilla -- se aplica
+la misma lista de actividades a todos los cursos del término, sin distinguir
+Escenarios/Tradicional/Unidades.
+
+Requisitos:
+- pip install requests pandas openpyxl colorama tqdm
+- Variable de entorno ACCESS_TOKEN configurada
+"""
+
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import pandas as pd
+from colorama import Fore, Style, init
+from tqdm import tqdm
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from canvas_toolkit import config, CanvasClient
+from canvas_toolkit.io_utils import generate_timestamp, save_excel
+
+init(autoreset=True)
+
+ACCOUNT_ID = 1
+BAR = "─" * 60
+
+
+def titulo(texto: str) -> None:
+    print(Fore.CYAN + "\n" + BAR)
+    print(Fore.CYAN + Style.BRIGHT + texto)
+    print(Fore.CYAN + BAR)
+
+# Fecha de inicio de clases de referencia usada en la plantilla de Excel:
+# todas las fechas de ejemplo (Pregrado y Posgrado) están calculadas a
+# partir de este día. El offset de cada actividad se mide contra él.
+ANCLA_PLANTILLA = datetime(2026, 5, 5)
+
+PLANTILLA_FILE = Path(
+    r"C:\Users\Charlie\Downloads\Calendario de actividades - Oferta Académica.xlsx"
+)
+TERMS_POWER_BI_FILE = Path(
+    r"C:\Users\Charlie\OneDrive - Politécnico Grancolombiano (1)\Ambientes de Aprendizaje BI"
+    r"\Canvas Data\terms_power_bi.csv"
+)
+
+MODELOS_EXCLUIDOS = {"nueva secuencia"}
+
+
+@dataclass(frozen=True)
+class ActividadPlantilla:
+    tipo: str
+    nombre: str
+    offset_inicio: timedelta
+    offset_fin: timedelta
+
+
+@dataclass(frozen=True)
+class Periodo:
+    canvas_term_id: int
+    nivel_estudio: str
+    inicio_clases: datetime
+    fin_clases: datetime
+    name_term: str
+
+
+# ── Plantilla de actividades ─────────────────────────────────────────────
+
+def _hoja_para_nivel(nivel_estudio: str) -> str:
+    nivel = nivel_estudio.strip().lower()
+    if nivel == "pregrado":
+        return "Pregrado"
+    if nivel == "posgrado":
+        return "Posgrado"
+    raise ValueError(f"Nivel de estudio no soportado: '{nivel_estudio}' (se esperaba Pregrado/Posgrado)")
+
+
+def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLANTILLA_FILE) -> List[ActividadPlantilla]:
+    """Carga la hoja Pregrado/Posgrado y devuelve las actividades como
+    offsets relativos al ancla de la plantilla (2026-05-05), excluyendo
+    el bloque "Nueva secuencia" (borrador incompleto) y duplicados."""
+    hoja = _hoja_para_nivel(nivel_estudio)
+    fila_encabezado = 3 if hoja == "Pregrado" else 4
+    df = pd.read_excel(plantilla_file, sheet_name=hoja, header=fila_encabezado)
+    df.columns = [str(c).strip() for c in df.columns]
+
+    if hoja == "Pregrado":
+        col_nombre, col_tipo, col_modelo = "ACTIVIDAD", "TIPO DE ACTIVIDAD", "MODELO INSTRUCCIONAL"
+        col_inicio, col_fin = "INICIO", "FECHA FIN"
+    else:
+        col_nombre, col_tipo, col_modelo = "NOMBRE DE LA ACTIVIDAD", "TIPO DE ACTIVIDAD", "MODELO INSTRUCCIONAL"
+        col_inicio, col_fin = "INICIO", "FIN"
+
+    actividades: List[ActividadPlantilla] = []
+    vistos = set()
+
+    for _, row in df.iterrows():
+        modelo = str(row.get(col_modelo, "")).strip().lower()
+        if modelo in MODELOS_EXCLUIDOS:
+            continue
+
+        nombre = row.get(col_nombre)
+        tipo = row.get(col_tipo)
+        inicio = row.get(col_inicio)
+        fin = row.get(col_fin)
+
+        if pd.isna(nombre) or pd.isna(tipo) or pd.isna(inicio) or pd.isna(fin):
+            continue
+
+        nombre = str(nombre).strip()
+        tipo = str(tipo).strip()
+        # Se normaliza a solo fecha (sin hora): en Posgrado, INICIO/FIN no
+        # traen hora real (quedan en 00:00:00); la hora correcta para
+        # Canvas se fija aparte en calcular_fechas_actividades.
+        inicio = pd.to_datetime(inicio).normalize()
+        fin = pd.to_datetime(fin).normalize()
+
+        offset_inicio = inicio - ANCLA_PLANTILLA
+        offset_fin = fin - ANCLA_PLANTILLA
+
+        clave = (tipo, nombre, offset_inicio, offset_fin)
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+
+        actividades.append(ActividadPlantilla(
+            tipo=tipo, nombre=nombre,
+            offset_inicio=offset_inicio, offset_fin=offset_fin,
+        ))
+
+    return actividades
+
+
+# ── Resolución de periodo ────────────────────────────────────────────────
+
+def resolver_periodo(canvas_term_id: int, terms_file: Path = TERMS_POWER_BI_FILE) -> Periodo:
+    df = pd.read_csv(terms_file, encoding="utf-8")
+    df.columns = [str(c).strip() for c in df.columns]
+
+    fila = df[df["ID TERM CANVAS"] == canvas_term_id]
+    if fila.empty:
+        raise ValueError(f"canvas_term_id {canvas_term_id} no encontrado en {terms_file.name}")
+
+    fila = fila.iloc[0]
+    return Periodo(
+        canvas_term_id=canvas_term_id,
+        nivel_estudio=str(fila["NIVEL DE ESTUDIO"]).strip(),
+        inicio_clases=pd.to_datetime(fila["INICIO DE CLASES"]),
+        fin_clases=pd.to_datetime(fila["FIN DE CLASES"]),
+        name_term=str(fila["NAME TERM"]).strip(),
+    )
+
+
+# ── Cálculo de fechas reales del periodo ─────────────────────────────────
+
+HORA_INICIO_ACTIVIDAD = "05:00:00"
+HORA_FIN_ACTIVIDAD = "04:55:59"
+
+# El "reloj" de actividades (semana 1, semana 2, ...) siempre arranca en
+# martes, sin importar qué día caiga INICIO DE CLASES -- igual al ancla de
+# la plantilla (2026-05-05, también martes). Por eso el cálculo de offsets
+# no se hace contra INICIO DE CLASES directamente, sino contra el martes
+# inmediatamente anterior o igual a esa fecha.
+DIA_SEMANA_ANCLA = 1  # lunes=0 ... martes=1 ... domingo=6
+
+
+def _martes_de_referencia(fecha: datetime) -> datetime:
+    fecha = fecha.normalize() if hasattr(fecha, "normalize") else pd.Timestamp(fecha).normalize()
+    dias_desde_martes = (fecha.weekday() - DIA_SEMANA_ANCLA) % 7
+    return fecha - timedelta(days=dias_desde_martes)
+
+
+def calcular_fechas_actividades(periodo: Periodo, plantilla_file: Path = PLANTILLA_FILE) -> pd.DataFrame:
+    """Reproyecta la plantilla de actividades sobre la fecha real de inicio
+    de clases del periodo. Devuelve un DataFrame con el mismo esquema que
+    activitiesmaster.csv (tipo, nombre, fecha_inicio, fecha_fin).
+
+    La hora se fija a HORA_INICIO_ACTIVIDAD/HORA_FIN_ACTIVIDAD (igual al
+    patrón ya usado en activitiesmaster.csv) en vez de heredar la hora de
+    la plantilla, porque en la hoja Posgrado INICIO/FIN no traen hora real.
+
+    El ancla de offsets es el martes inmediatamente anterior o igual a
+    INICIO DE CLASES (ver DIA_SEMANA_ANCLA), no INICIO DE CLASES en sí,
+    porque las semanas de actividades siempre arrancan en martes."""
+    actividades = cargar_plantilla_actividades(periodo.nivel_estudio, plantilla_file)
+    inicio_clases = _martes_de_referencia(periodo.inicio_clases)
+
+    filas = []
+    for act in actividades:
+        fecha_inicio = inicio_clases + act.offset_inicio
+        fecha_fin = inicio_clases + act.offset_fin
+        filas.append({
+            "tipo": act.tipo,
+            "nombre": act.nombre,
+            "fecha_inicio": f"{fecha_inicio.strftime('%Y-%m-%d')}T{HORA_INICIO_ACTIVIDAD}Z",
+            "fecha_fin": f"{fecha_fin.strftime('%Y-%m-%d')}T{HORA_FIN_ACTIVIDAD}Z",
+        })
+
+    return pd.DataFrame(filas)
+
+
+OUTPUT_DIR = Path(__file__).resolve().parents[2] / "data" / "06_getcourses"
+
+
+# ── Registro de cursos procesados ────────────────────────────────────────
+
+def registro_path(canvas_term_id: int, output_dir: Path) -> Path:
+    return output_dir / f"procesados_{canvas_term_id}.csv"
+
+def cargar_registro_procesados(canvas_term_id: int, output_dir: Path) -> set:
+    """Devuelve el conjunto de course_id ya procesados para este término.
+    Vacío si es la primera vez que se corre el script para ese término."""
+    path = registro_path(canvas_term_id, output_dir)
+    if not path.exists():
+        return set()
+    df = pd.read_csv(path)
+    return set(df["course_id"].astype(int))
+
+
+def cursos_pendientes(cursos_del_termino: List[dict], procesados: set) -> List[dict]:
+    """Dada la lista completa de cursos del término (obtenida con UNA sola
+    llamada paginada a accounts/{id}/courses, sin releer curso por curso) y
+    el conjunto de course_id ya registrados, devuelve solo los cursos
+    nuevos que faltan procesar."""
+    return [c for c in cursos_del_termino if c["id"] not in procesados]
+
+
+def registrar_procesados(canvas_term_id: int, output_dir: Path, cursos: List[dict]) -> None:
+    path = registro_path(canvas_term_id, output_dir)
+    nuevas_filas = pd.DataFrame([{
+        "course_id": c["id"],
+        "sis_course_id": c.get("sis_course_id", ""),
+        "fecha_procesado": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    } for c in cursos])
+
+    if path.exists():
+        existentes = pd.read_csv(path)
+        nuevas_filas = pd.concat([existentes, nuevas_filas], ignore_index=True)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    nuevas_filas.to_csv(path, index=False)
+
+
+# ── Integración con Canvas ───────────────────────────────────────────────
+
+def listar_cursos_termino(client: CanvasClient, canvas_term_id: int) -> List[Dict[str, Any]]:
+    """Lista TODOS los cursos del término con una sola llamada paginada
+    (sin releer curso por curso), igual al patrón ya usado en
+    06_auditoría_cursos.py (CanvasAPI.obtener_cursos_por_periodo)."""
+    return list(client.paginate(
+        f"accounts/{ACCOUNT_ID}/courses",
+        params={"enrollment_term_id": canvas_term_id, "per_page": 100},
+        operation=f"Listar cursos del término {canvas_term_id}",
+    ))
+
+
+def aplicar_fechas_a_curso(client: CanvasClient, course_id: int,
+                            df_actividades: pd.DataFrame) -> List[Dict[str, Any]]:
+    """Aplica las fechas calculadas a las actividades de un curso, emparejando
+    por nombre exacto (case-insensitive, trim) -- mismo criterio de
+    aplicar_fechas_a_curso en 06_auditoría_cursos.py."""
+    actividades_canvas = list(client.paginate(
+        f"courses/{course_id}/assignments",
+        operation=f"Listar actividades del curso {course_id}",
+    ))
+
+    aplicadas = []
+    for _, act in df_actividades.iterrows():
+        nombre = act["nombre"].strip().lower()
+        actividad = next(
+            (a for a in actividades_canvas if a.get("name") and a["name"].strip().lower() == nombre),
+            None,
+        )
+        if not actividad:
+            continue
+
+        resultado = client.put(
+            f"courses/{course_id}/assignments/{actividad['id']}",
+            data={
+                "assignment[unlock_at]": act["fecha_inicio"],
+                "assignment[due_at]": act["fecha_fin"],
+                "assignment[lock_at]": act["fecha_fin"],
+            },
+            operation=f"Actualizar fechas '{actividad['name']}' en curso {course_id}",
+        )
+        aplicadas.append({
+            "actividad": actividad["name"],
+            "fecha_inicio": act["fecha_inicio"],
+            "fecha_fin": act["fecha_fin"],
+            "success": resultado is not None,
+        })
+
+    return aplicadas
+
+
+# ── Menú interactivo ──────────────────────────────────────────────────────
+
+def preguntar_modo() -> bool:
+    """Pregunta al usuario si desea simular (dry-run) o ejecutar de verdad."""
+    print(Fore.CYAN + "\n¿Cómo deseas ejecutar el proceso?")
+    print(Fore.WHITE + "  1) 🧪 Simulación (dry-run) — valida todo, sin hacer cambios en Canvas")
+    print(Fore.WHITE + "  2) 🚀 Ejecución real — aplica los cambios en Canvas")
+
+    while True:
+        opcion = input(Fore.YELLOW + "\nElige una opción [1/2]: " + Style.RESET_ALL).strip()
+        if opcion == "1":
+            return True
+        if opcion == "2":
+            confirm = input(Fore.RED + "⚠️  Esto hará cambios reales en Canvas. ¿Confirmas? (s/n): "
+                                        + Style.RESET_ALL).strip().lower()
+            if confirm in ("s", "si", "sí", "y", "yes"):
+                return False
+            print(Fore.YELLOW + "Cancelado, vuelve a elegir.")
+        else:
+            print(Fore.RED + "Opción inválida, ingresa 1 o 2.")
+
+
+def procesar_cursos(client: CanvasClient, cursos: List[Dict[str, Any]], df_actividades: pd.DataFrame,
+                     canvas_term_id: int, dry_run: bool) -> List[Dict[str, Any]]:
+    resultados = []
+    barra = tqdm(cursos, desc="Procesando cursos", unit="curso",
+                  bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}", colour="cyan")
+
+    for curso in barra:
+        course_id = curso["id"]
+        nombre_curso = curso.get("name", "Sin nombre")
+
+        if dry_run:
+            tqdm.write(Fore.MAGENTA + f"   🧪 [SIMULADO] Curso {course_id} — {nombre_curso}: "
+                                       f"se aplicarían {len(df_actividades)} actividades")
+            continue
+
+        aplicadas = aplicar_fechas_a_curso(client, course_id, df_actividades)
+        for item in aplicadas:
+            resultados.append({
+                "Curso_ID": course_id,
+                "Curso_Nombre": nombre_curso,
+                "Actividad": item["actividad"],
+                "Fecha_Inicio": item["fecha_inicio"],
+                "Fecha_Fin": item["fecha_fin"],
+                "Resultado": "Éxito" if item["success"] else "Fallo",
+            })
+        tqdm.write(Fore.GREEN + f"   ✅ Curso {course_id} — {nombre_curso}: "
+                                 f"{len(aplicadas)}/{len(df_actividades)} actividades emparejadas")
+
+    barra.close()
+
+    if not dry_run and cursos:
+        registrar_procesados(canvas_term_id, OUTPUT_DIR, cursos)
+
+    return resultados
+
+
+def guardar_reporte(resultados: List[Dict[str, Any]], canvas_term_id: int, dry_run: bool) -> Optional[Path]:
+    if not resultados:
+        return None
+    sufijo = "_simulado" if dry_run else ""
+    timestamp = generate_timestamp()
+    path = OUTPUT_DIR / f"fechas_aplicadas_{canvas_term_id}_{timestamp}{sufijo}.xlsx"
+    save_excel(resultados, path, sheet_name="Resultados")
+    return path
+
+
+def main():
+    if not config.validate():
+        sys.exit(1)
+
+    titulo("🎓 Canvas LMS — Aplicar fechas de actividades por periodo")
+
+    canvas_term_id = int(input(Fore.YELLOW + "\nIngrese el canvas_term_id: " + Style.RESET_ALL).strip())
+
+    periodo = resolver_periodo(canvas_term_id)
+    print(Fore.WHITE + f"\nPeriodo {periodo.canvas_term_id} — {periodo.name_term}")
+    print(Fore.WHITE + f"  Nivel de estudio: {periodo.nivel_estudio}")
+    print(Fore.WHITE + f"  Inicio de clases: {periodo.inicio_clases.date()}")
+    print(Fore.WHITE + f"  Fin de clases:    {periodo.fin_clases.date()}")
+
+    df_actividades = calcular_fechas_actividades(periodo)
+    print(Fore.WHITE + f"\nActividades calculadas desde la plantilla: {len(df_actividades)}")
+
+    client = CanvasClient()
+    cursos = listar_cursos_termino(client, canvas_term_id)
+    print(Fore.WHITE + f"Cursos encontrados en el término: {len(cursos)}")
+
+    procesados = cargar_registro_procesados(canvas_term_id, OUTPUT_DIR)
+    nuevos = cursos_pendientes(cursos, procesados)
+    print(Fore.WHITE + f"  • Cursos nuevos (sin fechas aplicadas aún): {len(nuevos)}")
+    print(Fore.WHITE + f"  • Cursos ya procesados anteriormente:       {len(cursos) - len(nuevos)}")
+
+    print(Fore.CYAN + "\n¿Qué deseas hacer?")
+    print(Fore.WHITE + "  1) Aplicar fechas solo a los cursos NUEVOS")
+    print(Fore.WHITE + "  2) Aplicar fechas a TODOS los cursos del término")
+    print(Fore.WHITE + "  3) Salir")
+
+    opcion = input(Fore.YELLOW + "\nElige una opción [1/2/3]: " + Style.RESET_ALL).strip()
+    if opcion == "3":
+        print(Fore.YELLOW + "Operación cancelada.")
+        return
+    if opcion not in ("1", "2"):
+        print(Fore.RED + "Opción inválida.")
+        return
+
+    cursos_objetivo = nuevos if opcion == "1" else cursos
+    if not cursos_objetivo:
+        print(Fore.YELLOW + "No hay cursos para procesar.")
+        return
+
+    dry_run = preguntar_modo()
+    modo = "🧪 SIMULACIÓN (dry-run)" if dry_run else "🚀 EJECUCIÓN REAL"
+    titulo(f"{modo} — {len(cursos_objetivo)} curso(s) del término {canvas_term_id}")
+
+    resultados = procesar_cursos(client, cursos_objetivo, df_actividades, canvas_term_id, dry_run)
+
+    reporte = guardar_reporte(resultados, canvas_term_id, dry_run)
+    if reporte:
+        print(Fore.GREEN + f"\n📊 Reporte de Excel: {reporte}")
+
+    print(Fore.GREEN + Style.BRIGHT + "\n🎉 Proceso finalizado.\n")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print(Fore.YELLOW + "\n\n👋 Interrumpido por el usuario")
