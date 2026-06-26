@@ -1,18 +1,16 @@
 import csv
-import requests
+import sys
 import os
 import pandas as pd
+from pathlib import Path
 from datetime import datetime, timedelta
 from collections import defaultdict
 
-# ---------------------- CONFIGURACIÓN BASE ----------------------
-Access_Token = os.getenv('Access_Token')
-API_URL      = 'https://poli.instructure.com/api/v1/'
-ACCOUNT_ID   = "1"
-HEADERS      = {
-    "Authorization": f"Bearer {Access_Token}",
-    "User-Agent":    "Ampliacion de Actividades/0.2.3"
-}
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from canvas_toolkit import CanvasClient, config
+
+client     = CanvasClient()
+ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
 
 log_ampliaciones = []
 
@@ -46,91 +44,56 @@ def extraer_nombre_curso(nombre_completo):
 # ==================== CACHÉ: FECHAS, QUIZ SETTINGS, OVERRIDES ====================
 
 def obtener_fechas_curso(course_id):
-    """
-    Obtiene fechas de inicio/fin del curso y su término.
-    Incluye 'course_name' (nombre corto del curso) en el resultado.
-    """
     if course_id in _cache_fechas_cursos:
         return _cache_fechas_cursos[course_id]
-    url    = f"{API_URL}courses/{course_id}"
-    params = {"include": ["term"]}
-    try:
-        response = requests.get(url, headers=HEADERS, params=params, timeout=10)
-        if response.status_code == 200:
-            course_data = response.json()
-            term = course_data.get('term') or {}
-            fechas = {
-                'course_name':   extraer_nombre_curso(course_data.get('name', f'Curso {course_id}')),
-                'course_start_at': course_data.get('start_at'),
-                'course_end_at':   course_data.get('end_at'),
-                'term_start_at':   term.get('start_at'),
-                'term_end_at':     term.get('end_at'),
-                'term_name':       term.get('name', 'N/A'),
-                'term':            term,
-                'restrict_enrollments_to_course_dates': course_data.get(
-                    'restrict_enrollments_to_course_dates', False)
-            }
-            _cache_fechas_cursos[course_id] = fechas
-            return fechas
-        print(f"❌ Error al obtener fechas del curso {course_id}: {response.status_code}")
+    course_data = client.get(f"courses/{course_id}", params={"include[]": "term"})
+    if course_data is None:
+        print(f"❌ Error al obtener fechas del curso {course_id}")
         return None
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error de conexión: {e}")
-        return None
+    term = course_data.get('term') or {}
+    fechas = {
+        'course_name':   extraer_nombre_curso(course_data.get('name', f'Curso {course_id}')),
+        'course_start_at': course_data.get('start_at'),
+        'course_end_at':   course_data.get('end_at'),
+        'term_start_at':   term.get('start_at'),
+        'term_end_at':     term.get('end_at'),
+        'term_name':       term.get('name', 'N/A'),
+        'term':            term,
+        'restrict_enrollments_to_course_dates': course_data.get(
+            'restrict_enrollments_to_course_dates', False)
+    }
+    _cache_fechas_cursos[course_id] = fechas
+    return fechas
 
 def obtener_quiz_settings(course_id, quiz_id):
     cache_key = f"{course_id}_{quiz_id}"
     if cache_key in _cache_quiz_settings:
         return _cache_quiz_settings[cache_key]
-    try:
-        response = requests.get(
-            f"{API_URL}courses/{course_id}/quizzes/{quiz_id}", headers=HEADERS, timeout=10)
-        if response.status_code == 200:
-            settings = response.json()
-            _cache_quiz_settings[cache_key] = settings
-            return settings
-    except requests.exceptions.RequestException:
-        pass
-    return None
+    settings = client.get(f"courses/{course_id}/quizzes/{quiz_id}")
+    if settings is not None:
+        _cache_quiz_settings[cache_key] = settings
+    return settings
 
 def obtener_overrides_curso(course_id):
     if course_id in _cache_overrides_curso:
         return _cache_overrides_curso[course_id]
-    url    = f"{API_URL}courses/{course_id}/assignments"
-    params = {"include": ["overrides", "all_dates"], "per_page": 100}
+    params = {"include[]": ["overrides", "all_dates"], "per_page": 100}
     overrides_dict = {}
-    try:
-        while url:
-            response = requests.get(url, headers=HEADERS, params=params, timeout=10)
-            if response.status_code == 200:
-                for assignment in response.json():
-                    if 'overrides' in assignment:
-                        overrides_dict[assignment['id']] = assignment['overrides']
-                url    = response.links['next']['url'] if 'next' in response.links else None
-                params = {}
-            else:
-                break
-        _cache_overrides_curso[course_id] = overrides_dict
-        return overrides_dict
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error al obtener overrides: {e}")
-        return {}
+    for assignment in client.paginate(f"courses/{course_id}/assignments", params=params):
+        if 'overrides' in assignment:
+            overrides_dict[assignment['id']] = assignment['overrides']
+    _cache_overrides_curso[course_id] = overrides_dict
+    return overrides_dict
 
 
 # ==================== OVERRIDE DIRECTO (FUENTE CANÓNICA) ====================
 
 def obtener_override_del_estudiante(course_id, assignment_id, student_id):
-    url = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/overrides"
-    try:
-        response = requests.get(url, headers=HEADERS, timeout=10)
-        if response.status_code == 200:
-            for override in response.json():
-                if student_id in override.get('student_ids', []):
-                    return override
-        elif response.status_code not in (404,):
-            print(f"⚠️  Error al consultar override ({response.status_code})")
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error de conexión al consultar override: {e}")
+    overrides = client.get(f"courses/{course_id}/assignments/{assignment_id}/overrides")
+    if overrides:
+        for override in overrides:
+            if student_id in override.get('student_ids', []):
+                return override
     return None
 
 
@@ -140,25 +103,10 @@ def obtener_submissions_estudiante_bulk(course_id, student_id):
     cache_key = f"bulk_{course_id}_{student_id}"
     if cache_key in _cache_submissions:
         return _cache_submissions[cache_key]
-    url    = f"{API_URL}courses/{course_id}/students/submissions"
-    params = {"student_ids[]": student_id, "include[]": ["submission_comments"], "per_page": 100}
+    params = {"student_ids[]": student_id, "include[]": "submission_comments", "per_page": 100}
     submissions_map = {}
-    try:
-        while url:
-            response = requests.get(url, headers=HEADERS, params=params, timeout=15)
-            if response.status_code == 200:
-                for sub in response.json():
-                    submissions_map[sub['assignment_id']] = sub
-                url    = response.links['next']['url'] if 'next' in response.links else None
-                params = {}
-            elif response.status_code == 401:
-                print("❌ Sin autorización para obtener submissions.")
-                break
-            else:
-                print(f"⚠️  Error obteniendo submissions: {response.status_code}")
-                break
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error de conexión: {e}")
+    for sub in client.paginate(f"courses/{course_id}/students/submissions", params=params):
+        submissions_map[sub['assignment_id']] = sub
     _cache_submissions[cache_key] = submissions_map
     return submissions_map
 
@@ -166,21 +114,15 @@ def obtener_submission_individual(course_id, assignment_id, student_id):
     cache_key = f"{course_id}_{assignment_id}_{student_id}"
     if cache_key in _cache_submissions:
         return _cache_submissions[cache_key]
-    url = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/submissions/{student_id}"
-    try:
-        response = requests.get(url, headers=HEADERS, timeout=10)
-        if response.status_code == 200:
-            sub = response.json()
-            _cache_submissions[cache_key] = sub
-            return sub
-        elif response.status_code == 404:
-            sub = {'attempt': 0, 'extra_attempts': 0,
-                   'workflow_state': 'unsubmitted', 'score': None, 'grade': None}
-            _cache_submissions[cache_key] = sub
-            return sub
-    except requests.exceptions.RequestException:
-        pass
-    return None
+    result = client.get(f"courses/{course_id}/assignments/{assignment_id}/submissions/{student_id}")
+    if result is not None:
+        _cache_submissions[cache_key] = result
+        return result
+    # Treat missing/error as unsubmitted (most common case: 404 for new student)
+    sub = {'attempt': 0, 'extra_attempts': 0,
+           'workflow_state': 'unsubmitted', 'score': None, 'grade': None}
+    _cache_submissions[cache_key] = sub
+    return sub
 
 
 # ==================== HELPERS DE CALIFICACIÓN ====================
@@ -404,60 +346,44 @@ def flujo_ver_estado_actividades():
 # ==================== REVERTIR / ELIMINAR EXTENSIÓN ====================
 
 def obtener_overrides_activos_estudiante(course_id, student_id):
-    url    = f"{API_URL}courses/{course_id}/assignments"
-    params = {"include": ["overrides"], "per_page": 100}
+    params = {"include[]": "overrides", "per_page": 100}
     resultado = []
-    try:
-        while url:
-            response = requests.get(url, headers=HEADERS, params=params, timeout=10)
-            if response.status_code == 200:
-                for assignment in response.json():
-                    for override in assignment.get('overrides', []):
-                        if student_id in override.get('student_ids', []):
-                            resultado.append({
-                                'assignment_id':      assignment['id'],
-                                'assignment_name':    assignment['name'],
-                                'override_id':        override['id'],
-                                'override_due_at':    override.get('due_at'),
-                                'override_unlock_at': override.get('unlock_at'),
-                                'override_lock_at':   override.get('lock_at'),
-                                'points_possible':    assignment.get('points_possible', 0),
-                                'submission_types':   assignment.get('submission_types', []),
-                            })
-                url    = response.links['next']['url'] if 'next' in response.links else None
-                params = {}
-            else:
-                print(f"❌ Error al obtener actividades: {response.status_code}")
-                break
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error de conexión: {e}")
+    for assignment in client.paginate(f"courses/{course_id}/assignments", params=params):
+        for override in assignment.get('overrides', []):
+            if student_id in override.get('student_ids', []):
+                resultado.append({
+                    'assignment_id':      assignment['id'],
+                    'assignment_name':    assignment['name'],
+                    'override_id':        override['id'],
+                    'override_due_at':    override.get('due_at'),
+                    'override_unlock_at': override.get('unlock_at'),
+                    'override_lock_at':   override.get('lock_at'),
+                    'points_possible':    assignment.get('points_possible', 0),
+                    'submission_types':   assignment.get('submission_types', []),
+                })
     return resultado
 
 def eliminar_override(course_id, assignment_id, override_id, assignment_name, estudiante_info):
-    url = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/overrides/{override_id}"
-    try:
-        response = requests.delete(url, headers=HEADERS, timeout=10)
-        if response.status_code in (200, 204):
-            print(f"✅ Override eliminado: '{assignment_name}'")
-            _cache_overrides_curso.pop(course_id, None)
-            log_ampliaciones.append({
-                "curso_id":             course_id,
-                "estudiante_canvas_id": estudiante_info['id'],
-                "estudiante_sis_id":    estudiante_info.get('sis_user_id', 'N/A'),
-                "estudiante_nombre":    estudiante_info['name'],
-                "actividad_id":         assignment_id,
-                "actividad_nombre":     assignment_name,
-                "fecha_inicio":         "N/A (eliminado)",
-                "fecha_fin":            "N/A (eliminado)",
-                "fecha_procesado":      datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "accion":               "override_eliminado",
-            })
-            return True
-        print(f"❌ Error ({response.status_code}): {response.text}")
-        return False
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error de conexión: {e}")
-        return False
+    result = client.delete(
+        f"courses/{course_id}/assignments/{assignment_id}/overrides/{override_id}")
+    if result is not None:
+        print(f"✅ Override eliminado: '{assignment_name}'")
+        _cache_overrides_curso.pop(course_id, None)
+        log_ampliaciones.append({
+            "curso_id":             course_id,
+            "estudiante_canvas_id": estudiante_info['id'],
+            "estudiante_sis_id":    estudiante_info.get('sis_user_id', 'N/A'),
+            "estudiante_nombre":    estudiante_info['name'],
+            "actividad_id":         assignment_id,
+            "actividad_nombre":     assignment_name,
+            "fecha_inicio":         "N/A (eliminado)",
+            "fecha_fin":            "N/A (eliminado)",
+            "fecha_procesado":      datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "accion":               "override_eliminado",
+        })
+        return True
+    print(f"❌ Error al eliminar override de '{assignment_name}'")
+    return False
 
 def flujo_revertir_extension_estudiante():
     """[Opción 7] Elimina overrides activos de un estudiante en uno o más cursos."""
@@ -605,24 +531,17 @@ def agregar_intento_extra(course_id, assignment_id, student_id, intentos_a_agreg
         return False
     extras_actuales = submission_actual.get('extra_attempts') or 0
     nuevos_extras   = extras_actuales + intentos_a_agregar
-    try:
-        resp_a = requests.get(f"{API_URL}courses/{course_id}/assignments/{assignment_id}",
-                              headers=HEADERS, timeout=10)
-        if resp_a.status_code != 200:
-            print("❌ No se pudo obtener info de la actividad")
-            return False
-        quiz_id = resp_a.json().get('quiz_id')
-        if quiz_id:
-            url      = f"{API_URL}courses/{course_id}/quizzes/{quiz_id}/extensions"
-            payload  = {"quiz_extensions": [{"user_id": student_id, "extra_attempts": intentos_a_agregar}]}
-            response = requests.post(url, headers=HEADERS, json=payload, timeout=10)
-        else:
-            url      = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/submissions/{student_id}"
-            payload  = {"submission": {"extra_attempts": nuevos_extras}}
-            response = requests.put(url, headers=HEADERS, json=payload, timeout=10)
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error de conexión: {e}")
+    asignacion = client.get(f"courses/{course_id}/assignments/{assignment_id}")
+    if asignacion is None:
+        print("❌ No se pudo obtener info de la actividad")
         return False
+    quiz_id = asignacion.get('quiz_id')
+    if quiz_id:
+        payload  = {"quiz_extensions": [{"user_id": student_id, "extra_attempts": intentos_a_agregar}]}
+        response = client._send("POST", f"courses/{course_id}/quizzes/{quiz_id}/extensions", json=payload)
+    else:
+        payload  = {"submission": {"extra_attempts": nuevos_extras}}
+        response = client._send("PUT", f"courses/{course_id}/assignments/{assignment_id}/submissions/{student_id}", json=payload)
     if response.status_code == 200:
         print(f"✅ {intentos_a_agregar} intento(s) extra(s) agregado(s) → total: {nuevos_extras}")
         for key in list(_cache_submissions.keys()):
@@ -679,22 +598,10 @@ def gestionar_intentos_actividad(course_id, actividad_info, student_id, student_
 # ==================== BULK RETRIEVAL DE ACTIVIDADES ====================
 
 def obtener_actividades_con_datos_completos(course_id, student_id):
-    url    = f"{API_URL}courses/{course_id}/assignments"
-    params = {"include": ["overrides"], "per_page": 100}
-    raw_assignments = []
-    try:
-        while url:
-            response = requests.get(url, headers=HEADERS, params=params, timeout=10)
-            if response.status_code == 200:
-                raw_assignments.extend(response.json())
-                url    = response.links['next']['url'] if 'next' in response.links else None
-                params = {}
-            else:
-                print(f"❌ Error al obtener actividades: {response.status_code}")
-                break
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error de conexión: {e}")
-        return []
+    raw_assignments = list(client.paginate(
+        f"courses/{course_id}/assignments",
+        params={"include[]": "overrides", "per_page": 100}
+    ))
 
     raw_quizzes = [a for a in raw_assignments if 'online_quiz' in a.get('submission_types', [])]
     if not raw_quizzes:
@@ -793,21 +700,15 @@ def extender_actividad_estudiante(course_id, assignment_id, student_id, fecha_in
             "lock_at":     fecha_fin
         }
     }
-    try:
-        if override_existente:
-            oid      = override_existente['id']
-            url      = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/overrides/{oid}"
-            print(f"   🔄 Override existente (ID: {oid}). Reprogramando...")
-            response = requests.put(url, headers=HEADERS, json=payload, timeout=10)
-            accion   = "actualizada"
-        else:
-            url      = f"{API_URL}courses/{course_id}/assignments/{assignment_id}/overrides"
-            print(f"   ✨ Creando override nuevo...")
-            response = requests.post(url, headers=HEADERS, json=payload, timeout=10)
-            accion   = "creada"
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error de conexión: {e}")
-        return False
+    if override_existente:
+        oid      = override_existente['id']
+        print(f"   🔄 Override existente (ID: {oid}). Reprogramando...")
+        response = client._send("PUT", f"courses/{course_id}/assignments/{assignment_id}/overrides/{oid}", json=payload)
+        accion   = "actualizada"
+    else:
+        print(f"   ✨ Creando override nuevo...")
+        response = client._send("POST", f"courses/{course_id}/assignments/{assignment_id}/overrides", json=payload)
+        accion   = "creada"
 
     if response.status_code in (200, 201):
         print(f"✅ Extensión {accion}: '{assignment_name}'")
@@ -825,7 +726,6 @@ def extender_actividad_estudiante(course_id, assignment_id, student_id, fecha_in
             "accion":               f"extension_fechas_{accion}",
         })
         return True
-
     print(f"❌ Error ({response.status_code}): {response.text}")
     return False
 
@@ -842,18 +742,13 @@ def ampliar_fechas_curso(course_id, nueva_fecha_inicio=None, nueva_fecha_fin=Non
         payload["course"]["end_at"] = (nueva_fecha_fin.isoformat()
                                        if isinstance(nueva_fecha_fin, datetime)
                                        else nueva_fecha_fin)
-    try:
-        response = requests.put(f"{API_URL}courses/{course_id}",
-                                headers=HEADERS, json=payload, timeout=10)
-        if response.status_code == 200:
-            print("✅ Fechas del curso actualizadas")
-            _cache_fechas_cursos.pop(course_id, None)
-            return True
-        print(f"❌ Error ({response.status_code}): {response.text}")
-        return False
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error de conexión: {e}")
-        return False
+    response = client._send("PUT", f"courses/{course_id}", json=payload)
+    if response.status_code == 200:
+        print("✅ Fechas del curso actualizadas")
+        _cache_fechas_cursos.pop(course_id, None)
+        return True
+    print(f"❌ Error ({response.status_code}): {response.text}")
+    return False
 
 def validar_fechas_actividad(fecha_inicio_actividad, fecha_fin_actividad, fechas_curso):
     fecha_curso_fin = None
@@ -969,38 +864,17 @@ def solicitar_fechas_extension(fechas_curso=None):
 # ==================== ESTUDIANTE / CURSOS ====================
 
 def obtener_estudiante_por_sis_id(sis_user_id):
-    url    = f"{API_URL}accounts/{ACCOUNT_ID}/users"
-    params = {"search_term": sis_user_id}
-    try:
-        response = requests.get(url, headers=HEADERS, params=params, timeout=10)
-        if response.status_code == 200:
-            for usuario in response.json():
-                if usuario.get('sis_user_id') == sis_user_id:
-                    return usuario
-            print(f"❌ No se encontró usuario con SIS_ID/PIDM: {sis_user_id}")
-        else:
-            print(f"❌ Error al buscar usuario: {response.status_code}")
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error de conexión: {e}")
+    usuarios = client.get(f"accounts/{ACCOUNT_ID}/users", params={"search_term": sis_user_id})
+    if usuarios:
+        for usuario in usuarios:
+            if usuario.get('sis_user_id') == sis_user_id:
+                return usuario
+        print(f"❌ No se encontró usuario con SIS_ID/PIDM: {sis_user_id}")
     return None
 
 def obtener_cursos_estudiante(student_id):
-    url    = f"{API_URL}users/{student_id}/courses"
-    params = {"enrollment_state": "active", "include": ["term"], "per_page": 100}
-    cursos = []
-    try:
-        while url:
-            response = requests.get(url, headers=HEADERS, params=params, timeout=10)
-            if response.status_code == 200:
-                cursos.extend(response.json())
-                url    = response.links['next']['url'] if 'next' in response.links else None
-                params = {}
-            else:
-                print(f"❌ Error al obtener cursos: {response.status_code}")
-                break
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Error de conexión: {e}")
-    return cursos
+    params = {"enrollment_state": "active", "include[]": "term", "per_page": 100}
+    return list(client.paginate(f"users/{student_id}/courses", params=params))
 
 
 # ==================== FEATURE: AMPLIACIÓN DE ESTUDIANTES TARDÍOS ====================
@@ -1598,40 +1472,15 @@ def flujo_ampliacion_estudiante_individual():
 # ==================== FUNCIONES LEGACY ====================
 
 def obtener_cursos_por_periodo(account_id, term_id):
-    cursos = []
-    url = f"{API_URL}accounts/{account_id}/courses?enrollment_term_id={term_id}&per_page=100"
-    while url:
-        response = requests.get(url, headers=HEADERS)
-        if response.status_code != 200:
-            print(f"❌ Error al obtener cursos del periodo {term_id}")
-            return []
-        cursos.extend(response.json())
-        url = response.links['next']['url'] if 'next' in response.links else None
-    return cursos
+    params = {"enrollment_term_id": term_id, "per_page": 100}
+    return list(client.paginate(f"accounts/{account_id}/courses", params=params))
 
 def obtener_actividades_canvas(course_id):
-    url = f"{API_URL}courses/{course_id}/assignments"
-    actividades = []
-    while url:
-        response = requests.get(url, headers=HEADERS)
-        if response.status_code != 200:
-            return []
-        actividades.extend(response.json())
-        url = response.links['next']['url'] if 'next' in response.links else None
-    return actividades
+    return list(client.paginate(f"courses/{course_id}/assignments"))
 
 def obtener_estudiantes_del_curso(course_id):
-    url    = f"{API_URL}courses/{course_id}/users"
-    params = {"enrollment_type": "student", "per_page": 100}
-    estudiantes = []
-    while url:
-        response = requests.get(url, headers=HEADERS, params=params)
-        if response.status_code != 200:
-            return []
-        estudiantes.extend(response.json())
-        url    = response.links['next']['url'] if 'next' in response.links else None
-        params = None
-    return estudiantes
+    params = {"enrollment_type[]": "student", "per_page": 100}
+    return list(client.paginate(f"courses/{course_id}/users", params=params))
 
 def buscar_estudiante_por_sis_id(course_id, sis_id):
     for e in obtener_estudiantes_del_curso(course_id):
@@ -1729,16 +1578,15 @@ def flujo_ampliacion_formato_especifico():
                 print(f"⚠️ '{fmt['nombre']}' no encontrada en {cid}")
                 fail += 1
                 continue
-            url = f"{API_URL}courses/{cid}/assignments/{encontrada['id']}"
             payload = {"assignment[unlock_at]": fmt['fecha_inicio'],
                        "assignment[due_at]": fmt['fecha_fin'],
                        "assignment[lock_at]": fmt['fecha_fin']}
-            r = requests.put(url, headers=HEADERS, data=payload)
-            if r.status_code in (200, 201):
+            result = client.put(f"courses/{cid}/assignments/{encontrada['id']}", data=payload)
+            if result is not None:
                 print(f"✅ '{encontrada['name']}' actualizada en {cid}")
                 ok += 1
             else:
-                print(f"❌ Error {r.status_code}")
+                print(f"❌ Error actualizando '{encontrada['name']}' en {cid}")
                 fail += 1
     print(f"\n📊 Exitosas: {ok}  |  Fallidas: {fail}")
 

@@ -23,7 +23,7 @@ Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos)
 
 ---
 
-### `scripts/02_courses/02_configuraciones/configuraciones_curso.py` `legacy`
+### `scripts/02_courses/02_configuraciones/configuraciones_curso.py` `canvas_toolkit`
 
 Publica un curso y lo mueve a la sub-cuenta y período académico correspondiente según el tipo de curso (pre/posgrado). Se ejecuta después del proceso de carga de contenido.
 
@@ -48,7 +48,7 @@ Crea cursos masivamente en Canvas y copia el contenido de un curso fuente (Bluep
 
 ---
 
-### `scripts/02_courses/00_auditoria/06_auditoría_cursos.py` `legacy`
+### `scripts/02_courses/00_auditoria/06_auditoría_cursos.py` `canvas_toolkit`
 
 Genera un reporte de auditoría de cursos: configuración, visibilidad, funcionalidades habilitadas.
 
@@ -59,7 +59,7 @@ Genera un reporte de auditoría de cursos: configuración, visibilidad, funciona
 
 ---
 
-### `scripts/02_courses/05_content_links/contenido_pages.py` `legacy`
+### `scripts/02_courses/05_content_links/contenido_pages.py` `canvas_toolkit`
 
 Audita el contenido HTML de las páginas de los cursos usando BeautifulSoup: detecta imágenes rotas, enlaces externos y problemas de estructura de plantilla.
 
@@ -126,7 +126,7 @@ Diagnóstico complementario de page views de un usuario: analiza patrones de acc
 
 ## 04 — Actividades
 
-### `scripts/04_activities/00_ampliación/ampliacion_actividades.py` `legacy`
+### `scripts/04_activities/00_ampliación/ampliacion_actividades.py` `canvas_toolkit`
 
 Amplía las fechas de entrega de actividades para usuarios específicos (overrides) y gestiona el número de intentos permitidos por estudiante. Versión más completa con sistema de caché, reintentos y reporte de resultados.
 
@@ -231,7 +231,7 @@ Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáti
 
 ---
 
-### `scripts/04_activities/quizzes_&_question_banks/auditoria_bancos.py` `legacy`
+### `scripts/04_activities/quizzes_&_question_banks/auditoria_bancos.py` `canvas_toolkit`
 
 Audita los bancos de preguntas de los cursos: verifica estructura, número de preguntas y consistencia.
 
@@ -287,12 +287,12 @@ Copia la hoja "Estructura" de un Excel plantilla a múltiples archivos de planes
 | `03_users/01_enrollments` | ✅ Migrado |
 | `04_activities/01_periodos` | ✅ Migrado |
 | `04_activities/quizzes_&_question_banks` (01_questions.py) | ✅ Migrado |
-| `02_courses/00_auditoria` | Pendiente de migración |
-| `02_courses/02_configuraciones` | Pendiente de migración |
-| `02_courses/05_content_links` | Pendiente de migración |
-| `04_activities/00_ampliación` | Pendiente de migración |
+| `02_courses/00_auditoria` | ✅ Migrado |
+| `02_courses/02_configuraciones` | ✅ Migrado |
+| `02_courses/05_content_links` | ✅ Migrado |
+| `04_activities/00_ampliación` | ✅ Migrado |
 | `02_courses/03_aulas_master` | Pendiente de migración a canvas_toolkit |
-| `04_activities/quizzes_&_question_banks` (auditoria_bancos.py) | Pendiente de migración |
+| `04_activities/quizzes_&_question_banks` (auditoria_bancos.py) | ✅ Migrado |
 | `local/planes_de_estudio` | Sin API (local) |
 | `10_duplicar_cursos` | Parcial (usa `dotenv` directo) |
 | `legacy/` | Pendiente de migración o eliminación |
