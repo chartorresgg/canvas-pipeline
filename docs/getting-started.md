@@ -1,0 +1,187 @@
+# Getting Started — Guía de configuración del entorno local
+
+## Requisitos previos
+
+| Herramienta | Versión mínima | Notas |
+|---|---|---|
+| Python | 3.9+ | Recomendado: 3.11+ |
+| Git | cualquiera | Para clonar y versionar |
+| VS Code o PyCharm | cualquiera | IDE recomendado |
+| Token de Canvas API | — | Ver sección de credenciales |
+
+---
+
+## 1. Clonar el repositorio
+
+```bash
+git clone <url-del-repositorio>
+cd 00_data_pipeline
+```
+
+---
+
+## 2. Crear el entorno virtual
+
+Es obligatorio usar un entorno virtual para aislar las dependencias del proyecto.
+
+**Windows (PowerShell):**
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+```
+
+**Windows (CMD):**
+```cmd
+python -m venv .venv
+.venv\Scripts\activate.bat
+```
+
+**macOS / Linux:**
+```bash
+python -m venv .venv
+source .venv/bin/activate
+```
+
+Deberías ver `(.venv)` al inicio del prompt cuando el entorno está activo.
+
+---
+
+## 3. Instalar dependencias
+
+```bash
+pip install -r requirements.txt
+```
+
+Dependencias principales:
+
+| Paquete | Uso |
+|---|---|
+| `requests` | Llamadas a la API de Canvas |
+| `pandas` | Lectura/escritura de Excel y CSV |
+| `openpyxl` | Soporte de formato `.xlsx` |
+| `python-dotenv` | Carga de variables de entorno desde `.env` |
+| `tqdm` | Barras de progreso en scripts de lote |
+| `colorama` | Colores en consola (Windows) |
+
+---
+
+## 4. Configurar las credenciales
+
+### 4.1 Obtener el token de Canvas
+
+1. Ingresar a [https://poli.instructure.com](https://poli.instructure.com)
+2. Ir a **Cuenta → Configuración**
+3. En la sección **Tokens de acceso aprobados**, hacer clic en **Nuevo token de acceso**
+4. Asignar un propósito (ej: "Automatización Pipeline") y una fecha de expiración
+5. Copiar el token generado — **Canvas solo lo muestra una vez**
+
+### 4.2 Crear el archivo `.env`
+
+En la raíz del proyecto (junto a `requirements.txt`), crear un archivo llamado `.env`:
+
+```env
+# Token de acceso a Canvas (obligatorio)
+ACCESS_TOKEN=tu_token_aqui
+
+# URL base de la API (opcional — ya tiene valor por defecto)
+CANVAS_API_URL=https://poli.instructure.com/api/v1/
+
+# ID de la cuenta Canvas (opcional — ya tiene valor por defecto)
+CANVAS_ACCOUNT_ID=1
+```
+
+> **Importante:** el archivo `.env` está en `.gitignore` y **nunca debe subirse al repositorio**. Cada desarrollador mantiene su propio `.env` local.
+
+---
+
+## 5. Verificar la configuración
+
+```bash
+python -c "from canvas_toolkit import CanvasClient; CanvasClient().validate_token()"
+```
+
+Salida esperada si todo está bien:
+```
+2026-06-26 14:30:00 | INFO     | Token válido - Usuario: Carlos Guzmán (ID: 12345)
+```
+
+Si aparece un error de token:
+```
+2026-06-26 14:30:00 | ERROR    | Token inválido o expirado (status 401)
+```
+Verificar que el valor en `.env` sea correcto y que el token no haya expirado.
+
+---
+
+## 6. Estructura de salida de reportes
+
+Los scripts guardan sus reportes en `data/<nombre_carpeta_script>/`. Esta carpeta se crea automáticamente. Por ejemplo, un script en `scripts/01_massive_enrollment/` guarda sus reportes en `data/01_massive_enrollment/`.
+
+```
+data/
+├── 01_massive_enrollment/
+│   └── reporte_matriculaciones_20260626_143000.xlsx
+├── 04_activities_dates/
+│   └── reporte_fechas_20260626_160000.xlsx
+└── ...
+```
+
+---
+
+## 7. Ejecutar un script
+
+Todos los scripts se ejecutan desde la raíz del proyecto con el entorno virtual activo:
+
+```bash
+# Desde la raíz del proyecto
+python scripts/01_massive_enrollment/00_enrollment.py
+```
+
+Cada script tiene al inicio de su código la configuración de entrada (ruta del archivo Excel, IDs, etc.). Leer los comentarios iniciales de cada script antes de ejecutarlo.
+
+---
+
+## 8. Logs
+
+Cada ejecución genera un archivo `.log` en la carpeta desde donde se ejecuta el script, con formato:
+
+```
+2026-06-26 14:30:00 | INFO     | Iniciando proceso de matriculación...
+2026-06-26 14:30:01 | INFO     | Procesando usuario 001 - Juan Pérez
+2026-06-26 14:30:05 | WARNING  | Cuota de la API de Canvas baja: quedan 185.0 puntos
+2026-06-26 14:30:10 | INFO     | Consumo total de cuota: 42.3 puntos
+```
+
+Los logs rotan automáticamente a los 5 MB (máximo 3 archivos de respaldo por log).
+
+---
+
+## 9. Configuración del IDE
+
+### VS Code
+
+Instalar las extensiones recomendadas:
+- **Python** (Microsoft)
+- **Pylance** (Microsoft)
+- **GitLens**
+
+Configurar el intérprete de Python apuntando al entorno virtual:
+1. `Ctrl+Shift+P` → `Python: Select Interpreter`
+2. Seleccionar `.venv\Scripts\python.exe`
+
+### PyCharm
+
+1. **File → Settings → Project → Python Interpreter**
+2. Agregar intérprete existente → apuntar a `.venv\Scripts\python.exe`
+
+---
+
+## Solución de problemas comunes
+
+| Problema | Causa probable | Solución |
+|---|---|---|
+| `ModuleNotFoundError: canvas_toolkit` | Ejecutando desde fuera de la raíz | Ejecutar siempre desde la raíz del proyecto |
+| `Token inválido (401)` | Token expirado o mal copiado | Regenerar token en Canvas y actualizar `.env` |
+| `403 + Rate Limit` | Demasiadas requests seguidas | El cliente reintenta automáticamente; si persiste, reducir el lote |
+| `FileNotFoundError` al leer Excel | Ruta relativa incorrecta | Usar ruta absoluta o ejecutar desde la raíz |
+| `.env` no se carga | Archivo en ubicación incorrecta | Verificar que `.env` esté en la raíz del proyecto (junto a `requirements.txt`) |

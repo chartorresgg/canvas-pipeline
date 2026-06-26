@@ -12,13 +12,16 @@ import time
 from typing import Dict, Optional, List, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # ============================================================================
-# CONFIGURACIÓN - Edita estos valores directamente
+# CONFIGURACIÓN
 # ============================================================================
-API_BASE_URL = 'https://poli.instructure.com/api/v1/'
-API_TOKEN = '8994~Rk8a7C6DUar4CmQc68MPRuhGmyC3FM63cPQwLRCWGRHZ6UyQHTRFeQe3DnaXw468'
-TARGET_ACCOUNT_ID = '311'
+API_BASE_URL = os.getenv('CANVAS_API_URL', 'https://poli.instructure.com/api/v1/')
+API_TOKEN = os.getenv('ACCESS_TOKEN')
+TARGET_ACCOUNT_ID = os.getenv('TARGET_ACCOUNT_ID', '311')
 
 # CONFIGURACIÓN DE CONCURRENCIA
 MAX_CONCURRENT_COURSES = 10  # Número de cursos a procesar simultáneamente

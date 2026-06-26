@@ -1,102 +1,125 @@
-# Canvas LMS Automation Project
+# Canvas LMS Automation — Politécnico Grancolombiano
 
-Este proyecto automatiza tareas en Canvas LMS mediante su API oficial, usando scripts en Python. Su objetivo es optimizar la gestión de cursos, usuarios, actividades y reportes, ahorrando tiempo, reduciendo errores y permitiendo enfocarse en proyectos de mayor valor estratégico
----
-
-## ✨ Objetivos del Proyecto
-
-- Automatizar tareas, optimizar tiempos y reducir errores en la gestión de Canvas LMS.
-- Invertir menos tiempo en tareas manuales y más, en proyectos estratégicos de alto valor.
-- Hacer uso de la API de Canvas LMS para gestionar los recursos de manera eficiente.
-- Facilitar la consulta y modificación de cursos, actividades, usuarios y configuraciones.
-- Generar reportes y análisis de datos académicos.
-- Establecer una arquitectura modular escalable y reutilizable.
+Pipeline de automatización en Python para gestionar Canvas LMS mediante su API REST. Elimina tareas manuales repetitivas (creación de cursos, matriculación masiva, actualización de fechas, generación de reportes) y establece una base modular y reutilizable para el equipo.
 
 ---
 
-## 📁 Estructura del Proyecto
+## Estructura del proyecto
 
 ```
-canvas_automation_project/
-│
-├── controllers/              # Lógica de negocio
-├── data/                     # Almacenamiento temporal de archivos
-├── docs/                     # Documentación del proyecto
-├── models/                   # Conexiones API y representación de datos
-├── scripts/                  # Scripts automáticos para tareas específicas
-├── tests/                    # Pruebas unitarias
-├── utils/                    # Funciones auxiliares (auth, config, fechas)
-├── requirements.txt          # Dependencias del proyecto
-├── README.md                 # Descripción del proyecto
+00_data_pipeline/
+├── canvas_toolkit/          # Librería central compartida por todos los scripts
+│   ├── client.py            # Cliente HTTP con reintentos, backoff y paginación
+│   ├── config.py            # Configuración centralizada (.env)
+│   ├── cache.py             # Caché en memoria thread-safe
+│   ├── logging_setup.py     # Logger con rotación de archivos
+│   └── io_utils.py          # Lectura/escritura Excel/CSV, directorios de salida
+├── controllers/             # Lógica de negocio (enrollments, discussions)
+├── models/                  # Modelos de datos (assignments, discussions, enrollments, users)
+├── scripts/                 # Scripts operativos organizados por dominio
+│   ├── 00_forums_basicsciences/
+│   ├── 01_massive_enrollment/
+│   ├── 02_courses_pregradopresencial/
+│   ├── 03_clear_activities_dates/
+│   ├── 04_activities_dates/
+│   ├── 04_upload_courses/
+│   ├── 06_getcourses/
+│   ├── 07_planes_de_estudio/
+│   ├── 08_notas/
+│   ├── 09_question_banks/
+│   ├── 10_duplicar_cursos/
+│   ├── 11_supletorios/
+│   ├── 12_historial_usuario/
+│   └── 99_others/
+├── data/                    # Salida de reportes (gitignored por defecto)
+├── docs/                    # Documentación técnica
+├── tests/                   # Pruebas unitarias
+├── utils/                   # Helpers legacy (en migración a canvas_toolkit)
+├── .env                     # Variables de entorno (no subir al repo)
+└── requirements.txt
 ```
 
 ---
 
-## 🚀 Tecnologías usadas
+## Inicio rápido
 
-- **Python 3.9+**
-- **Canvas LMS API REST**
-- **VS Code** y **PyCharm** como IDE's recomendados
-- **Git** para control de versiones
-- **Postman** (opcional para pruebas de API)
-- **Bibliotecas recomendadas**:
+Ver [docs/getting-started.md](docs/getting-started.md) para la guía completa de configuración del entorno local.
 
-  - `requests` (consumo de API)
-  - `pandas` (análisis de datos)
-  - `logging` (gestión de logs)
-  - `argparse` (opcional para CLI)
+```bash
+# 1. Clonar y crear entorno virtual
+python -m venv .venv
+.venv\Scripts\activate          # Windows
+# source .venv/bin/activate     # macOS/Linux
 
----
+# 2. Instalar dependencias
+pip install -r requirements.txt
 
-## 📚 Casos de Uso
+# 3. Configurar credenciales
+cp .env.example .env            # editar con tu token de Canvas
 
-### 1. Gestión de Cursos y BluePrint
-- ***Creación de cursos:*** Automatizar la creación de cursos en Canvas LMS con configuraciones predefinidas.
-- ***Actualización de cursos:*** Modificar configuraciones de cursos existentes, como fechas, funcionalidades y permisos.
-- ***Creación de cursos BluePrint:*** Creación de cursos Máster o BluePrint con contenidos específicos para ser replicados en otros cursos.
-- ***Renombrar cursos:*** Cambiar el nombre de los cursos según las definiciones de la institución.
-- ***Actualización de contenidos:*** Actualizar contenidos de cursos, como archivos, páginas y actividades.
-- ***Gestión de configuraciones:*** Modificar configuraciones de cursos, como permisos, visibilidad y funcionalidades.
-
-### 2. Gestión de usuarios
-- ***Matriculación de usuarios:*** Automatizar la matriculación de usuarios en diferentes cursos con roles específicos.
-- ***Modificación de roles:*** Cambiar roles de usuarios en cursos, como estudiante, profesor o administrador.
-- ***Desmatriculación de usuarios:*** Eliminar usuarios de cursos específicos.
-- ***Consulta de usuarios:*** Consultar información de usuarios, como roles, cursos y actividades.
-- ***Exportación de usuarios:*** Exportar información de usuarios a archivos CSV o Excel para análisis posterior.
-- ***Creación de subgrupos:*** Crear subgrupos de usuarios dentro de un curso para facilitar la gestión de actividades colaborativas.
-
-### 3. Gestión de actividades
-- ***Actualización de actividades:*** Modificar configuraciones de actividades, como fechas, permisos, configuraciones e intentos.
-- ***Ampliación de actividades:*** Ampliar actividades existentes con nuevas configuraciones o contenidos, para diferentes cursos y usuarios.
-- ***Renombrar actividades:*** Cambiar el nombre de las actividades según las definiciones de la institución.
-- ***Cargue de rúbricas:*** Cargar rúbricas para actividades específicas, facilitando la evaluación de los estudiantes.
-- ***Asignación de subgrupos:*** Asignar subgrupos de estudiantes a actividades específicas, para facilitar la gestión de grupos en actividades colaborativas.
-- ***Fechas de actividades:*** Actualizar fechas de actividades, como fechas de entrega, inicio y cierre.
-- ***Actividades de Ciencias Básicas:*** Crear y gestionar actividades específicas para cursos de Ciencias Básicas, como Física, Química y Biología.
-
-### 4. Consultas y reportes
-- ***Generación de reportes:*** Generación de reportes detallados de ejecución de cada script.
----
-
-## ⚙️ Próximos Pasos
-
-- [ ] Documentar cada script y función.
-- [ ] Implementar cliente de autenticación con token.
-- [ ] Desarrollar controladores por tipo de entidad (curso, actividad, usuario).
-- [ ] Crear scripts reutilizables.
-- [ ] Configurar pruebas unitarias.
-- 
+# 4. Verificar conexión
+python -c "from canvas_toolkit import CanvasClient; CanvasClient().validate_token()"
+```
 
 ---
 
-## 🌟 Autor
+## Uso del canvas_toolkit
 
-**Carlos Eduardo Guzmán Torres**
-Ingeniero de Sistemas y Analista de Datos.
+```python
+from canvas_toolkit import CanvasClient, get_logger, config
+from canvas_toolkit.io_utils import load_excel, save_excel, get_output_dir
+
+logger = get_logger("mi_script")
+client = CanvasClient()
+
+# GET simple
+curso = client.get("courses/12345")
+
+# Paginación automática
+for alumno in client.paginate("courses/12345/enrollments"):
+    print(alumno["user"]["name"])
+
+# Guardar reporte
+output_dir = get_output_dir(__file__)
+save_excel(resultados, output_dir / "reporte.xlsx")
+```
 
 ---
 
-## 📝 Licencia
+## Variables de entorno requeridas
 
-Este proyecto es de uso interno y educativo. Su distribución externa debe ser autorizada.
+| Variable | Descripción | Requerida |
+|---|---|---|
+| `ACCESS_TOKEN` | Token de acceso a Canvas API | Sí |
+| `CANVAS_API_URL` | URL base de la API | No (default: `https://poli.instructure.com/api/v1/`) |
+| `CANVAS_ACCOUNT_ID` | ID de cuenta Canvas | No (default: `1`) |
+
+---
+
+## Tecnologías
+
+- Python 3.9+
+- Canvas LMS REST API
+- pandas, requests, openpyxl, python-dotenv, tqdm
+
+---
+
+## Documentación
+
+| Documento | Descripción |
+|---|---|
+| [docs/arquitectura.md](docs/arquitectura.md) | Arquitectura técnica del proyecto |
+| [docs/getting-started.md](docs/getting-started.md) | Guía de configuración del entorno local |
+| [docs/conventions.md](docs/conventions.md) | Convenciones de commits y nombrado |
+| [docs/historial_desarrollo.md](docs/historial_desarrollo.md) | Historial de decisiones y evolución |
+
+---
+
+## Autor
+
+**Carlos Eduardo Guzmán Torres** — Ingeniero de Sistemas y Analista de Datos  
+Politécnico Grancolombiano — solicitudesambientes@poligran.edu.co
+
+---
+
+*Uso interno. Distribución externa requiere autorización.*

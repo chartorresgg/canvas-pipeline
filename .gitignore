@@ -51,3 +51,4 @@ tmp/
 # Canvas API tokens and sensitive data
 config.ini
 secrets.json
+**/.env
