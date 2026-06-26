@@ -243,9 +243,9 @@ Audita los bancos de preguntas de los cursos: verifica estructura, número de pr
 
 ---
 
-## 07 — Planes de Estudio
+## local/ — Utilidades Locales (sin API Canvas)
 
-### `scripts/07_planes_de_estudio/01_planes_estudio.py`
+### `scripts/local/planes_de_estudio/01_planes_estudio.py`
 
 Copia la hoja "Estructura" de un Excel plantilla a múltiples archivos de planes de estudio. Opera sobre archivos locales — no consume la API de Canvas.
 
@@ -293,6 +293,6 @@ Copia la hoja "Estructura" de un Excel plantilla a múltiples archivos de planes
 | `04_activities/00_ampliación` | Pendiente de migración |
 | `02_courses/03_aulas_master` | Pendiente de migración a canvas_toolkit |
 | `04_activities/quizzes_&_question_banks` (auditoria_bancos.py) | Pendiente de migración |
-| `07_planes_de_estudio` | Sin API (local) |
+| `local/planes_de_estudio` | Sin API (local) |
 | `10_duplicar_cursos` | Parcial (usa `dotenv` directo) |
 | `legacy/` | Pendiente de migración o eliminación |
