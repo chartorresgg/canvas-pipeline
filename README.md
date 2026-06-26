@@ -112,6 +112,7 @@ save_excel(resultados, output_dir / "reporte.xlsx")
 | [docs/getting-started.md](docs/getting-started.md) | Guía de configuración del entorno local |
 | [docs/conventions.md](docs/conventions.md) | Convenciones de commits y nombrado |
 | [docs/historial_desarrollo.md](docs/historial_desarrollo.md) | Historial de decisiones y evolución |
+| [docs/scripts-catalog.md](docs/scripts-catalog.md) | Catálogo de todos los scripts: entrada, salida y estado |
 
 ---
 
