@@ -14,27 +14,20 @@ Pipeline de automatización en Python para gestionar Canvas LMS mediante su API 
 │   ├── cache.py             # Caché en memoria thread-safe
 │   ├── logging_setup.py     # Logger con rotación de archivos
 │   └── io_utils.py          # Lectura/escritura Excel/CSV, directorios de salida
-├── controllers/             # Lógica de negocio (enrollments, discussions)
-├── models/                  # Modelos de datos (assignments, discussions, enrollments, users)
 ├── scripts/                 # Scripts operativos organizados por dominio
-│   ├── 00_forums_basicsciences/
-│   ├── 01_massive_enrollment/
-│   ├── 02_courses_pregradopresencial/
-│   ├── 03_clear_activities_dates/
-│   ├── 04_activities_dates/
-│   ├── 04_upload_courses/
-│   ├── 06_getcourses/
-│   ├── 07_planes_de_estudio/
-│   ├── 08_notas/
-│   ├── 09_question_banks/
-│   ├── 10_duplicar_cursos/
-│   ├── 11_supletorios/
-│   ├── 12_historial_usuario/
-│   └── 99_others/
-├── data/                    # Salida de reportes (gitignored por defecto)
+│   ├── 00_forums_basicsciences/   # Auditoría de foros de Ciencias Básicas
+│   ├── 01_massive_enrollment/     # Matriculación masiva de estudiantes y docentes
+│   ├── 02_courses_pregradopresencial/ # Creación masiva de cursos
+│   ├── 03_users/                  # Historial y diagnóstico de usuarios
+│   ├── 04_upload_courses/         # Carga de contenido a cursos
+│   ├── 06_getcourses/             # Consultas y fechas de actividades por período
+│   ├── 07_planes_de_estudio/      # Gestión de planes de estudio
+│   ├── 09_question_banks/         # Bancos de preguntas desde Word
+│   ├── 10_duplicar_cursos/        # Duplicación masiva de cursos
+│   └── legacy/                    # Scripts anteriores (pendientes de migración)
+├── data/                    # Salida de reportes (gitignored)
 ├── docs/                    # Documentación técnica
 ├── tests/                   # Pruebas unitarias
-├── utils/                   # Helpers legacy (en migración a canvas_toolkit)
 ├── .env                     # Variables de entorno (no subir al repo)
 └── requirements.txt
 ```
@@ -88,11 +81,13 @@ save_excel(resultados, output_dir / "reporte.xlsx")
 
 ## Variables de entorno requeridas
 
-| Variable | Descripción | Requerida |
-|---|---|---|
-| `ACCESS_TOKEN` | Token de acceso a Canvas API | Sí |
-| `CANVAS_API_URL` | URL base de la API | No (default: `https://poli.instructure.com/api/v1/`) |
-| `CANVAS_ACCOUNT_ID` | ID de cuenta Canvas | No (default: `1`) |
+
+| Variable            | Descripción                  | Requerida                                            |
+| ------------------- | ---------------------------- | ---------------------------------------------------- |
+| `ACCESS_TOKEN`      | Token de acceso a Canvas API | Sí                                                   |
+| `CANVAS_API_URL`    | URL base de la API           | No (default: `https://poli.instructure.com/api/v1/`) |
+| `CANVAS_ACCOUNT_ID` | ID de cuenta Canvas          | No (default: `1`)                                    |
+
 
 ---
 
@@ -106,13 +101,15 @@ save_excel(resultados, output_dir / "reporte.xlsx")
 
 ## Documentación
 
-| Documento | Descripción |
-|---|---|
-| [docs/arquitectura.md](docs/arquitectura.md) | Arquitectura técnica del proyecto |
-| [docs/getting-started.md](docs/getting-started.md) | Guía de configuración del entorno local |
-| [docs/conventions.md](docs/conventions.md) | Convenciones de commits y nombrado |
-| [docs/historial_desarrollo.md](docs/historial_desarrollo.md) | Historial de decisiones y evolución |
-| [docs/scripts-catalog.md](docs/scripts-catalog.md) | Catálogo de todos los scripts: entrada, salida y estado |
+
+| Documento                                                    | Descripción                                             |
+| ------------------------------------------------------------ | ------------------------------------------------------- |
+| [docs/arquitectura.md](docs/arquitectura.md)                 | Arquitectura técnica del proyecto                       |
+| [docs/getting-started.md](docs/getting-started.md)           | Guía de configuración del entorno local                 |
+| [docs/conventions.md](docs/conventions.md)                   | Convenciones de commits y nombrado                      |
+| [docs/historial_desarrollo.md](docs/historial_desarrollo.md) | Historial de decisiones y evolución                     |
+| [docs/scripts-catalog.md](docs/scripts-catalog.md)           | Catálogo de todos los scripts: entrada, salida y estado |
+
 
 ---
 
