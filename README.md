@@ -17,10 +17,15 @@ Pipeline de automatización en Python para gestionar Canvas LMS mediante su API 
 ├── scripts/                 # Scripts operativos organizados por dominio
 │   ├── 00_forums_basicsciences/   # Auditoría de foros de Ciencias Básicas
 │   ├── 01_massive_enrollment/     # Matriculación masiva de estudiantes y docentes
-│   ├── 02_courses_pregradopresencial/ # Creación masiva de cursos
+│   ├── 02_courses/                # Gestión de cursos
+│   │   ├── 00_auditoria/          # Auditoría de configuración de cursos
+│   │   └── 01_pregrado_presencial/ # Creación masiva de cursos pregrado
 │   ├── 03_users/                  # Historial y diagnóstico de usuarios
-│   ├── 04_upload_courses/         # Carga de contenido a cursos
-│   ├── 06_getcourses/             # Consultas y fechas de actividades por período
+│   ├── 04_activities/             # Fechas y ampliaciones de actividades
+│   │   ├── 00_ampliación/         # Ampliación de plazos por estudiante
+│   │   └── 01_periodos/           # Fechas masivas por período académico
+│   ├── 05_upload_courses/         # Carga de contenido a cursos
+│   ├── 06_getcourses/             # Auditoría de bancos, páginas y ampliación v2
 │   ├── 07_planes_de_estudio/      # Gestión de planes de estudio
 │   ├── 09_question_banks/         # Bancos de preguntas desde Word
 │   ├── 10_duplicar_cursos/        # Duplicación masiva de cursos

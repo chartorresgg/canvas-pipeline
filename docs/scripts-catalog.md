@@ -50,18 +50,29 @@ Matricula docentes en sus cursos resolviendo automáticamente los identificadore
 
 ---
 
-## 02 — Creación de Cursos Pregrado Presencial
+## 02 — Gestión de Cursos
 
-### `scripts/02_courses_pregradopresencial/00_courses.py` `canvas_toolkit`
+### `scripts/02_courses/01_pregrado_presencial/00_courses.py` `canvas_toolkit`
 
 Crea cursos masivamente en Canvas y copia el contenido de un curso fuente (Blueprint/Master) hacia cada curso recién creado. Omite los cursos que ya están marcados como creados en el Excel.
 
 | | |
 |---|---|
-| **Entrada** | `scripts/02_courses_pregradopresencial/GruposPorFranja.xlsx` |
+| **Entrada** | `scripts/02_courses/01_pregrado_presencial/GruposPorFranja.xlsx` |
 | **Columnas requeridas** | `ID SIS`, `NOMBRE_CURSO`, `CURSO CREADO` |
 | **Salida** | Excel + CSV de reporte en `data/02_creación_de_cursos/00_pregrado_presencial/` |
 | **Configurable en el script** | ID del curso fuente para la migración de contenido |
+
+---
+
+### `scripts/02_courses/00_auditoria/06_auditoría_cursos.py` `legacy`
+
+Genera un reporte de auditoría de cursos: configuración, visibilidad, funcionalidades habilitadas.
+
+| | |
+|---|---|
+| **Entrada** | CSV con IDs de cursos a auditar |
+| **Salida** | Reporte por consola / CSV |
 
 ---
 
@@ -92,9 +103,36 @@ Diagnóstico complementario de page views de un usuario: analiza patrones de acc
 
 ---
 
-## 04 — Carga de Contenido a Cursos
+## 04 — Actividades
 
-### `scripts/04_upload_courses/run_upload.py` → `upload_aulamaster_refactored.py`
+### `scripts/04_activities/00_ampliación/ampliacion_actividades.py` `legacy`
+
+Amplía las fechas de entrega de actividades para usuarios específicos (overrides) y gestiona el número de intentos permitidos por estudiante. Versión más completa con sistema de caché, reintentos y reporte de resultados.
+
+| | |
+|---|---|
+| **Entrada** | `activitiesmaster.csv` con `course_id`, `assignment_id`, `student_id`, `nueva_fecha` |
+| **Salida** | Overrides aplicados directamente en Canvas |
+| **Estado** | Pendiente de migración a canvas_toolkit |
+
+---
+
+### `scripts/04_activities/01_periodos/fechas_actividades_periodos.py` `canvas_toolkit`
+
+Aplica fechas a las actividades de todos los cursos de un período usando **offsets relativos** (semana y día desde el inicio de clases) en lugar de fechas absolutas. Detecta automáticamente qué cursos son nuevos en el período con una sola llamada paginada.
+
+| | |
+|---|---|
+| **Entrada 1** | `Calendario de actividades - Oferta Académica.xlsx` (hojas "Pregrado" y "Posgrado") |
+| **Entrada 2** | `terms_power_bi.csv` con columna `ID TERM CANVAS` |
+| **Salida** | Fechas aplicadas en Canvas; registro local de cursos procesados por término |
+| **Ventaja** | Un solo Excel de referencia sirve para cualquier período futuro |
+
+---
+
+## 05 — Carga de Contenido a Cursos
+
+### `scripts/05_upload_courses/run_upload.py` → `upload_aulamaster_refactored.py`
 
 Sube contenido estructurado (plantillas HTML, materiales de trabajo, páginas) a cursos de Canvas. Arquitectura modular interna con managers separados por responsabilidad.
 
@@ -108,7 +146,7 @@ Sube contenido estructurado (plantillas HTML, materiales de trabajo, páginas) a
 **Arquitectura interna:**
 
 ```
-04_upload_courses/
+05_upload_courses/
 ├── run_upload.py                     # Punto de entrada
 ├── upload_aulamaster_refactored.py   # Orquestador principal
 ├── managers/
@@ -131,53 +169,42 @@ Sube contenido estructurado (plantillas HTML, materiales de trabajo, páginas) a
 
 ---
 
-## 06 — Consulta de Cursos y Fechas
+## 06 — Auditoría Avanzada (pendiente de reorganización)
 
-> Esta carpeta está pendiente de revisión y limpieza. Contiene scripts activos junto a versiones anteriores.
+> Esta carpeta contiene 3 scripts pendientes de migración a canvas_toolkit y eventual reubicación.
 
-### `scripts/06_getcourses/07_fechas_por_periodo.py` `canvas_toolkit`
+### `scripts/06_getcourses/test_ampliación_v2.py` `legacy`
 
-Aplica fechas a las actividades de todos los cursos de un período usando **offsets relativos** (semana y día desde el inicio de clases) en lugar de fechas absolutas. Detecta automáticamente qué cursos son nuevos en el período con una sola llamada paginada.
+Versión más completa (v0.2.3, 1849 líneas) del sistema de ampliación de actividades: overrides por estudiante con manejo de intentos, caché y reporte detallado.
 
 | | |
 |---|---|
-| **Entrada 1** | `Calendario de actividades - Oferta Académica.xlsx` (hojas "Pregrado" y "Posgrado") |
-| **Entrada 2** | `terms_power_bi.csv` con columna `ID TERM CANVAS` |
-| **Salida** | Fechas aplicadas en Canvas; registro local de cursos procesados por término |
-| **Ventaja** | Un solo Excel de referencia sirve para cualquier período futuro |
+| **Entrada** | `activitiesmaster.csv` con datos de ampliación por estudiante |
+| **Salida** | Overrides aplicados en Canvas; log de resultado por estudiante |
+| **Estado** | Candidato a reemplazar `04_activities/00_ampliación/ampliacion_actividades.py` tras migración |
 
 ---
 
-### `scripts/06_getcourses/06_ampliación_actividades.py` `legacy`
+### `scripts/06_getcourses/auditoria_bancos.py` `legacy`
 
-Amplía las fechas de entrega de actividades para usuarios específicos (overrides) y gestiona el número de intentos permitidos por estudiante.
+Audita los bancos de preguntas de los cursos: verifica estructura, número de preguntas y consistencia.
 
 | | |
 |---|---|
-| **Entrada** | CSV con `course_id`, `assignment_id`, `student_id`, `nueva_fecha` |
-| **Salida** | Overrides aplicados directamente en Canvas |
+| **Entrada** | Lista de cursos (configurable en el script) |
+| **Salida** | Reporte de auditoría de bancos de preguntas |
 
 ---
 
-### `scripts/06_getcourses/06_auditoría_cursos.py` `legacy`
+### `scripts/06_getcourses/contenido_pages.py` `legacy`
 
-Genera un reporte de auditoría de cursos: configuración, visibilidad, funcionalidades habilitadas.
-
-| | |
-|---|---|
-| **Entrada** | CSV con IDs de cursos a auditar |
-| **Salida** | Reporte por consola / CSV |
-
----
-
-### `scripts/06_getcourses/06_supletorios.py` `legacy`
-
-Configura y gestiona cursos de supletorios en Canvas.
+Audita el contenido HTML de las páginas de los cursos usando BeautifulSoup: detecta imágenes rotas, enlaces externos, estructura de plantilla.
 
 | | |
 |---|---|
-| **Entrada** | Configuración directa en el script (IDs de cursos) |
-| **Salida** | Cambios aplicados directamente en Canvas |
+| **Entrada** | Lista de cursos (configurable en el script) |
+| **Salida** | Reporte de estado de páginas por curso |
+| **Dependencia adicional** | `beautifulsoup4`
 
 ---
 
@@ -249,12 +276,14 @@ Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos)
 |---|---|
 | `00_forums_basicsciences` | ✅ Migrado |
 | `01_massive_enrollment` | ✅ Migrado |
-| `02_courses_pregradopresencial` | ✅ Migrado |
+| `02_courses/01_pregrado_presencial` | ✅ Migrado |
 | `03_users` | ✅ Migrado |
-| `06_getcourses/07_fechas_por_periodo.py` | ✅ Migrado |
+| `04_activities/01_periodos` | ✅ Migrado |
 | `09_question_banks` | ✅ Migrado |
-| `04_upload_courses` | Pendiente de revisión |
-| `06_getcourses` (scripts restantes) | Pendiente |
+| `02_courses/00_auditoria` | Pendiente de migración |
+| `04_activities/00_ampliación` | Pendiente de migración |
+| `05_upload_courses` | Pendiente de revisión y limpieza |
+| `06_getcourses` | Pendiente de migración y reubicación |
 | `07_planes_de_estudio` | Sin API (local) |
 | `10_duplicar_cursos` | Parcial (usa `dotenv` directo) |
 | `legacy/` | Pendiente de migración o eliminación |
