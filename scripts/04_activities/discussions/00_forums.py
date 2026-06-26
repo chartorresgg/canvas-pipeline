@@ -11,7 +11,7 @@ from openpyxl.utils import get_column_letter
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from canvas_toolkit import config, CanvasClient
 from canvas_toolkit.io_utils import get_output_dir

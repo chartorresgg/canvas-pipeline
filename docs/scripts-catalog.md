@@ -8,21 +8,20 @@ Referencia de todos los scripts operativos del proyecto, organizados por dominio
 
 ---
 
-## 00 — Foros de Ciencias Básicas
+## 02 — Gestión de Cursos
 
-### `scripts/00_forums_basicsciences/00_forums.py` `canvas_toolkit`
+### `scripts/02_courses/duplicacion/duplicate_courses.py`
 
-Audita el estado de los foros de Ciencias Básicas en Canvas: verifica si están publicados, si tienen rúbrica, si tienen imagen institucional, si están fijados, entre otros indicadores.
+Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos) usando migraciones de contenido.
 
 | | |
 |---|---|
-| **Entrada** | Sin archivo de entrada — consulta directamente la API |
-| **Salida** | Excel en `data/00_forums_basicsciences/` con una fila por foro y columnas booleanas (`published`, `pinned`, `has_rubric`, `has_imagen_institucional`, etc.) |
-| **Configurable en el script** | `IMAGE_URL_TO_CHECK` — URL de la imagen institucional a verificar |
+| **Entrada** | Excel con IDs de cursos a duplicar (`cursos.xlsx` en la misma carpeta) |
+| **Salida** | Cursos duplicados en la cuenta destino; log de estado por migración |
+| **Variables de entorno** | `ACCESS_TOKEN`, `TARGET_ACCOUNT_ID` (default: `311`) |
+| **Configurable en el script** | `MAX_CONCURRENT_COURSES` (default: 10), `MAX_MIGRATION_TIME` (default: 600s) |
 
 ---
-
-## 02 — Gestión de Cursos
 
 ### `scripts/02_courses/02_configuraciones/configuraciones_curso.py` `legacy`
 
@@ -206,9 +205,21 @@ Monolito completo para carga de contenido desde ZIP. Implementa el pipeline de 9
 
 ---
 
+### `scripts/04_activities/discussions/00_forums.py` `canvas_toolkit`
+
+Audita el estado de los foros de Ciencias Básicas en Canvas: verifica si están publicados, si tienen rúbrica, si tienen imagen institucional y si están fijados.
+
+| | |
+|---|---|
+| **Entrada** | Sin archivo de entrada — consulta directamente la API |
+| **Salida** | Excel en `data/04_activities/discussions/` con una fila por foro y columnas booleanas |
+| **Configurable en el script** | `IMAGE_URL_TO_CHECK` — URL de la imagen institucional a verificar |
+
+---
+
 ## 06 — Bancos de Preguntas
 
-### `scripts/06_question_banks/01_questions.py` `canvas_toolkit`
+### `scripts/04_activities/quizzes_&_question_banks/01_questions.py` `canvas_toolkit`
 
 Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáticamente a Canvas como bancos de preguntas.
 
@@ -220,7 +231,7 @@ Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáti
 
 ---
 
-### `scripts/06_question_banks/auditoria_bancos.py` `legacy`
+### `scripts/04_activities/quizzes_&_question_banks/auditoria_bancos.py` `legacy`
 
 Audita los bancos de preguntas de los cursos: verifica estructura, número de preguntas y consistencia.
 
@@ -246,20 +257,6 @@ Copia la hoja "Estructura" de un Excel plantilla a múltiples archivos de planes
 
 ---
 
-## 10 — Duplicación Masiva de Cursos
-
-### `scripts/10_duplicar_cursos/duplicate_courses.py`
-
-Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos) usando migraciones de contenido.
-
-| | |
-|---|---|
-| **Entrada** | Excel con IDs de cursos a duplicar (configurable en el script) |
-| **Salida** | Cursos duplicados en la cuenta destino; log de estado por migración |
-| **Variables de entorno** | `ACCESS_TOKEN`, `TARGET_ACCOUNT_ID` (default: `311`) |
-| **Configurable en el script** | `MAX_CONCURRENT_COURSES` (default: 10), `MAX_MIGRATION_TIME` (default: 600s) |
-
----
 
 ## legacy/ — Scripts anteriores
 
@@ -284,18 +281,18 @@ Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos)
 
 | Carpeta | Estado |
 |---|---|
-| `00_forums_basicsciences` | ✅ Migrado |
+| `04_activities/discussions` | ✅ Migrado |
 | `02_courses/01_pregrado_presencial` | ✅ Migrado |
 | `03_users/00_history_user` | ✅ Migrado |
 | `03_users/01_enrollments` | ✅ Migrado |
 | `04_activities/01_periodos` | ✅ Migrado |
-| `06_question_banks` (01_questions.py) | ✅ Migrado |
+| `04_activities/quizzes_&_question_banks` (01_questions.py) | ✅ Migrado |
 | `02_courses/00_auditoria` | Pendiente de migración |
 | `02_courses/02_configuraciones` | Pendiente de migración |
 | `02_courses/05_content_links` | Pendiente de migración |
 | `04_activities/00_ampliación` | Pendiente de migración |
 | `02_courses/03_aulas_master` | Pendiente de migración a canvas_toolkit |
-| `06_question_banks` (auditoria_bancos.py) | Pendiente de migración |
+| `04_activities/quizzes_&_question_banks` (auditoria_bancos.py) | Pendiente de migración |
 | `07_planes_de_estudio` | Sin API (local) |
 | `10_duplicar_cursos` | Parcial (usa `dotenv` directo) |
 | `legacy/` | Pendiente de migración o eliminación |

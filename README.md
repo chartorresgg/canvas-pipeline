@@ -14,24 +14,22 @@ Pipeline de automatización en Python para gestionar Canvas LMS mediante su API 
 │   ├── cache.py             # Caché en memoria thread-safe
 │   ├── logging_setup.py     # Logger con rotación de archivos
 │   └── io_utils.py          # Lectura/escritura Excel/CSV, directorios de salida
-├── scripts/                 # Scripts operativos organizados por dominio
-│   ├── 00_forums_basicsciences/   # Auditoría de foros de Ciencias Básicas
+├── scripts/                 # Scripts operativos organizados por dominio Canvas
 │   ├── 02_courses/                # Gestión de cursos
 │   │   ├── 00_auditoria/          # Auditoría de configuración de cursos
 │   │   ├── 01_pregrado_presencial/ # Creación masiva de cursos pregrado
 │   │   ├── 02_configuraciones/    # Publicación y asignación de sub-cuentas
 │   │   ├── 03_aulas_master/       # Carga de contenido a cursos (aulas máster)
-│   │   └── 05_content_links/      # Auditoría de enlaces y páginas HTML
+│   │   ├── 05_content_links/      # Auditoría de enlaces y páginas HTML
+│   │   └── duplicacion/           # Duplicación masiva de cursos
 │   ├── 03_users/                  # Gestión de usuarios
 │   │   ├── 00_history_user/       # Historial de accesos y diagnóstico por usuario
 │   │   └── 01_enrollments/        # Matriculación masiva de estudiantes y docentes
-│   ├── 04_activities/             # Fechas y ampliaciones de actividades
-│   │   ├── 00_ampliación/         # Ampliación de plazos por estudiante
-│   │   └── 01_periodos/           # Fechas masivas por período académico
-│   ├── 05_upload_courses/         # Carga de contenido a cursos
-│   ├── 06_question_banks/         # Auditoría y creación de bancos de preguntas
-│   ├── 07_planes_de_estudio/      # Gestión de planes de estudio
-│   ├── 10_duplicar_cursos/        # Duplicación masiva de cursos
+│   ├── 04_activities/             # Contenidos y actividades del curso
+│   │   ├── assignments/           # Fechas, ampliaciones y configuración de actividades
+│   │   ├── discussions/           # Auditoría y gestión de foros
+│   │   └── quizzes_&_question_banks/ # Bancos de preguntas y cuestionarios
+│   ├── 07_planes_de_estudio/      # Gestión de planes de estudio (local, sin API)
 │   └── legacy/                    # Scripts anteriores (pendientes de migración)
 ├── data/                    # Salida de reportes (gitignored)
 ├── docs/                    # Documentación técnica
