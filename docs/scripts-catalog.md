@@ -22,34 +22,6 @@ Audita el estado de los foros de Ciencias Básicas en Canvas: verifica si están
 
 ---
 
-## 01 — Matriculación Masiva
-
-### `scripts/01_massive_enrollment/00_enrollment.py` `canvas_toolkit`
-
-Matricula o desmatricula usuarios en masa en Canvas a partir de un Excel. Soporta múltiples roles y procesa las filas marcadas como activas.
-
-| | |
-|---|---|
-| **Entrada** | `scripts/01_massive_enrollment/matriculaciones.xlsx` |
-| **Columnas requeridas** | `Matriculación` (activo/inactivo), `role`, `id_user`, `url_course` |
-| **Salida** | Excel de reporte en `data/01_massive_enrollment/` con estado de cada operación |
-
----
-
-### `scripts/01_massive_enrollment/00_docentes/01_enrollment_docentes.py` `canvas_toolkit`
-
-Matricula docentes en sus cursos resolviendo automáticamente los identificadores de negocio: PIDM → Canvas User ID, PERIODO + NRC → Canvas Course ID. Lee un Excel compartido por OneDrive sin modificarlo.
-
-| | |
-|---|---|
-| **Entrada** | Excel `Matriculación de docentes en Canvas.xlsx` (ruta configurable) |
-| **Columnas requeridas** | `PIDM`, `PERIODO`, `PARTE_PERIODO`, `NRC`, `ROL` |
-| **Fuente auxiliar** | `terms_power_bi.csv` para mapear período → canvas_term_id |
-| **Salida** | Reporte de matriculaciones con estado por docente |
-| **Nota** | El Excel de origen nunca se modifica (es compartido y editado manualmente) |
-
----
-
 ## 02 — Gestión de Cursos
 
 ### `scripts/02_courses/02_configuraciones/configuraciones_curso.py` `legacy`
@@ -102,7 +74,33 @@ Audita el contenido HTML de las páginas de los cursos usando BeautifulSoup: det
 
 ## 03 — Usuarios
 
-### `scripts/03_users/00_historial_usuario.py` `canvas_toolkit`
+### `scripts/03_users/01_enrollments/00_enrollment.py` `canvas_toolkit`
+
+Matricula o desmatricula usuarios en masa en Canvas a partir de un Excel. Soporta múltiples roles y procesa las filas marcadas como activas.
+
+| | |
+|---|---|
+| **Entrada** | `scripts/03_users/01_enrollments/matriculaciones.xlsx` |
+| **Columnas requeridas** | `Matriculación` (activo/inactivo), `role`, `id_user`, `url_course` |
+| **Salida** | Excel de reporte en `data/03_users/01_enrollments/` con estado de cada operación |
+
+---
+
+### `scripts/03_users/01_enrollments/00_docentes/01_enrollment_docentes.py` `canvas_toolkit`
+
+Matricula docentes en sus cursos resolviendo automáticamente los identificadores de negocio: PIDM → Canvas User ID, PERIODO + NRC → Canvas Course ID. Lee un Excel compartido por OneDrive sin modificarlo.
+
+| | |
+|---|---|
+| **Entrada** | Excel `Matriculación de docentes en Canvas.xlsx` (ruta configurable) |
+| **Columnas requeridas** | `PIDM`, `PERIODO`, `PARTE_PERIODO`, `NRC`, `ROL` |
+| **Fuente auxiliar** | `terms_power_bi.csv` para mapear período → canvas_term_id |
+| **Salida** | Reporte de matriculaciones con estado por docente |
+| **Nota** | El Excel de origen nunca se modifica (es compartido y editado manualmente) |
+
+---
+
+### `scripts/03_users/00_history_user/00_historial_usuario.py` `canvas_toolkit`
 
 Busca un estudiante por SIS_ID o PIDM y genera un reporte Excel completo de su historial en Canvas para los cursos activos de su período.
 
@@ -116,7 +114,7 @@ Busca un estudiante por SIS_ID o PIDM y genera un reporte Excel completo de su h
 
 ---
 
-### `scripts/03_users/00_diagnostico_page_views.py` `canvas_toolkit`
+### `scripts/03_users/00_history_user/00_diagnostico_page_views.py` `canvas_toolkit`
 
 Diagnóstico complementario de page views de un usuario: analiza patrones de acceso sin cruzar con datos de calificaciones.
 
@@ -276,9 +274,9 @@ Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos)
 | Carpeta | Estado |
 |---|---|
 | `00_forums_basicsciences` | ✅ Migrado |
-| `01_massive_enrollment` | ✅ Migrado |
 | `02_courses/01_pregrado_presencial` | ✅ Migrado |
-| `03_users` | ✅ Migrado |
+| `03_users/00_history_user` | ✅ Migrado |
+| `03_users/01_enrollments` | ✅ Migrado |
 | `04_activities/01_periodos` | ✅ Migrado |
 | `09_question_banks` | ✅ Migrado |
 | `02_courses/00_auditoria` | Pendiente de migración |
