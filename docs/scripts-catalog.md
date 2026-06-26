@@ -76,6 +76,18 @@ Genera un reporte de auditoría de cursos: configuración, visibilidad, funciona
 
 ---
 
+### `scripts/02_courses/05_content_links/contenido_pages.py` `legacy`
+
+Audita el contenido HTML de las páginas de los cursos usando BeautifulSoup: detecta imágenes rotas, enlaces externos y problemas de estructura de plantilla.
+
+| | |
+|---|---|
+| **Entrada** | Lista de cursos (configurable en el script) |
+| **Salida** | Reporte de estado de páginas por curso |
+| **Dependencia adicional** | `beautifulsoup4` |
+
+---
+
 ## 03 — Usuarios
 
 ### `scripts/03_users/00_historial_usuario.py` `canvas_toolkit`
@@ -169,23 +181,9 @@ Sube contenido estructurado (plantillas HTML, materiales de trabajo, páginas) a
 
 ---
 
-## 06 — Auditoría Avanzada (pendiente de reorganización)
+## 06 — Auditoría de Bancos de Preguntas
 
-> Esta carpeta contiene 3 scripts pendientes de migración a canvas_toolkit y eventual reubicación.
-
-### `scripts/06_getcourses/test_ampliación_v2.py` `legacy`
-
-Versión más completa (v0.2.3, 1849 líneas) del sistema de ampliación de actividades: overrides por estudiante con manejo de intentos, caché y reporte detallado.
-
-| | |
-|---|---|
-| **Entrada** | `activitiesmaster.csv` con datos de ampliación por estudiante |
-| **Salida** | Overrides aplicados en Canvas; log de resultado por estudiante |
-| **Estado** | Candidato a reemplazar `04_activities/00_ampliación/ampliacion_actividades.py` tras migración |
-
----
-
-### `scripts/06_getcourses/auditoria_bancos.py` `legacy`
+### `scripts/06_question_banks/auditoria_bancos.py` `legacy`
 
 Audita los bancos de preguntas de los cursos: verifica estructura, número de preguntas y consistencia.
 
@@ -193,18 +191,7 @@ Audita los bancos de preguntas de los cursos: verifica estructura, número de pr
 |---|---|
 | **Entrada** | Lista de cursos (configurable en el script) |
 | **Salida** | Reporte de auditoría de bancos de preguntas |
-
----
-
-### `scripts/06_getcourses/contenido_pages.py` `legacy`
-
-Audita el contenido HTML de las páginas de los cursos usando BeautifulSoup: detecta imágenes rotas, enlaces externos, estructura de plantilla.
-
-| | |
-|---|---|
-| **Entrada** | Lista de cursos (configurable en el script) |
-| **Salida** | Reporte de estado de páginas por curso |
-| **Dependencia adicional** | `beautifulsoup4`
+| **Estado** | Pendiente de migración a canvas_toolkit |
 
 ---
 
@@ -281,9 +268,10 @@ Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos)
 | `04_activities/01_periodos` | ✅ Migrado |
 | `09_question_banks` | ✅ Migrado |
 | `02_courses/00_auditoria` | Pendiente de migración |
+| `02_courses/05_content_links` | Pendiente de migración |
 | `04_activities/00_ampliación` | Pendiente de migración |
 | `05_upload_courses` | Pendiente de revisión y limpieza |
-| `06_getcourses` | Pendiente de migración y reubicación |
+| `06_question_banks` | Pendiente de migración |
 | `07_planes_de_estudio` | Sin API (local) |
 | `10_duplicar_cursos` | Parcial (usa `dotenv` directo) |
 | `legacy/` | Pendiente de migración o eliminación |
