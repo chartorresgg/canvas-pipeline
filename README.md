@@ -20,6 +20,7 @@ Pipeline de automatización en Python para gestionar Canvas LMS mediante su API 
 │   ├── 02_courses/                # Gestión de cursos
 │   │   ├── 00_auditoria/          # Auditoría de configuración de cursos
 │   │   ├── 01_pregrado_presencial/ # Creación masiva de cursos pregrado
+│   │   ├── 02_configuraciones/    # Publicación y asignación de sub-cuentas
 │   │   └── 05_content_links/      # Auditoría de enlaces y páginas HTML
 │   ├── 03_users/                  # Historial y diagnóstico de usuarios
 │   ├── 04_activities/             # Fechas y ampliaciones de actividades

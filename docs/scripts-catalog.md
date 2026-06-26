@@ -52,6 +52,18 @@ Matricula docentes en sus cursos resolviendo automáticamente los identificadore
 
 ## 02 — Gestión de Cursos
 
+### `scripts/02_courses/02_configuraciones/configuraciones_curso.py` `legacy`
+
+Publica un curso y lo mueve a la sub-cuenta y período académico correspondiente según el tipo de curso (pre/posgrado). Se ejecuta después del proceso de carga de contenido.
+
+| | |
+|---|---|
+| **Entrada** | `course_id`, `term_id`, `account_id` como parámetros de función |
+| **Salida** | Curso publicado y reasignado en Canvas |
+| **Estado** | Pendiente de migración a canvas_toolkit |
+
+---
+
 ### `scripts/02_courses/01_pregrado_presencial/00_courses.py` `canvas_toolkit`
 
 Crea cursos masivamente en Canvas y copia el contenido de un curso fuente (Blueprint/Master) hacia cada curso recién creado. Omite los cursos que ya están marcados como creados en el Excel.
@@ -144,7 +156,7 @@ Aplica fechas a las actividades de todos los cursos de un período usando **offs
 
 ## 05 — Carga de Contenido a Cursos
 
-### `scripts/05_upload_courses/run_upload.py` → `upload_aulamaster_refactored.py`
+### `scripts/05_upload_courses/run_upload.py` → `upload_aulamaster_refactored.py` `legacy`
 
 Sube contenido estructurado (plantillas HTML, materiales de trabajo, páginas) a cursos de Canvas. Arquitectura modular interna con managers separados por responsabilidad.
 
@@ -153,14 +165,15 @@ Sube contenido estructurado (plantillas HTML, materiales de trabajo, páginas) a
 | **Punto de entrada** | `run_upload.py` |
 | **Entrada de datos** | Configuración en `config/templates_config.py` |
 | **Salida** | Contenido cargado directamente en Canvas; log de progreso en consola |
-| **Estado** | Pendiente de revisión y limpieza (carpeta contiene scripts legacy sueltos) |
+| **Estado** | Pendiente de migración a canvas_toolkit (managers usan `requests` directamente) |
 
 **Arquitectura interna:**
 
 ```
 05_upload_courses/
 ├── run_upload.py                     # Punto de entrada
-├── upload_aulamaster_refactored.py   # Orquestador principal
+├── upload_aulamaster_refactored.py   # Orquestador principal (arquitectura modular)
+├── script_cargue_contenidos.py       # Monolito v7 más completo (referencia funcional)
 ├── managers/
 │   ├── template_manager.py
 │   ├── course_upload_manager.py
@@ -173,10 +186,11 @@ Sube contenido estructurado (plantillas HTML, materiales de trabajo, páginas) a
 │   └── upload_config.py
 ├── config/
 │   └── templates_config.py
-└── local_utils/
-    ├── file_utils.py
-    ├── html_generator.py
-    └── progress_tracker.py
+├── local_utils/
+│   ├── file_utils.py
+│   ├── html_generator.py
+│   └── progress_tracker.py
+└── [archivos de recursos: xlsx, html]
 ```
 
 ---
@@ -268,9 +282,10 @@ Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos)
 | `04_activities/01_periodos` | ✅ Migrado |
 | `09_question_banks` | ✅ Migrado |
 | `02_courses/00_auditoria` | Pendiente de migración |
+| `02_courses/02_configuraciones` | Pendiente de migración |
 | `02_courses/05_content_links` | Pendiente de migración |
 | `04_activities/00_ampliación` | Pendiente de migración |
-| `05_upload_courses` | Pendiente de revisión y limpieza |
+| `05_upload_courses` | Pendiente de migración a canvas_toolkit |
 | `06_question_banks` | Pendiente de migración |
 | `07_planes_de_estudio` | Sin API (local) |
 | `10_duplicar_cursos` | Parcial (usa `dotenv` directo) |
