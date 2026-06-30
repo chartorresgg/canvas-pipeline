@@ -166,7 +166,7 @@ Amplía las fechas de entrega de actividades para usuarios específicos (overrid
 
 ---
 
-### `scripts/04_activities/01_periodos/fechas_actividades_periodos.py` `canvas_toolkit`
+### `scripts/04_activities/assignments/fechas_actividades_periodos.py` `canvas_toolkit`
 
 Aplica fechas a las actividades de todos los cursos de un período usando **offsets relativos** (semana y día desde el inicio de clases) en lugar de fechas absolutas. Detecta automáticamente qué cursos son nuevos en el período con una sola llamada paginada.
 
@@ -176,6 +176,20 @@ Aplica fechas a las actividades de todos los cursos de un período usando **offs
 | **Entrada 2** | `terms_power_bi.csv` con columna `ID TERM CANVAS` |
 | **Salida** | Fechas aplicadas en Canvas; registro local de cursos procesados por término |
 | **Ventaja** | Un solo Excel de referencia sirve para cualquier período futuro |
+
+---
+
+### `scripts/04_activities/assignments/01_informe_actividades.py` `canvas_toolkit`
+
+Auditoría de actividades de Canvas LMS para uno o varios períodos. Consolida la reportería de los scripts legacy `actividades_fechasv3.py` y `fechas_v4.py`.
+
+| | |
+|---|---|
+| **Entrada** | Uno o más `canvas_term_id` (ingresados interactivamente) |
+| **Informe 1 — Ponderaciones** | Total actividades y `points_possible` por curso; Top-10; cursos sin actividades |
+| **Informe 2 — Fechas** | `unlock_at / due_at / lock_at` por actividad; hoja "Próximas 30 días"; hoja "Sin fechas" |
+| **Informe 3 — Multi-período** | Comparativa consolidada entre todos los períodos cargados |
+| **Salida** | Excel en `data/04_activities/informes/` |
 
 ---
 
@@ -326,4 +340,6 @@ Copia la hoja "Estructura" de un Excel plantilla a múltiples archivos de planes
 | `03_users/03_course_users` | ✅ Migrado |
 | `02_courses/duplicacion` | ✅ Migrado |
 | `03_users/02_profile` | ✅ Migrado |
+| `04_activities/assignments` (01_informe_actividades.py) | ✅ Migrado |
+| `legacy/activities_dates/` | ✅ Migrado / Eliminado |
 | `legacy/` | Pendiente de migración o eliminación |
