@@ -185,6 +185,39 @@ class CanvasAPI:
         
         return calificaciones
 
+    def obtener_notas_curso(self, course_id):
+        """
+        Obtiene la nota final de cada estudiante en el curso mediante el endpoint
+        de enrollments. Devuelve current_score (solo entregados) y final_score
+        (todos los trabajos, cero para los no entregados).
+        """
+        url = f"{self.api_url}courses/{course_id}/enrollments"
+        params = {"type[]": "StudentEnrollment", "include[]": "grades", "per_page": 100}
+        enrollments = []
+        while url:
+            try:
+                response = requests.get(url, headers=self.headers, params=params, timeout=15)
+                if response.status_code == 200:
+                    enrollments.extend(response.json())
+                    url = response.links['next']['url'] if 'next' in response.links else None
+                    params = None
+                elif response.status_code == 401:
+                    logging.warning(f"⚠️ Sin autorización para obtener notas del curso {course_id}")
+                    break
+                elif response.status_code == 404:
+                    logging.warning(f"⚠️ Curso {course_id} no encontrado")
+                    break
+                else:
+                    logging.warning(f"⚠️ Código {response.status_code} para notas del curso {course_id}")
+                    break
+            except requests.exceptions.Timeout:
+                logging.error(f"❌ Timeout al obtener notas del curso {course_id}")
+                break
+            except requests.exceptions.RequestException as e:
+                logging.error(f"❌ Error de conexión al obtener notas del curso {course_id}: {str(e)}")
+                break
+        return enrollments
+
 # ---------------------- NUEVAS FUNCIONES PARA CURSOS ESPECÍFICOS ----------------------
 
 def obtener_cursos_especificos_por_ids():
@@ -564,8 +597,55 @@ def generar_informe_cursos_especificos(api, cursos_seleccionados):
     logging.info(f"   • Estudiantes: {total_estudiantes}")
     logging.info(f"   • Actividades: {total_actividades}")
     logging.info(f"   • Calificaciones procesadas: {total_calificaciones}")
-    
-    return nombre_archivo        
+
+    return nombre_archivo
+
+
+def generar_informe_notas_por_curso_especificos(api, cursos_seleccionados):
+    """
+    Genera informe de nota final por estudiante por curso para cursos específicos.
+    Nota_Actual: promedio calculado solo sobre trabajos entregados.
+    Nota_Final:  promedio calculado sobre todos los trabajos (no entregados = 0).
+    """
+    logging.info(f"📊 Generando informe de notas por curso para {len(cursos_seleccionados)} curso(s)...")
+
+    registro = []
+
+    for i, curso in enumerate(cursos_seleccionados, 1):
+        course_id = curso['id']
+        curso_nombre = curso.get('name', 'Sin nombre')
+        logging.info(f"  📘 Curso {i}/{len(cursos_seleccionados)}: {curso_nombre} (ID: {course_id})")
+
+        enrollments = api.obtener_notas_curso(course_id)
+        for enrollment in enrollments:
+            user = enrollment.get('user', {})
+            grades = enrollment.get('grades', {})
+            registro.append({
+                'Nombre_Estudiante':  user.get('name', 'Sin nombre'),
+                'ID_SIS_Estudiante':  user.get('sis_user_id', 'Sin SIS ID'),
+                'Nombre_Curso':       curso_nombre,
+                'ID_Curso':           course_id,
+                'ID_SIS_Curso':       curso.get('sis_course_id', 'Sin SIS ID'),
+                'Codigo_Curso':       curso.get('course_code', 'Sin código'),
+                'Periodo_ID':         curso.get('enrollment_term_id', 'N/A'),
+                'URL_Curso':          f"https://poli.instructure.com/courses/{course_id}",
+                'Nota_Actual':        grades.get('current_score'),
+                'Nota_Final':         grades.get('final_score'),
+                'Letra_Actual':       grades.get('current_grade'),
+                'Letra_Final':        grades.get('final_grade'),
+                'Estado_Matricula':   enrollment.get('enrollment_state', 'unknown'),
+            })
+
+    df = pd.DataFrame(registro)
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    nombre_archivo = f"informe_notas_por_curso_especificos_{timestamp}.xlsx"
+
+    with pd.ExcelWriter(nombre_archivo, engine='openpyxl') as writer:
+        df.to_excel(writer, sheet_name='Notas_Por_Curso', index=False)
+
+    logging.info(f"📤 Informe generado: {nombre_archivo} ({len(df)} registros)")
+    return nombre_archivo
+
 
 # ---------------------- GENERADOR DE INFORME DE NOTAS ----------------------
 def generar_informe_notas_multiperiodo(api, cursos_por_periodo):
@@ -790,8 +870,63 @@ def generar_informe_notas_multiperiodo(api, cursos_por_periodo):
     logging.info(f"   • Estudiantes: {total_estudiantes_global}")
     logging.info(f"   • Actividades: {total_actividades_global}")
     logging.info(f"   • Calificaciones procesadas: {total_calificaciones_global}")
-    
+
     return nombre_archivo
+
+
+def generar_informe_notas_por_curso_multiperiodo(api, cursos_por_periodo):
+    """
+    Genera informe de nota final por estudiante por curso para múltiples períodos.
+    Nota_Actual: promedio calculado solo sobre trabajos entregados.
+    Nota_Final:  promedio calculado sobre todos los trabajos (no entregados = 0).
+    """
+    logging.info("📊 Generando informe de notas por curso para múltiples períodos...")
+
+    registro = []
+
+    for periodo_id, cursos in cursos_por_periodo.items():
+        logging.info(f"🎓 Período {periodo_id}: {len(cursos)} cursos")
+        for i, curso in enumerate(cursos, 1):
+            course_id = curso['id']
+            curso_nombre = curso.get('name', 'Sin nombre')
+            logging.info(f"  📘 Curso {i}/{len(cursos)}: {curso_nombre} (ID: {course_id})")
+
+            enrollments = api.obtener_notas_curso(course_id)
+            for enrollment in enrollments:
+                user = enrollment.get('user', {})
+                grades = enrollment.get('grades', {})
+                registro.append({
+                    'Nombre_Estudiante':  user.get('name', 'Sin nombre'),
+                    'ID_SIS_Estudiante':  user.get('sis_user_id', 'Sin SIS ID'),
+                    'Nombre_Curso':       curso_nombre,
+                    'ID_Curso':           course_id,
+                    'ID_SIS_Curso':       curso.get('sis_course_id', 'Sin SIS ID'),
+                    'Codigo_Curso':       curso.get('course_code', 'Sin código'),
+                    'Periodo_ID':         periodo_id,
+                    'URL_Curso':          f"https://poli.instructure.com/courses/{course_id}",
+                    'Nota_Actual':        grades.get('current_score'),
+                    'Nota_Final':         grades.get('final_score'),
+                    'Letra_Actual':       grades.get('current_grade'),
+                    'Letra_Final':        grades.get('final_grade'),
+                    'Estado_Matricula':   enrollment.get('enrollment_state', 'unknown'),
+                })
+
+    df = pd.DataFrame(registro)
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    periodos_str = '_'.join(list(cursos_por_periodo.keys()))
+    nombre_archivo = f"informe_notas_por_curso_{periodos_str}_{timestamp}.xlsx"
+
+    with pd.ExcelWriter(nombre_archivo, engine='openpyxl') as writer:
+        df.to_excel(writer, sheet_name='Notas_Por_Curso', index=False)
+
+        for periodo_id in cursos_por_periodo.keys():
+            df_p = df[df['Periodo_ID'] == periodo_id]
+            if not df_p.empty:
+                df_p.to_excel(writer, sheet_name=f'Notas_P{periodo_id}', index=False)
+
+    logging.info(f"📤 Informe generado: {nombre_archivo} ({len(df)} registros)")
+    return nombre_archivo
+
 
 def mostrar_resumen_periodos(cursos_por_periodo):
     """
@@ -803,6 +938,19 @@ def mostrar_resumen_periodos(cursos_por_periodo):
         print(f"  🎓 Período {periodo_id}: {len(cursos)} cursos")
         total_cursos += len(cursos)
     print(f"  🎯 TOTAL: {total_cursos} cursos en {len(cursos_por_periodo)} período(s)")
+
+# ---------------------- SELECCIÓN DE TIPO DE INFORME ----------------------
+def seleccionar_tipo_informe():
+    print("\n📋 TIPO DE INFORME A GENERAR")
+    print("  a) Nota por ACTIVIDAD  — detalle de cada actividad por estudiante")
+    print("  b) Nota por CURSO      — nota final del curso por estudiante")
+    print("  c) AMBOS               — genera los dos informes")
+    while True:
+        tipo = input("Seleccione tipo (a/b/c): ").strip().lower()
+        if tipo in ('a', 'b', 'c'):
+            return tipo
+        print("❌ Opción inválida. Ingrese a, b o c.")
+
 
 # ---------------------- FUNCIÓN PRINCIPAL ----------------------
 def main():
@@ -918,28 +1066,38 @@ def main():
         elif opcion == "3":
             if modo_seleccion == 'periodos' and cursos_por_periodo:
                 total_cursos = sum(len(cursos) for cursos in cursos_por_periodo.values())
-                print(f"\n🚀 Generando informe para {total_cursos} cursos de {len(cursos_por_periodo)} período(s)...")
+                print(f"\n🚀 Configuración: {total_cursos} cursos de {len(cursos_por_periodo)} período(s)")
                 print("⏳ Este proceso puede tomar varios minutos...")
-                
+
+                tipo_informe = seleccionar_tipo_informe()
                 confirmacion = input("¿Desea continuar? (s/N): ").strip().lower()
                 if confirmacion == 's':
                     try:
-                        nombre_archivo = generar_informe_notas_multiperiodo(api, cursos_por_periodo)
-                        print(f"\n✅ Informe generado: {nombre_archivo}")
+                        if tipo_informe in ('a', 'c'):
+                            archivo = generar_informe_notas_multiperiodo(api, cursos_por_periodo)
+                            print(f"\n✅ Informe por actividad: {archivo}")
+                        if tipo_informe in ('b', 'c'):
+                            archivo = generar_informe_notas_por_curso_multiperiodo(api, cursos_por_periodo)
+                            print(f"\n✅ Informe por curso: {archivo}")
                     except Exception as e:
                         logging.error(f"❌ Error generando informe: {str(e)}")
-            
+
             elif modo_seleccion == 'especificos' and cursos_especificos:
-                print(f"\n🚀 Generando informe para {len(cursos_especificos)} curso(s) específico(s)...")
-                
+                print(f"\n🚀 Configuración: {len(cursos_especificos)} curso(s) específico(s)")
+
+                tipo_informe = seleccionar_tipo_informe()
                 confirmacion = input("¿Desea continuar? (s/N): ").strip().lower()
                 if confirmacion == 's':
                     try:
-                        nombre_archivo = generar_informe_cursos_especificos(api, cursos_especificos)
-                        print(f"\n✅ Informe generado: {nombre_archivo}")
+                        if tipo_informe in ('a', 'c'):
+                            archivo = generar_informe_cursos_especificos(api, cursos_especificos)
+                            print(f"\n✅ Informe por actividad: {archivo}")
+                        if tipo_informe in ('b', 'c'):
+                            archivo = generar_informe_notas_por_curso_especificos(api, cursos_especificos)
+                            print(f"\n✅ Informe por curso: {archivo}")
                     except Exception as e:
                         logging.error(f"❌ Error generando informe: {str(e)}")
-            
+
             else:
                 print("⚠️ Primero debe configurar cursos (opción 1 o 2)")
 
