@@ -154,15 +154,15 @@ Diagnóstico complementario de page views de un usuario: analiza patrones de acc
 
 ## 04 — Actividades
 
-### `scripts/04_activities/00_ampliación/ampliacion_actividades.py` `canvas_toolkit`
+### `scripts/04_activities/assignments/ampliacion_actividades.py` `canvas_toolkit`
 
-Amplía las fechas de entrega de actividades para usuarios específicos (overrides) y gestiona el número de intentos permitidos por estudiante. Versión más completa con sistema de caché, reintentos y reporte de resultados.
+Amplía las fechas de entrega de actividades y gestiona intentos por estudiante (overrides). Soporta modo individual interactivo y modo lote desde CSV. Sistema de caché, presets de fecha y reporte de operaciones.
 
 | | |
 |---|---|
-| **Entrada** | `activitiesmaster.csv` con `course_id`, `assignment_id`, `student_id`, `nueva_fecha` |
-| **Salida** | Overrides aplicados directamente en Canvas |
-| **Estado** | Pendiente de migración a canvas_toolkit |
+| **Entrada (opción 5 — lote)** | `scripts/04_activities/assignments/estudiantes_tardios.csv` con columnas `PIDM` y `curso_id` |
+| **Entrada (opciones 1–4)** | Interactiva: IDs de curso/período o SIS_ID del estudiante |
+| **Salida** | Overrides aplicados en Canvas; Excel de informe de sesión |
 
 ---
 
@@ -249,11 +249,11 @@ Monolito completo para carga de contenido desde ZIP. Implementa el pipeline de 9
 
 ### `scripts/04_activities/discussions/00_forums.py` `canvas_toolkit`
 
-Audita el estado de los foros de Ciencias Básicas en Canvas: verifica si están publicados, si tienen rúbrica, si tienen imagen institucional y si están fijados.
+Audita y gestiona foros de Ciencias Básicas en Canvas: verifica publicación, rúbrica, imagen institucional, grupos SUBGRUPOS y SpeedGrader. Permite corregir la configuración desde el menú.
 
 | | |
 |---|---|
-| **Entrada** | Sin archivo de entrada — consulta directamente la API |
+| **Entrada** | `scripts/04_activities/discussions/Ciencias_Basicas.xlsx` (hoja `Foros`, columna `canvas_course_id`) |
 | **Salida** | Excel en `data/04_activities/discussions/` con una fila por foro y columnas booleanas |
 | **Configurable en el script** | `IMAGE_URL_TO_CHECK` — URL de la imagen institucional a verificar |
 
@@ -275,13 +275,13 @@ Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáti
 
 ### `scripts/04_activities/quizzes_&_question_banks/auditoria_bancos.py` `canvas_toolkit`
 
-Audita los bancos de preguntas de los cursos: verifica estructura, número de preguntas y consistencia.
+Script combinado: aplica fechas absolutas a actividades desde CSV y genera informes multi-período con métricas de bancos de preguntas (cantidad de bancos, preguntas, promedios por curso).
 
 | | |
 |---|---|
-| **Entrada** | Lista de cursos (configurable en el script) |
-| **Salida** | Reporte de auditoría de bancos de preguntas |
-| **Estado** | Pendiente de migración a canvas_toolkit |
+| **Entrada** | `scripts/04_activities/quizzes_&_question_banks/activitiesmaster.csv` con columnas `tipo;nombre;fecha_inicio;fecha_fin` (separador `;`) |
+| **Salida** | Fechas aplicadas en Canvas + Excel de informe en `data/` |
+| **Parámetro** | `--csv <ruta>` para usar un CSV diferente al por defecto |
 
 ---
 
