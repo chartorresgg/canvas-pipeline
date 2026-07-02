@@ -249,13 +249,17 @@ class HistorialUsuarioManager:
 
     # ── Cursos activos ───────────────────────────────────────────────────
 
-    def obtener_cursos_activos(self, student_id: int) -> List[Dict]:
+    def obtener_cursos(self, student_id: int, solo_activos: bool = True) -> List[Dict]:
+        params: Dict = {"include": ["term"], "per_page": 100}
+        if solo_activos:
+            params["enrollment_state"] = "active"
+        label = "activos" if solo_activos else "históricos"
         cursos = list(self.client.paginate(
             f"users/{student_id}/courses",
-            params={"enrollment_state": "active", "include": ["term"], "per_page": 100},
-            operation=f"Cursos activos del usuario {student_id}",
+            params=params,
+            operation=f"Cursos {label} del usuario {student_id}",
         ))
-        fechas_matricula = self._obtener_fechas_matricula(student_id)
+        fechas_matricula = self._obtener_fechas_matricula(student_id, solo_activos)
         for curso in cursos:
             term = curso.get("term") or {}
             curso["term_name"] = term.get("name", "Sin término")
@@ -263,15 +267,18 @@ class HistorialUsuarioManager:
             curso["fecha_matricula"] = fechas_matricula.get(curso["id"])
         return cursos
 
-    def _obtener_fechas_matricula(self, student_id: int) -> Dict[int, datetime]:
+    def _obtener_fechas_matricula(self, student_id: int, solo_activos: bool = True) -> Dict[int, datetime]:
         """El endpoint users/:id/courses no expone la fecha de matrícula
         (su include[] no admite "enrollments"); hay que pedirla aparte vía
         /enrollments, que es lo que Canvas muestra como "Creado" en la
         página de People de cada curso. Si el estudiante quedó matriculado
         más de una vez en el mismo curso, se toma la matrícula más antigua."""
+        params: Dict = {"per_page": 100}
+        if solo_activos:
+            params["state[]"] = ["active"]
         matriculas = self.client.paginate(
             f"users/{student_id}/enrollments",
-            params={"state[]": ["active"], "per_page": 100},
+            params=params,
             operation=f"Matrículas del usuario {student_id}",
         )
         fechas: Dict[int, datetime] = {}
@@ -490,6 +497,21 @@ class HistorialUsuarioManager:
 
 # ── Selección interactiva de cursos ─────────────────────────────────────
 
+def preguntar_alcance_cursos() -> bool:
+    """Pregunta si se quieren cursos activos o el historial completo.
+    Devuelve True (solo activos) o False (todos)."""
+    print("\n📚 ¿Qué cursos deseas incluir en el reporte?")
+    print("  1. Solo cursos activos (matrícula actual)")
+    print("  2. Historial completo (todos los períodos)")
+    while True:
+        opcion = input("Selecciona (1/2): ").strip()
+        if opcion == "1":
+            return True
+        if opcion == "2":
+            return False
+        print(Fore.RED + "❌ Opción inválida.")
+
+
 def seleccionar_cursos(cursos: List[Dict]) -> List[Dict]:
     cursos_por_termino = defaultdict(list)
     for curso in cursos:
@@ -693,10 +715,12 @@ def ejecutar_consulta(manager: HistorialUsuarioManager) -> bool:
 
     print(Fore.GREEN + f"\n✅ Estudiante encontrado: {estudiante['name']} (Canvas ID: {estudiante['id']})")
 
-    print("\n🔍 Obteniendo cursos activos...")
-    cursos = manager.obtener_cursos_activos(estudiante["id"])
+    solo_activos = preguntar_alcance_cursos()
+    label_alcance = "activos" if solo_activos else "históricos"
+    print(f"\n🔍 Obteniendo cursos {label_alcance}...")
+    cursos = manager.obtener_cursos(estudiante["id"], solo_activos=solo_activos)
     if not cursos:
-        print(Fore.RED + "❌ No se encontraron cursos activos para este estudiante.")
+        print(Fore.RED + f"❌ No se encontraron cursos {label_alcance} para este estudiante.")
         return False
 
     cursos_seleccionados = seleccionar_cursos(cursos)
