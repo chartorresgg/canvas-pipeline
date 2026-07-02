@@ -218,6 +218,39 @@ class CanvasAPI:
                 break
         return enrollments
 
+    def obtener_submissions_curso(self, course_id):
+        """
+        Obtiene todas las entregas de todos los estudiantes del curso en una
+        sola llamada paginada (student_ids[]=all). Incluye datos del assignment
+        para poder sumar points_possible por estudiante.
+        """
+        url = f"{self.api_url}courses/{course_id}/students/submissions"
+        params = {"student_ids[]": "all", "include[]": "assignment", "per_page": 100}
+        submissions = []
+        while url:
+            try:
+                response = requests.get(url, headers=self.headers, params=params, timeout=30)
+                if response.status_code == 200:
+                    submissions.extend(response.json())
+                    url = response.links.get('next', {}).get('url')
+                    params = None
+                elif response.status_code == 401:
+                    logging.warning(f"⚠️ Sin autorización para submissions del curso {course_id}")
+                    break
+                elif response.status_code == 404:
+                    logging.warning(f"⚠️ Curso {course_id} no encontrado")
+                    break
+                else:
+                    logging.warning(f"⚠️ Código {response.status_code} para submissions del curso {course_id}")
+                    break
+            except requests.exceptions.Timeout:
+                logging.error(f"❌ Timeout al obtener submissions del curso {course_id}")
+                break
+            except requests.exceptions.RequestException as e:
+                logging.error(f"❌ Error de conexión al obtener submissions del curso {course_id}: {str(e)}")
+                break
+        return submissions
+
 # ---------------------- NUEVAS FUNCIONES PARA CURSOS ESPECÍFICOS ----------------------
 
 def obtener_cursos_especificos_por_ids():
@@ -604,8 +637,8 @@ def generar_informe_cursos_especificos(api, cursos_seleccionados):
 def generar_informe_notas_por_curso_especificos(api, cursos_seleccionados):
     """
     Genera informe de nota final por estudiante por curso para cursos específicos.
-    Nota_Actual: promedio calculado solo sobre trabajos entregados.
-    Nota_Final:  promedio calculado sobre todos los trabajos (no entregados = 0).
+    Puntos_Obtenidos: suma de scores entregados (escala real del curso, ej. 0-500).
+    Puntos_Posibles:  suma de points_possible de todas las actividades.
     """
     logging.info(f"📊 Generando informe de notas por curso para {len(cursos_seleccionados)} curso(s)...")
 
@@ -616,24 +649,47 @@ def generar_informe_notas_por_curso_especificos(api, cursos_seleccionados):
         curso_nombre = curso.get('name', 'Sin nombre')
         logging.info(f"  📘 Curso {i}/{len(cursos_seleccionados)}: {curso_nombre} (ID: {course_id})")
 
+        # Obtener lista de estudiantes matriculados (con user info)
         enrollments = api.obtener_notas_curso(course_id)
+
+        # Obtener todas las submissions del curso y acumular puntos por user_id
+        submissions = api.obtener_submissions_curso(course_id)
+        puntos_por_estudiante = {}
+        for sub in submissions:
+            uid = sub.get('user_id')
+            if uid not in puntos_por_estudiante:
+                puntos_por_estudiante[uid] = {'obtenidos': 0.0, 'posibles': 0.0, 'calificadas': 0}
+            score = sub.get('score')
+            posibles = (sub.get('assignment') or {}).get('points_possible')
+            if score is not None:
+                try:
+                    puntos_por_estudiante[uid]['obtenidos'] += float(score)
+                    puntos_por_estudiante[uid]['calificadas'] += 1
+                except (ValueError, TypeError):
+                    pass
+            if posibles is not None:
+                try:
+                    puntos_por_estudiante[uid]['posibles'] += float(posibles)
+                except (ValueError, TypeError):
+                    pass
+
         for enrollment in enrollments:
             user = enrollment.get('user', {})
-            grades = enrollment.get('grades', {})
+            uid = enrollment.get('user_id')
+            pts = puntos_por_estudiante.get(uid, {'obtenidos': 0.0, 'posibles': 0.0, 'calificadas': 0})
             registro.append({
-                'Nombre_Estudiante':  user.get('name', 'Sin nombre'),
-                'ID_SIS_Estudiante':  user.get('sis_user_id', 'Sin SIS ID'),
-                'Nombre_Curso':       curso_nombre,
-                'ID_Curso':           course_id,
-                'ID_SIS_Curso':       curso.get('sis_course_id', 'Sin SIS ID'),
-                'Codigo_Curso':       curso.get('course_code', 'Sin código'),
-                'Periodo_ID':         curso.get('enrollment_term_id', 'N/A'),
-                'URL_Curso':          f"https://poli.instructure.com/courses/{course_id}",
-                'Nota_Actual':        grades.get('current_score'),
-                'Nota_Final':         grades.get('final_score'),
-                'Letra_Actual':       grades.get('current_grade'),
-                'Letra_Final':        grades.get('final_grade'),
-                'Estado_Matricula':   enrollment.get('enrollment_state', 'unknown'),
+                'Nombre_Estudiante':      user.get('name', 'Sin nombre'),
+                'ID_SIS_Estudiante':      user.get('sis_user_id', 'Sin SIS ID'),
+                'Nombre_Curso':           curso_nombre,
+                'ID_Curso':               course_id,
+                'ID_SIS_Curso':           curso.get('sis_course_id', 'Sin SIS ID'),
+                'Codigo_Curso':           curso.get('course_code', 'Sin código'),
+                'Periodo_ID':             curso.get('enrollment_term_id', 'N/A'),
+                'URL_Curso':              f"https://poli.instructure.com/courses/{course_id}",
+                'Puntos_Obtenidos':       round(pts['obtenidos'], 2),
+                'Puntos_Posibles':        round(pts['posibles'], 2),
+                'Actividades_Calificadas': pts['calificadas'],
+                'Estado_Matricula':       enrollment.get('enrollment_state', 'unknown'),
             })
 
     df = pd.DataFrame(registro)
@@ -877,8 +933,8 @@ def generar_informe_notas_multiperiodo(api, cursos_por_periodo):
 def generar_informe_notas_por_curso_multiperiodo(api, cursos_por_periodo):
     """
     Genera informe de nota final por estudiante por curso para múltiples períodos.
-    Nota_Actual: promedio calculado solo sobre trabajos entregados.
-    Nota_Final:  promedio calculado sobre todos los trabajos (no entregados = 0).
+    Puntos_Obtenidos: suma de scores entregados (escala real del curso, ej. 0-500).
+    Puntos_Posibles:  suma de points_possible de todas las actividades.
     """
     logging.info("📊 Generando informe de notas por curso para múltiples períodos...")
 
@@ -891,24 +947,47 @@ def generar_informe_notas_por_curso_multiperiodo(api, cursos_por_periodo):
             curso_nombre = curso.get('name', 'Sin nombre')
             logging.info(f"  📘 Curso {i}/{len(cursos)}: {curso_nombre} (ID: {course_id})")
 
+            # Obtener lista de estudiantes matriculados (con user info)
             enrollments = api.obtener_notas_curso(course_id)
+
+            # Obtener todas las submissions del curso y acumular puntos por user_id
+            submissions = api.obtener_submissions_curso(course_id)
+            puntos_por_estudiante = {}
+            for sub in submissions:
+                uid = sub.get('user_id')
+                if uid not in puntos_por_estudiante:
+                    puntos_por_estudiante[uid] = {'obtenidos': 0.0, 'posibles': 0.0, 'calificadas': 0}
+                score = sub.get('score')
+                posibles = (sub.get('assignment') or {}).get('points_possible')
+                if score is not None:
+                    try:
+                        puntos_por_estudiante[uid]['obtenidos'] += float(score)
+                        puntos_por_estudiante[uid]['calificadas'] += 1
+                    except (ValueError, TypeError):
+                        pass
+                if posibles is not None:
+                    try:
+                        puntos_por_estudiante[uid]['posibles'] += float(posibles)
+                    except (ValueError, TypeError):
+                        pass
+
             for enrollment in enrollments:
                 user = enrollment.get('user', {})
-                grades = enrollment.get('grades', {})
+                uid = enrollment.get('user_id')
+                pts = puntos_por_estudiante.get(uid, {'obtenidos': 0.0, 'posibles': 0.0, 'calificadas': 0})
                 registro.append({
-                    'Nombre_Estudiante':  user.get('name', 'Sin nombre'),
-                    'ID_SIS_Estudiante':  user.get('sis_user_id', 'Sin SIS ID'),
-                    'Nombre_Curso':       curso_nombre,
-                    'ID_Curso':           course_id,
-                    'ID_SIS_Curso':       curso.get('sis_course_id', 'Sin SIS ID'),
-                    'Codigo_Curso':       curso.get('course_code', 'Sin código'),
-                    'Periodo_ID':         periodo_id,
-                    'URL_Curso':          f"https://poli.instructure.com/courses/{course_id}",
-                    'Nota_Actual':        grades.get('current_score'),
-                    'Nota_Final':         grades.get('final_score'),
-                    'Letra_Actual':       grades.get('current_grade'),
-                    'Letra_Final':        grades.get('final_grade'),
-                    'Estado_Matricula':   enrollment.get('enrollment_state', 'unknown'),
+                    'Nombre_Estudiante':      user.get('name', 'Sin nombre'),
+                    'ID_SIS_Estudiante':      user.get('sis_user_id', 'Sin SIS ID'),
+                    'Nombre_Curso':           curso_nombre,
+                    'ID_Curso':               course_id,
+                    'ID_SIS_Curso':           curso.get('sis_course_id', 'Sin SIS ID'),
+                    'Codigo_Curso':           curso.get('course_code', 'Sin código'),
+                    'Periodo_ID':             periodo_id,
+                    'URL_Curso':              f"https://poli.instructure.com/courses/{course_id}",
+                    'Puntos_Obtenidos':       round(pts['obtenidos'], 2),
+                    'Puntos_Posibles':        round(pts['posibles'], 2),
+                    'Actividades_Calificadas': pts['calificadas'],
+                    'Estado_Matricula':       enrollment.get('enrollment_state', 'unknown'),
                 })
 
     df = pd.DataFrame(registro)
