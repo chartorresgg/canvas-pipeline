@@ -40,7 +40,7 @@ import pandas as pd
 from colorama import Fore, Style, init
 from tqdm import tqdm
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from canvas_toolkit import config, CanvasClient
 from canvas_toolkit.io_utils import generate_timestamp, save_excel
@@ -62,14 +62,14 @@ def titulo(texto: str) -> None:
 ANCLA_PLANTILLA = datetime(2026, 5, 5)
 
 PLANTILLA_FILE = Path(
-    r"C:\Users\Charlie\Downloads\Calendario de actividades - Oferta Académica.xlsx"
+    r"C:\Users\Charlie\Downloads\Calendario de actividades - Oferta Académica Virtual.xlsx"
 )
 TERMS_POWER_BI_FILE = Path(
     r"C:\Users\Charlie\OneDrive - Politécnico Grancolombiano (1)\Ambientes de Aprendizaje BI"
     r"\Canvas Data\terms_power_bi.csv"
 )
 
-MODELOS_EXCLUIDOS = {"nueva secuencia"}
+MODELOS_EXCLUIDOS: set = set()
 
 
 @dataclass(frozen=True)
@@ -100,10 +100,16 @@ def _hoja_para_nivel(nivel_estudio: str) -> str:
     raise ValueError(f"Nivel de estudio no soportado: '{nivel_estudio}' (se esperaba Pregrado/Posgrado)")
 
 
-def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLANTILLA_FILE) -> List[ActividadPlantilla]:
+def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLANTILLA_FILE,
+                                  semanas_periodo: int = 8) -> List[ActividadPlantilla]:
     """Carga la hoja Pregrado/Posgrado y devuelve las actividades como
-    offsets relativos al ancla de la plantilla (2026-05-05), excluyendo
-    el bloque "Nueva secuencia" (borrador incompleto) y duplicados."""
+    offsets relativos al ancla de la plantilla (2026-05-05).
+
+    Para Posgrado la hoja tiene tres bloques separados por filas de título:
+      - Bloque 1 (semanas 1-8): siempre se incluye.
+      - Segundo bloque (duplicado para otro periodo): siempre se ignora.
+      - Bloque transversal (semanas 1-16): se incluye solo si semanas_periodo >= 16.
+    """
     hoja = _hoja_para_nivel(nivel_estudio)
     fila_encabezado = 3 if hoja == "Pregrado" else 4
     df = pd.read_excel(plantilla_file, sheet_name=hoja, header=fila_encabezado)
@@ -115,6 +121,11 @@ def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLAN
     else:
         col_nombre, col_tipo, col_modelo = "NOMBRE DE LA ACTIVIDAD", "TIPO DE ACTIVIDAD", "MODELO INSTRUCCIONAL"
         col_inicio, col_fin = "INICIO", "FIN"
+
+    MARCADOR_SEGUNDO_BLOQUE = "actividades de segundo bloque"
+    MARCADOR_TRANSVERSAL    = "actividades de bloque transversal"
+
+    bloque_actual = "primero"  # "primero" | "segundo" | "transversal"
 
     actividades: List[ActividadPlantilla] = []
     vistos = set()
@@ -129,7 +140,28 @@ def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLAN
         inicio = row.get(col_inicio)
         fin = row.get(col_fin)
 
+        # Detectar filas de título de bloque
+        if not pd.isna(nombre):
+            nombre_str = str(nombre).strip().lower()
+            if nombre_str == MARCADOR_SEGUNDO_BLOQUE:
+                bloque_actual = "segundo"
+                continue
+            if nombre_str == MARCADOR_TRANSVERSAL:
+                bloque_actual = "transversal"
+                continue
+
+        # Ignorar siempre el segundo bloque (duplicado de otro periodo)
+        if bloque_actual == "segundo":
+            continue
+
+        # Ignorar el bloque transversal si el periodo es de 8 semanas
+        if bloque_actual == "transversal" and semanas_periodo < 16:
+            continue
+
         if pd.isna(nombre) or pd.isna(tipo) or pd.isna(inicio) or pd.isna(fin):
+            continue
+
+        if str(inicio).strip().upper() == col_inicio.upper():
             continue
 
         nombre = str(nombre).strip()
@@ -207,7 +239,9 @@ def calcular_fechas_actividades(periodo: Periodo, plantilla_file: Path = PLANTIL
     El ancla de offsets es el martes inmediatamente anterior o igual a
     INICIO DE CLASES (ver DIA_SEMANA_ANCLA), no INICIO DE CLASES en sí,
     porque las semanas de actividades siempre arrancan en martes."""
-    actividades = cargar_plantilla_actividades(periodo.nivel_estudio, plantilla_file)
+    duracion_dias = (pd.Timestamp(periodo.fin_clases) - pd.Timestamp(periodo.inicio_clases)).days
+    semanas_periodo = round(duracion_dias / 7)
+    actividades = cargar_plantilla_actividades(periodo.nivel_estudio, plantilla_file, semanas_periodo)
     inicio_clases = _martes_de_referencia(periodo.inicio_clases)
 
     filas = []
