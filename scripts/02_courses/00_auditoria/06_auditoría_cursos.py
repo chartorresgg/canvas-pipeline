@@ -471,7 +471,7 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo, ids_cursos
     
     # Agregar indicador si es filtrado
     filtro_str = f"_filtrado_{len(informe_data)}_cursos" if ids_cursos_filtrar else ""
-    nombre_archivo = os.path.join(OUTPUT_DIR, f"informe_actividades_multiperiodo_{periodos_str}.xlsx")
+    nombre_archivo = os.path.join(OUTPUT_DIR, f"informe_actividades_multiperiodo_{periodos_str}_{timestamp}.xlsx")
     
     
     with pd.ExcelWriter(nombre_archivo, engine='openpyxl') as writer:
@@ -784,7 +784,7 @@ def generar_informe_fechas_actividades_multiperiodo(api, cursos_por_periodo, ids
     
     # Agregar indicador si es filtrado
     filtro_str = f"_filtrado_{total_cursos_procesados}_cursos" if ids_cursos_filtrar else ""
-    nombre_archivo = os.path.join(OUTPUT_DIR, f"informe_actividades.xlsx")
+    nombre_archivo = os.path.join(OUTPUT_DIR, f"informe_fechas_{periodos_str}_{timestamp}.xlsx")
     
     with pd.ExcelWriter(nombre_archivo, engine='openpyxl') as writer:
         # Hoja principal con todas las actividades detalladas
@@ -1036,7 +1036,7 @@ def mostrar_resumen_periodos(cursos_por_periodo):
         total_cursos += len(cursos)
     print(f"  🎯 TOTAL: {total_cursos} cursos en {len(cursos_por_periodo)} período(s)")
 
-OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data')
+OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'data', '02_courses', '00_auditoria')
 
 # ---------------------- FUNCIÓN PRINCIPAL MEJORADA ----------------------
 def main():

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from collections import defaultdict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from canvas_toolkit import CanvasClient, config
+from canvas_toolkit import CanvasClient, CanvasAPIError, config
 
 client     = CanvasClient()
 ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
@@ -89,11 +89,19 @@ def obtener_overrides_curso(course_id):
 # ==================== OVERRIDE DIRECTO (FUENTE CANÓNICA) ====================
 
 def obtener_override_del_estudiante(course_id, assignment_id, student_id):
-    overrides = client.get(f"courses/{course_id}/assignments/{assignment_id}/overrides")
-    if overrides:
-        for override in overrides:
-            if student_id in override.get('student_ids', []):
-                return override
+    """Busca el override del estudiante paginando el endpoint canónico.
+    (client.get solo traía la primera página: con >10 overrides en la
+    actividad podía no ver el del estudiante y crear uno duplicado.)
+    Lanza CanvasAPIError si la consulta falla: nunca hay que confundir
+    'no se pudo consultar' con 'no tiene override'."""
+    overrides = client.paginate(
+        f"courses/{course_id}/assignments/{assignment_id}/overrides",
+        params={"per_page": 100},
+        operation=f"Overrides actividad {assignment_id} (curso {course_id})",
+    )
+    for override in overrides:
+        if student_id in override.get('student_ids', []):
+            return override
     return None
 
 
@@ -538,11 +546,11 @@ def agregar_intento_extra(course_id, assignment_id, student_id, intentos_a_agreg
     quiz_id = asignacion.get('quiz_id')
     if quiz_id:
         payload  = {"quiz_extensions": [{"user_id": student_id, "extra_attempts": intentos_a_agregar}]}
-        response = client._send("POST", f"courses/{course_id}/quizzes/{quiz_id}/extensions", json=payload)
+        response = client.request("POST", f"courses/{course_id}/quizzes/{quiz_id}/extensions", json=payload)
     else:
         payload  = {"submission": {"extra_attempts": nuevos_extras}}
-        response = client._send("PUT", f"courses/{course_id}/assignments/{assignment_id}/submissions/{student_id}", json=payload)
-    if response.status_code == 200:
+        response = client.request("PUT", f"courses/{course_id}/assignments/{assignment_id}/submissions/{student_id}", json=payload)
+    if 200 <= response.status_code < 300:
         print(f"✅ {intentos_a_agregar} intento(s) extra(s) agregado(s) → total: {nuevos_extras}")
         for key in list(_cache_submissions.keys()):
             if str(student_id) in key and str(assignment_id) in key:
@@ -690,7 +698,13 @@ def obtener_actividades_con_datos_completos(course_id, student_id):
 
 def extender_actividad_estudiante(course_id, assignment_id, student_id, fecha_inicio,
                                    fecha_fin, assignment_name, estudiante_info):
-    override_existente = obtener_override_del_estudiante(course_id, assignment_id, student_id)
+    try:
+        override_existente = obtener_override_del_estudiante(course_id, assignment_id, student_id)
+    except CanvasAPIError as e:
+        # Sin certeza sobre el override existente NO se crea uno nuevo
+        # (riesgo de duplicado); la actividad se reporta como fallida.
+        print(f"❌ No se pudo consultar overrides de '{assignment_name}': {e}")
+        return False
     payload = {
         "assignment_override": {
             "student_ids": [student_id],
@@ -703,11 +717,11 @@ def extender_actividad_estudiante(course_id, assignment_id, student_id, fecha_in
     if override_existente:
         oid      = override_existente['id']
         print(f"   🔄 Override existente (ID: {oid}). Reprogramando...")
-        response = client._send("PUT", f"courses/{course_id}/assignments/{assignment_id}/overrides/{oid}", json=payload)
+        response = client.request("PUT", f"courses/{course_id}/assignments/{assignment_id}/overrides/{oid}", json=payload)
         accion   = "actualizada"
     else:
         print(f"   ✨ Creando override nuevo...")
-        response = client._send("POST", f"courses/{course_id}/assignments/{assignment_id}/overrides", json=payload)
+        response = client.request("POST", f"courses/{course_id}/assignments/{assignment_id}/overrides", json=payload)
         accion   = "creada"
 
     if response.status_code in (200, 201):
@@ -742,8 +756,8 @@ def ampliar_fechas_curso(course_id, nueva_fecha_inicio=None, nueva_fecha_fin=Non
         payload["course"]["end_at"] = (nueva_fecha_fin.isoformat()
                                        if isinstance(nueva_fecha_fin, datetime)
                                        else nueva_fecha_fin)
-    response = client._send("PUT", f"courses/{course_id}", json=payload)
-    if response.status_code == 200:
+    response = client.request("PUT", f"courses/{course_id}", json=payload)
+    if 200 <= response.status_code < 300:
         print("✅ Fechas del curso actualizadas")
         _cache_fechas_cursos.pop(course_id, None)
         return True
@@ -864,13 +878,13 @@ def solicitar_fechas_extension(fechas_curso=None):
 # ==================== ESTUDIANTE / CURSOS ====================
 
 def obtener_estudiante_por_sis_id(sis_user_id):
-    usuarios = client.get(f"accounts/{ACCOUNT_ID}/users", params={"search_term": sis_user_id})
-    if usuarios:
-        for usuario in usuarios:
-            if usuario.get('sis_user_id') == sis_user_id:
-                return usuario
+    """Lookup exacto users/sis_user_id:{id}. (search_term solo devolvía la
+    primera página de coincidencias: con >10 resultados el estudiante podía
+    no aparecer y reportarse como 'no encontrado' falso.)"""
+    usuario = client.get_by_sis_user_id(sis_user_id)
+    if usuario is None:
         print(f"❌ No se encontró usuario con SIS_ID/PIDM: {sis_user_id}")
-    return None
+    return usuario
 
 def obtener_cursos_estudiante(student_id):
     params = {"enrollment_state": "active", "include[]": "term", "per_page": 100}
@@ -1107,7 +1121,13 @@ def flujo_ampliacion_estudiantes_tardios():
         nombre_curso = (fechas_c.get('course_name', f'Curso {curso_id}')
                         if fechas_c else f'Curso {curso_id}')
 
-        actividades = obtener_actividades_con_datos_completos(curso_id, est['id'])
+        try:
+            actividades = obtener_actividades_con_datos_completos(curso_id, est['id'])
+        except CanvasAPIError as e:
+            print(f"error de API: {e}")
+            no_procesados.append(
+                f"PIDM {pidm} / Curso {curso_id} ({nombre_curso}): error de API — {e}")
+            continue
 
         if not actividades:
             print("sin actividades quiz")
@@ -1596,7 +1616,9 @@ def generar_informe_detallado():
         return
     df        = pd.DataFrame(log_ampliaciones)
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    nombre    = f"informe_ampliaciones_{timestamp}.xlsx"
+    _output_dir = Path(__file__).resolve().parents[3] / "data" / "04_activities" / "assignments"
+    _output_dir.mkdir(parents=True, exist_ok=True)
+    nombre    = str(_output_dir / f"informe_ampliaciones_{timestamp}.xlsx")
     with pd.ExcelWriter(nombre, engine='openpyxl') as writer:
         df.to_excel(writer, sheet_name='Detalle', index=False)
         if 'estudiante_sis_id' in df.columns:
@@ -1658,6 +1680,19 @@ def menu():
 
         opcion = input("\n  Seleccione una opción: ").strip()
 
+        try:
+            _despachar_opcion(opcion)
+        except CanvasAPIError as e:
+            print(f"\n❌ Error de la API de Canvas — la operación se detuvo sin completarse: {e}")
+        if opcion == "9":
+            break
+
+    if log_ampliaciones:
+        print("\n📋 Generando informe final de la sesión...")
+        generar_informe_detallado()
+
+
+def _despachar_opcion(opcion):
         if opcion == "1":
             ids = entrada_lista_vertical("📘 IDs de cursos (ENTER vacío para terminar):")
             if ids:
@@ -1685,13 +1720,8 @@ def menu():
             generar_informe_detallado()
         elif opcion == "9":
             print("👋 ¡Hasta luego!")
-            break
         else:
             print("  ❌ Opción no válida.")
-
-    if log_ampliaciones:
-        print("\n📋 Generando informe final de la sesión...")
-        generar_informe_detallado()
 
 
 if __name__ == "__main__":

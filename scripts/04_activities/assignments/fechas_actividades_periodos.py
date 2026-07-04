@@ -258,7 +258,7 @@ def calcular_fechas_actividades(periodo: Periodo, plantilla_file: Path = PLANTIL
     return pd.DataFrame(filas)
 
 
-OUTPUT_DIR = Path(__file__).resolve().parents[2] / "data" / "06_getcourses"
+OUTPUT_DIR = Path(__file__).resolve().parents[3] / "data" / "04_activities" / "assignments"
 
 
 # ── Registro de cursos procesados ────────────────────────────────────────

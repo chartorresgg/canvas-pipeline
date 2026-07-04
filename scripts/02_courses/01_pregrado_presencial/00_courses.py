@@ -17,7 +17,8 @@ import pandas as pd
 from colorama import Fore, Style, init
 from tqdm import tqdm
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+# parents[3] = raíz del proyecto (scripts/02_courses/01_pregrado_presencial está a 3 niveles).
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from canvas_toolkit import config, CanvasClient
 from canvas_toolkit.io_utils import load_excel, validate_columns, generate_timestamp, save_excel, save_csv
@@ -26,7 +27,7 @@ init(autoreset=True)
 
 REQUIRED_COLUMNS = ["ID SIS", "NOMBRE_CURSO", "CURSO CREADO"]
 EXCEL_FILE = Path(__file__).resolve().parent / "GruposPorFranja.xlsx"
-REPORT_DIR = Path(__file__).resolve().parents[2] / "data" / "02_creación_de_cursos" / "00_pregrado_presencial"
+REPORT_DIR = Path(__file__).resolve().parents[3] / "data" / "02_creación_de_cursos" / "00_pregrado_presencial"
 
 ESTADO_CREADO = "Creado"
 

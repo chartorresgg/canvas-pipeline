@@ -34,7 +34,10 @@ class CanvasAPI:
     def __init__(self, api_url=None, token=None):
         self.client = CanvasClient()
         from canvas_toolkit import config
-        base = (api_url or config.CANVAS_API_URL).rstrip('/')
+        # api_url la usa generar_informe_paginas_multiperiodo para construir
+        # las URLs visibles de cada página (base_url = api_url sin /api/v1/).
+        self.api_url = api_url or config.CANVAS_API_URL
+        base = self.api_url.rstrip('/')
         self.base_domain = urlparse(base).netloc
 
     def obtener_cursos_por_periodo(self, account_id, term_id):
@@ -681,7 +684,9 @@ def generar_informe_paginas_multiperiodo(api, cursos_por_periodo, timeout=10):
     # Generar archivo Excel
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     periodos_str = '_'.join(list(cursos_por_periodo.keys()))
-    nombre_archivo = f"informe_paginas_enlaces_{periodos_str}_{timestamp}.xlsx"
+    _output_dir = Path(__file__).resolve().parents[3] / "data" / "02_courses" / "content_links"
+    _output_dir.mkdir(parents=True, exist_ok=True)
+    nombre_archivo = str(_output_dir / f"informe_paginas_enlaces_{periodos_str}_{timestamp}.xlsx")
     
     logging.info(f"\n📝 Generando archivo Excel: {nombre_archivo}")
     

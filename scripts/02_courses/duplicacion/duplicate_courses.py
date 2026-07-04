@@ -40,7 +40,7 @@ def validate_course_exists(course_id: int, client: CanvasClient) -> Tuple[bool, 
 def create_empty_course(new_course_name: str, client: CanvasClient) -> Optional[int]:
     """Crea un curso vacío y retorna su ID."""
     payload = {'course': {'name': new_course_name, 'course_code': new_course_name}}
-    response = client._send("POST", f"accounts/{TARGET_ACCOUNT_ID}/courses", json=payload)
+    response = client.request("POST", f"accounts/{TARGET_ACCOUNT_ID}/courses", json=payload)
     if response.status_code in (200, 201):
         return response.json()['id']
     print(f"  ❌ Error al crear curso: {response.status_code}")
@@ -53,7 +53,7 @@ def start_migration(source_course_id: int, target_course_id: int, client: Canvas
         'migration_type': 'course_copy_importer',
         'settings': {'source_course_id': source_course_id}
     }
-    response = client._send("POST", f"courses/{target_course_id}/content_migrations", json=payload)
+    response = client.request("POST", f"courses/{target_course_id}/content_migrations", json=payload)
     if response.status_code in (200, 201):
         return response.json()['id']
     print(f"  ⚠️ Error al iniciar migración: {response.status_code}")

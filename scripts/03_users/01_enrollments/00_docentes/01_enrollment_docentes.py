@@ -30,13 +30,13 @@ from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from canvas_toolkit import config, CanvasClient
+from canvas_toolkit import config, CanvasClient, CanvasAPIError
 from canvas_toolkit.io_utils import load_excel, validate_columns, generate_timestamp, save_excel
 
 init(autoreset=True)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = SCRIPT_DIR.parents[2]
+PROJECT_ROOT = SCRIPT_DIR.parents[3]
 OUTPUT_DIR = PROJECT_ROOT / "data" / "01_massive_enrollment" / "00_docentes"
 
 # El Excel/CSV de origen viven en el repositorio de trabajo compartido (OneDrive),
@@ -280,13 +280,19 @@ class DocenteEnrollmentProcessor:
         icono = "📥" if action == 1 else "📤"
         tqdm.write(Fore.CYAN + f"\n{icono} Fila {fila} — {label}: PIDM {pidm} / NRC {nrc} / periodo {periodo}-{parte_periodo}")
 
-        # Resolución de identificadores de negocio a IDs de Canvas
-        canvas_term_id, motivo = self.resolver.resolver_canvas_term_id(periodo, parte_periodo)
-        course_id = user_id = None
-        if canvas_term_id is not None:
-            course_id, motivo = self.resolver.resolver_course_id(canvas_term_id, nrc)
-        if motivo is None:
-            user_id, motivo = self.resolver.resolver_user_id(pidm)
+        # Resolución de identificadores de negocio a IDs de Canvas.
+        # Un CanvasAPIError aquí (p.ej. fallo paginando los cursos del término)
+        # marca la fila como fallida en vez de tumbar el lote completo.
+        try:
+            canvas_term_id, motivo = self.resolver.resolver_canvas_term_id(periodo, parte_periodo)
+            course_id = user_id = None
+            if canvas_term_id is not None:
+                course_id, motivo = self.resolver.resolver_course_id(canvas_term_id, nrc)
+            if motivo is None:
+                user_id, motivo = self.resolver.resolver_user_id(pidm)
+        except CanvasAPIError as e:
+            canvas_term_id = course_id = user_id = None
+            motivo = f"Error de la API de Canvas resolviendo la fila: {e}"
 
         if motivo is not None:
             results["skipped_rows"] += 1

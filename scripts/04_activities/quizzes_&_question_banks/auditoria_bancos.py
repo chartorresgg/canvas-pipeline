@@ -542,7 +542,7 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo, ids_cursos
     periodos_str = '_'.join(list(cursos_por_periodo.keys()))
     nombre_archivo = os.path.join(
         OUTPUT_DIR,
-        f"informe_actividades_multiperiodo_{periodos_str}.xlsx"
+        f"informe_actividades_multiperiodo_{periodos_str}_{timestamp}.xlsx"
     )
 
     with pd.ExcelWriter(nombre_archivo, engine='openpyxl') as writer:
@@ -894,7 +894,8 @@ def generar_informe_fechas_actividades_multiperiodo(api, cursos_por_periodo, ids
     actividades_sin_ponderacion     = len([a for a in actividades_detalladas if a['Ponderacion'] == 0])
 
     periodos_str   = '_'.join(list(cursos_por_periodo.keys()))
-    nombre_archivo = os.path.join(OUTPUT_DIR, f"informe_actividades.xlsx")
+    timestamp      = datetime.now().strftime('%Y%m%d_%H%M%S')
+    nombre_archivo = os.path.join(OUTPUT_DIR, f"informe_fechas_{periodos_str}_{timestamp}.xlsx")
 
     with pd.ExcelWriter(nombre_archivo, engine='openpyxl') as writer:
         df_actividades.to_excel(writer, sheet_name='Actividades_Detalladas', index=False)
@@ -1096,7 +1097,7 @@ def mostrar_resumen_periodos(cursos_por_periodo):
     print(f"  🎯 TOTAL: {total_cursos} cursos en {len(cursos_por_periodo)} período(s)")
 
 
-OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data')
+OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'data', '04_activities', 'quizzes_and_banks')
 
 # ---------------------- FUNCIÓN PRINCIPAL ----------------------
 def main():

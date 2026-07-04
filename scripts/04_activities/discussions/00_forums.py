@@ -135,62 +135,58 @@ class CanvasForumManager:
     # ── Métodos GET ──────────────────────────────────────────────────────────
 
     def get_all_group_categories(self, course_id: int) -> Dict[int, str]:
-        url = f"{self.API_URL}/courses/{course_id}/group_categories"
-        try:
-            r = self.client.session.get(url, timeout=10)
-            if r.status_code == 200:
-                return {cat["id"]: cat["name"] for cat in r.json()}
-        except requests.exceptions.RequestException as e:
-            print(Fore.RED + f"❌ Error grupos curso {course_id}: {e}")
-        return {}
+        cats = self.client.get(
+            f"courses/{course_id}/group_categories",
+            params={"per_page": 100},
+            operation=f"Grupos del curso {course_id}",
+        )
+        return {cat["id"]: cat["name"] for cat in (cats or [])}
 
     def get_assignment_details(self, course_id: int, assignment_id: int) -> Dict:
         if not assignment_id:
             return {}
-        url = f"{self.API_URL}/courses/{course_id}/assignments/{assignment_id}"
-        try:
-            r = self.client.session.get(url, timeout=10)
-            if r.status_code == 200:
-                d = r.json()
-                return {
-                    "points_possible":        d.get("points_possible"),
-                    "unlock_at":              d.get("unlock_at"),
-                    "lock_at":                d.get("lock_at"),
-                    "rubric_settings":        d.get("rubric_settings"),
-                    "rubric":                 d.get("rubric"),
-                    "use_rubric_for_grading": d.get("use_rubric_for_grading", False),
-                }
-        except requests.exceptions.RequestException as e:
-            print(Fore.RED + f"❌ Error tarea {assignment_id}: {e}")
+        d = self.client.get(
+            f"courses/{course_id}/assignments/{assignment_id}",
+            operation=f"Tarea {assignment_id} del curso {course_id}",
+        )
+        if d:
+            return {
+                "points_possible":        d.get("points_possible"),
+                "unlock_at":              d.get("unlock_at"),
+                "lock_at":                d.get("lock_at"),
+                "rubric_settings":        d.get("rubric_settings"),
+                "rubric":                 d.get("rubric"),
+                "use_rubric_for_grading": d.get("use_rubric_for_grading", False),
+            }
         return {
             "points_possible": None, "unlock_at": None, "lock_at": None,
             "rubric_settings": None, "rubric": None, "use_rubric_for_grading": False,
         }
 
     def get_course_settings(self, course_id: int) -> Dict:
-        url = f"{self.API_URL}/courses/{course_id}/settings"
-        try:
-            r = self.client.session.get(url, timeout=10)
-            if r.status_code == 200:
-                d = r.json()
-                return {
-                    "filter_speed_grader_by_student_group":
-                        d.get("filter_speed_grader_by_student_group", False),
-                }
-        except requests.exceptions.RequestException as e:
-            print(Fore.RED + f"❌ Error config curso {course_id}: {e}")
-        return {"filter_speed_grader_by_student_group": False}
+        d = self.client.get(
+            f"courses/{course_id}/settings",
+            operation=f"Configuración del curso {course_id}",
+        )
+        return {
+            "filter_speed_grader_by_student_group":
+                (d or {}).get("filter_speed_grader_by_student_group", False),
+        }
+
+    def get_discussions(self, course_id: int) -> List[Dict]:
+        """Todos los foros del curso (paginado real; antes solo la primera
+        página de 100, sin reintentos)."""
+        return list(self.client.paginate(
+            f"courses/{course_id}/discussion_topics",
+            params={"per_page": 100},
+            operation=f"Foros del curso {course_id}",
+            strict=False,
+        ))
 
     def get_discussion_by_title(self, course_id: int, title: str) -> Optional[Dict]:
-        url = f"{self.API_URL}/courses/{course_id}/discussion_topics?per_page=100"
-        try:
-            r = self.client.session.get(url, timeout=10)
-            if r.status_code == 200:
-                for d in r.json():
-                    if d.get("title") == title:
-                        return d
-        except requests.exceptions.RequestException as e:
-            print(Fore.RED + f"❌ Error buscando foro en curso {course_id}: {e}")
+        for d in self.get_discussions(course_id):
+            if d.get("title") == title:
+                return d
         return None
 
     # ── Análisis de contenido ────────────────────────────────────────────────
@@ -216,24 +212,18 @@ class CanvasForumManager:
         if not rubric_id:
             return None
 
-        url = f"{self.API_URL}/courses/{course_id}/rubric_associations"
-        try:
-            r = self.client.session.get(url, timeout=10)
-            if r.status_code != 200:
-                return None
-
-            associations = r.json() or []
-            for assoc in associations:
-                if assoc.get("rubric_id") != rubric_id:
-                    continue
-                if assoc.get("association_type") != "Assignment":
-                    continue
-                if assignment_id and assoc.get("association_id") != assignment_id:
-                    continue
-                return assoc.get("id")
-        except requests.exceptions.RequestException as e:
-            print(Fore.RED + f"❌ Error resolviendo rubric_association_id "
-                             f"(rúbrica {rubric_id}, curso {course_id}): {e}")
+        associations = self.client.get(
+            f"courses/{course_id}/rubric_associations",
+            operation=f"Asociaciones de rúbrica del curso {course_id}",
+        ) or []
+        for assoc in associations:
+            if assoc.get("rubric_id") != rubric_id:
+                continue
+            if assoc.get("association_type") != "Assignment":
+                continue
+            if assignment_id and assoc.get("association_id") != assignment_id:
+                continue
+            return assoc.get("id")
         return None
 
     def check_rubric_association(self, asgn: Dict, course_id: Optional[int] = None,
@@ -314,29 +304,31 @@ class CanvasForumManager:
     # ── Métodos PUT ──────────────────────────────────────────────────────────
 
     def update_discussion_settings(self, course_id: int, disc_id: int, settings: Dict) -> bool:
-        url = f"{self.API_URL}/courses/{course_id}/discussion_topics/{disc_id}"
         try:
-            r = self.client.session.put(url, json=settings, timeout=10)
-            if r.status_code == 200:
-                kv = ", ".join(f"{k}={v}" for k, v in settings.items())
-                print(Fore.YELLOW + f"    ↳ Curso {course_id}: {kv}")
-                return True
-            print(Fore.RED + f"    ↳ Curso {course_id}: HTTP {r.status_code}")
+            r = self.client.request("PUT", f"courses/{course_id}/discussion_topics/{disc_id}",
+                                     json=settings)
         except requests.exceptions.RequestException as e:
             print(Fore.RED + f"    ↳ Curso {course_id}: {e}")
+            return False
+        if 200 <= r.status_code < 300:
+            kv = ", ".join(f"{k}={v}" for k, v in settings.items())
+            print(Fore.YELLOW + f"    ↳ Curso {course_id}: {kv}")
+            return True
+        print(Fore.RED + f"    ↳ Curso {course_id}: HTTP {r.status_code}")
         return False
 
     def update_assignment_settings(self, course_id: int, asgn_id: int, settings: Dict) -> bool:
-        url = f"{self.API_URL}/courses/{course_id}/assignments/{asgn_id}"
         try:
-            r = self.client.session.put(url, json={"assignment": settings}, timeout=10)
-            if r.status_code == 200:
-                kv = ", ".join(f"{k}={v}" for k, v in settings.items())
-                print(Fore.YELLOW + f"    ↳ Tarea {asgn_id} / Curso {course_id}: {kv}")
-                return True
-            print(Fore.RED + f"    ↳ Tarea {asgn_id}: HTTP {r.status_code}")
+            r = self.client.request("PUT", f"courses/{course_id}/assignments/{asgn_id}",
+                                     json={"assignment": settings})
         except requests.exceptions.RequestException as e:
             print(Fore.RED + f"    ↳ Tarea {asgn_id}: {e}")
+            return False
+        if 200 <= r.status_code < 300:
+            kv = ", ".join(f"{k}={v}" for k, v in settings.items())
+            print(Fore.YELLOW + f"    ↳ Tarea {asgn_id} / Curso {course_id}: {kv}")
+            return True
+        print(Fore.RED + f"    ↳ Tarea {asgn_id}: HTTP {r.status_code}")
         return False
 
     # ── Opción 1 — Leer configuración ───────────────────────────────────────
@@ -357,14 +349,7 @@ class CanvasForumManager:
                 group_cats    = self.get_all_group_categories(course_id)
                 course_config = self.get_course_settings(course_id)
 
-                url = f"{self.API_URL}/courses/{course_id}/discussion_topics?per_page=100"
-                r   = self.client.session.get(url, timeout=10)
-
-                if r.status_code != 200:
-                    print(Fore.RED + f"❌ Curso {course_id} — HTTP {r.status_code}")
-                    continue
-
-                for disc in r.json():
+                for disc in self.get_discussions(course_id):
                     title = disc.get("title", "Sin título")
                     if title not in self.actividades_deseadas:
                         continue
@@ -678,11 +663,10 @@ class CanvasForumManager:
                 self._sync_speedgrader(course_id, True)
                 continue
 
-            url = f"{self.API_URL}/courses/{course_id}/settings"
             try:
-                r = self.client.session.put(
-                    url, json={"filter_speed_grader_by_student_group": True}, timeout=10)
-                if r.status_code == 200:
+                r = self.client.request("PUT", f"courses/{course_id}/settings",
+                                         json={"filter_speed_grader_by_student_group": True})
+                if 200 <= r.status_code < 300:
                     activados += 1
                     print(Fore.GREEN + f"  ✅ Curso {course_id}: activado")
                     self._sync_speedgrader(course_id, True)
@@ -785,12 +769,12 @@ class CanvasForumManager:
 
             # Endpoint correcto: PUT /rubric_associations/:assoc_id
             # Campo correcto en el body: "use_for_grading" (≠ "use_rubric_for_grading")
-            url     = f"{self.API_URL}/courses/{course_id}/rubric_associations/{assoc_id}"
             payload = {"rubric_association": {"use_for_grading": action}}
 
             try:
-                r = self.client.session.put(url, json=payload, timeout=10)
-                if r.status_code == 200:
+                r = self.client.request(
+                    "PUT", f"courses/{course_id}/rubric_associations/{assoc_id}", json=payload)
+                if 200 <= r.status_code < 300:
                     cambios += 1
                     res["use_rubric_for_grading"] = action
                     print(Fore.YELLOW + f"    ↳ Asociación {assoc_id}: use_for_grading={action}")

@@ -28,9 +28,11 @@ from openpyxl.utils import get_column_letter
 import pandas as pd
 from tqdm import tqdm
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+# parents[3] = raíz del proyecto (scripts/03_users/00_history_user está a 3 niveles).
+# Redundante si canvas_toolkit está instalado con `pip install -e .`.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from canvas_toolkit import config, CanvasClient, ThreadSafeCache
+from canvas_toolkit import config, CanvasClient, CanvasAPIError, ThreadSafeCache
 from canvas_toolkit.io_utils import generate_timestamp, get_output_dir
 
 init(autoreset=True)
@@ -235,17 +237,10 @@ class HistorialUsuarioManager:
     # ── Búsqueda de estudiante ───────────────────────────────────────────
 
     def buscar_estudiante_por_sis_id(self, sis_id: str) -> Optional[Dict]:
-        resultados = self.client.get(
-            f"accounts/{ACCOUNT_ID}/users",
-            params={"search_term": sis_id},
-            operation=f"Buscar usuario por SIS_ID/PIDM {sis_id}",
-        )
-        if not resultados:
-            return None
-        for usuario in resultados:
-            if usuario.get("sis_user_id") == sis_id:
-                return usuario
-        return None
+        """Lookup exacto users/sis_user_id:{id}. (search_term solo devolvía
+        la primera página: con >10 coincidencias el estudiante podía no
+        aparecer y reportarse como 'no encontrado' falso.)"""
+        return self.client.get_by_sis_user_id(sis_id)
 
     # ── Cursos activos ───────────────────────────────────────────────────
 
@@ -768,7 +763,10 @@ def main():
 
     while True:
         titulo("🎓 HISTORIAL DE ACCESO Y CALIFICACIONES — CANVAS")
-        ejecutar_consulta(manager)
+        try:
+            ejecutar_consulta(manager)
+        except CanvasAPIError as e:
+            print(Fore.RED + f"\n❌ Error de la API de Canvas — la consulta no se completó: {e}")
 
         if not preguntar_continuar():
             print(Fore.GREEN + "\n👋 ¡Hasta luego!")

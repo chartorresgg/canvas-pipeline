@@ -45,7 +45,7 @@ def crear_curso(client: CanvasClient, nombre: str, account_id: str,
     if term_id:
         payload["course"]["enrollment_term_id"] = int(term_id)
 
-    response = client._send("POST", f"accounts/{account_id}/courses", json=payload)
+    response = client.request("POST", f"accounts/{account_id}/courses", json=payload)
     if response.status_code in (200, 201):
         return response.json()
     print(Fore.RED + f"  ❌ Error al crear '{nombre}': HTTP {response.status_code}")
@@ -57,7 +57,7 @@ def iniciar_migracion(client: CanvasClient, course_id: int, source_id: str) -> d
         "migration_type": "course_copy_importer",
         "settings": {"source_course_id": int(source_id)},
     }
-    response = client._send("POST", f"courses/{course_id}/content_migrations", json=payload)
+    response = client.request("POST", f"courses/{course_id}/content_migrations", json=payload)
     if response.status_code in (200, 201):
         return response.json()
     print(Fore.RED + f"  ❌ Error al iniciar migración para curso {course_id}: HTTP {response.status_code}")

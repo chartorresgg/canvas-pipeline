@@ -12,7 +12,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+# parents[3] = raíz del proyecto (scripts/03_users/00_history_user está a 3 niveles).
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from canvas_toolkit import config, CanvasClient
 
@@ -20,17 +21,7 @@ ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
 
 
 def buscar_estudiante_por_sis_id(client: CanvasClient, sis_id: str):
-    resultados = client.get(
-        f"accounts/{ACCOUNT_ID}/users",
-        params={"search_term": sis_id},
-        operation=f"Buscar usuario por SIS_ID/PIDM {sis_id}",
-    )
-    if not resultados:
-        return None
-    for usuario in resultados:
-        if usuario.get("sis_user_id") == sis_id:
-            return usuario
-    return None
+    return client.get_by_sis_user_id(sis_id)
 
 
 def main():

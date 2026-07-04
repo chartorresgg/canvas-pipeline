@@ -120,9 +120,11 @@ def buscar_cursos_por_criterio(client, account_id, periodos_list):
                 operation=f"Buscar cursos en período {periodo}",
             ))
             for curso in cursos_periodo:
-                nombre = curso.get('name', '').lower()
-                codigo = curso.get('course_code', '').lower()
-                sis_id = curso.get('sis_course_id', '').lower()
+                # Canvas devuelve null (no ausencia de clave) en cursos sin
+                # estos campos; .get con default no cubre ese caso.
+                nombre = (curso.get('name') or '').lower()
+                codigo = (curso.get('course_code') or '').lower()
+                sis_id = (curso.get('sis_course_id') or '').lower()
                 if termino_busqueda in nombre or termino_busqueda in codigo or termino_busqueda in sis_id:
                     curso['periodo_id'] = periodo
                     cursos_encontrados.append(curso)

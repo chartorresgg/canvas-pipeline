@@ -15,7 +15,8 @@ from docx import Document
 from bs4 import BeautifulSoup
 from typing import Dict, List, Tuple, Optional
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+# parents[3] = raíz del proyecto (scripts/04_activities/quizzes_&_question_banks está a 3 niveles).
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from canvas_toolkit import config, CanvasClient
 
@@ -28,7 +29,6 @@ class CanvasQuizAutomation:
             sys.exit(1)
 
         self.client = CanvasClient()
-        self.session = self.client.session
     
     def extract_course_id_from_url(self, course_url: str) -> Optional[str]:
         """Extrae el ID del curso de una URL de Canvas"""
@@ -47,8 +47,7 @@ class CanvasQuizAutomation:
     def verify_course_access(self, course_id: str) -> bool:
         """Verifica que se tenga acceso al curso"""
         try:
-            response = self.session.get(f"{API_URL}courses/{course_id}")
-            return response.status_code == 200
+            return self.client.get(f"courses/{course_id}") is not None
         except Exception as e:
             print(f"❌ Error verificando acceso al curso: {e}")
             return False
@@ -165,19 +164,16 @@ class CanvasQuizAutomation:
         }
         
         try:
-            response = self.session.post(
-                f"{API_URL}courses/{course_id}/question_banks",
-                json=data
+            response = self.client.request(
+                "POST", f"courses/{course_id}/question_banks", json=data
             )
-            
-            if response.status_code == 200:
+            if 200 <= response.status_code < 300:
                 bank_id = response.json()['id']
                 print(f"✅ Banco creado: {bank_name} (ID: {bank_id})")
                 return str(bank_id)
-            else:
-                print(f"❌ Error creando banco {bank_name}: {response.status_code}")
-                return None
-                
+            print(f"❌ Error creando banco {bank_name}: {response.status_code}")
+            return None
+
         except Exception as e:
             print(f"❌ Error creando banco {bank_name}: {e}")
             return None
@@ -187,19 +183,17 @@ class CanvasQuizAutomation:
         canvas_question = self.convert_to_canvas_format(question_data)
         
         try:
-            response = self.session.post(
-                f"{API_URL}courses/{course_id}/question_banks/{bank_id}/questions",
+            response = self.client.request(
+                "POST", f"courses/{course_id}/question_banks/{bank_id}/questions",
                 json={'question': canvas_question}
             )
-            
-            if response.status_code == 200:
+            if 200 <= response.status_code < 300:
                 print(f"  ✅ Pregunta creada: {question_data['nombre']}")
                 return True
-            else:
-                print(f"  ❌ Error creando pregunta {question_data['nombre']}: {response.status_code}")
-                print(f"     Respuesta: {response.text[:200]}...")
-                return False
-                
+            print(f"  ❌ Error creando pregunta {question_data['nombre']}: {response.status_code}")
+            print(f"     Respuesta: {response.text[:200]}...")
+            return False
+
         except Exception as e:
             print(f"  ❌ Error creando pregunta {question_data['nombre']}: {e}")
             return False
@@ -253,19 +247,16 @@ class CanvasQuizAutomation:
         }
         
         try:
-            response = self.session.post(
-                f"{API_URL}courses/{course_id}/quizzes",
-                json=data
+            response = self.client.request(
+                "POST", f"courses/{course_id}/quizzes", json=data
             )
-            
-            if response.status_code == 200:
+            if 200 <= response.status_code < 300:
                 quiz_id = response.json()['id']
                 print(f"✅ Cuestionario creado: {quiz_name} (ID: {quiz_id})")
                 return str(quiz_id)
-            else:
-                print(f"❌ Error creando cuestionario {quiz_name}: {response.status_code}")
-                return None
-                
+            print(f"❌ Error creando cuestionario {quiz_name}: {response.status_code}")
+            return None
+
         except Exception as e:
             print(f"❌ Error creando cuestionario {quiz_name}: {e}")
             return None
@@ -282,18 +273,15 @@ class CanvasQuizAutomation:
         }
         
         try:
-            response = self.session.post(
-                f"{API_URL}courses/{course_id}/quizzes/{quiz_id}/groups",
-                json=data
+            response = self.client.request(
+                "POST", f"courses/{course_id}/quizzes/{quiz_id}/groups", json=data
             )
-            
-            if response.status_code == 200:
+            if 200 <= response.status_code < 300:
                 print(f"✅ Banco vinculado al cuestionario")
                 return True
-            else:
-                print(f"❌ Error vinculando banco: {response.status_code}")
-                return False
-                
+            print(f"❌ Error vinculando banco: {response.status_code}")
+            return False
+
         except Exception as e:
             print(f"❌ Error vinculando banco: {e}")
             return False
