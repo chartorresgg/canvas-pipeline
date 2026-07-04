@@ -11,8 +11,9 @@ def get_logger(name: str, log_dir: str | Path | None = None, max_bytes: int = 5 
 
     Args:
         name: nombre del logger, también usado como nombre del archivo de log (<name>.log).
-        log_dir: directorio donde se guarda el archivo de log. Por defecto, el directorio
-            desde donde se ejecuta el script.
+        log_dir: directorio donde se guarda el archivo de log. Por defecto,
+            logs/ en la raíz del proyecto (antes era el cwd, lo que regaba
+            archivos .log según desde dónde se ejecutara cada script).
         max_bytes: tamaño máximo del archivo antes de rotar.
         backup_count: número de archivos de respaldo a conservar.
     """
@@ -22,7 +23,11 @@ def get_logger(name: str, log_dir: str | Path | None = None, max_bytes: int = 5 
 
     logger.setLevel(logging.INFO)
 
-    log_dir = Path(log_dir) if log_dir else Path(".")
+    if log_dir:
+        log_dir = Path(log_dir)
+    else:
+        from .io_utils import find_project_root
+        log_dir = find_project_root() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = log_dir / f"{name}.log"
 

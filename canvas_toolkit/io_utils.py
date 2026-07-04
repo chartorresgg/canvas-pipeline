@@ -46,13 +46,25 @@ def generate_timestamp() -> str:
     return datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
+def find_project_root(start: Union[str, Path, None] = None) -> Path:
+    """Raíz del proyecto: el primer directorio hacia arriba que contiene
+    canvas_toolkit/. Funciona desde cualquier profundidad y cwd. Si no se
+    encuentra el marcador, devuelve la raíz del propio paquete instalado."""
+    start_path = Path(start).resolve() if start else Path(__file__).resolve()
+    candidatos = [start_path] if start_path.is_dir() else []
+    candidatos += list(start_path.parents)
+    for parent in candidatos:
+        if (parent / "canvas_toolkit").is_dir():
+            return parent
+    return Path(__file__).resolve().parent.parent
+
+
 def get_output_dir(script_file: Union[str, Path]) -> Path:
     """Devuelve (y crea si no existe) data/<carpeta_del_script>/ en la raíz
     del proyecto, para que los reportes generados queden en una ruta fija
     sin importar desde dónde se ejecute el script."""
     script_path = Path(script_file).resolve()
-    project_root = script_path.parents[2]
-    output_dir = project_root / "data" / script_path.parent.name
+    output_dir = find_project_root(script_path) / "data" / script_path.parent.name
     output_dir.mkdir(parents=True, exist_ok=True)
     return output_dir
 

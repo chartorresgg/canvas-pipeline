@@ -13,6 +13,22 @@ from .logging_setup import get_logger
 
 logger = get_logger("canvas_toolkit")
 
+
+class CanvasAPIError(Exception):
+    """Error de la API de Canvas con contexto para diagnóstico."""
+
+    def __init__(self, endpoint: str, status_code: Optional[int] = None,
+                 body: str = "", operation: str = ""):
+        self.endpoint = endpoint
+        self.status_code = status_code
+        self.body = body[:500]
+        self.operation = operation
+        detalle = f"status {status_code}" if status_code is not None else "sin respuesta"
+        super().__init__(
+            f"Canvas API error ({operation or endpoint}): {detalle} — {self.body}"
+        )
+
+
 MAX_INTENTOS_DEFAULT = 5
 BACKOFF_BASE_DEFAULT = 2
 
@@ -170,6 +186,22 @@ class CanvasClient:
                 pass
         return float(backoff_base ** (intento + 1))
 
+    def request(self, method: str, endpoint: str, **kwargs) -> requests.Response:
+        """Envía una petición y devuelve la Response cruda (con los mismos
+        reintentos/backoff de todo el cliente). Para los casos donde el caller
+        necesita el status code o el cuerpo del error — antes esos scripts
+        llamaban al método privado _send."""
+        return self._send(method, endpoint, **kwargs)
+
+    def get_by_sis_user_id(self, sis_user_id: str, operation: str = "") -> Optional[Any]:
+        """Busca un usuario por su sis_user_id (PIDM) con el lookup exacto de
+        Canvas (users/sis_user_id:{id}). A diferencia de search_term, no
+        depende de paginación ni de coincidencias parciales."""
+        return self.get(
+            f"users/sis_user_id:{sis_user_id}",
+            operation=operation or f"Buscar usuario por SIS_ID {sis_user_id}",
+        )
+
     def get(self, endpoint: str, params: Optional[dict] = None, operation: str = "") -> Optional[Any]:
         response = self._send("GET", endpoint, params=params)
         return self._handle_response(response, operation)
@@ -189,8 +221,15 @@ class CanvasClient:
         logger.error(f"DELETE falló ({operation}) {response.status_code}: {response.text}")
         return None
 
-    def paginate(self, endpoint: str, params: Optional[dict] = None, operation: str = "") -> Iterator[Any]:
-        """Itera sobre todas las páginas de un endpoint, devolviendo cada elemento."""
+    def paginate(self, endpoint: str, params: Optional[dict] = None, operation: str = "",
+                 strict: bool = True) -> Iterator[Any]:
+        """Itera sobre todas las páginas de un endpoint, devolviendo cada elemento.
+
+        Si una página intermedia falla, con strict=True (default) lanza
+        CanvasAPIError: un consumidor nunca debe confundir una lista parcial
+        con el conjunto completo (informes truncados en silencio). Con
+        strict=False se recupera el comportamiento anterior: detenerse y
+        devolver lo acumulado."""
         url = endpoint
         current_params = params
 
@@ -198,6 +237,11 @@ class CanvasClient:
             response = self._send("GET", url, params=current_params)
             data = self._handle_response(response, operation)
             if data is None:
+                if strict:
+                    raise CanvasAPIError(
+                        endpoint=url, status_code=response.status_code,
+                        body=response.text, operation=operation,
+                    )
                 return
 
             for item in data:
@@ -210,7 +254,7 @@ class CanvasClient:
                 url = None
 
     def _handle_response(self, response: requests.Response, operation: str = "") -> Optional[Any]:
-        if response.status_code == 200:
+        if 200 <= response.status_code < 300:
             try:
                 return response.json()
             except ValueError:
