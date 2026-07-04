@@ -1,44 +1,58 @@
 """
-Refactored Upload Courses Script - Canvas LMS Automation
+Cargue de contenidos de Aulas Máster a Canvas (v3, sobre canvas_toolkit).
+
+Pipeline: (curso nuevo desde plantilla | curso existente) → extraer ZIP →
+normalizar estructura de carpetas → subir archivos → detectar contenido
+interactivo → actualizar páginas → vincular PDFs a actividades.
+
+Insumos:
+- ZIP del aula: se busca en AULAS_MASTER_ZIP_DIR (variable de entorno);
+  por defecto, la carpeta Documentos del usuario actual.
+- Recursos del proceso (versionados junto a este script):
+  templates_aulasmaster.xlsx, GM_ESC562.xlsx, course_front.html.
 """
 
 import os
-import time
-import zipfile
-import requests
-import pandas as pd
-from colorama import Fore, init
 import re
-import unicodedata
-from colorama import Fore
-import zipfile
 import shutil
+import sys
+import time
+import unicodedata
+import zipfile
+from pathlib import Path
+
+import pandas as pd
+import requests
+from colorama import Fore, init
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from canvas_toolkit import CanvasClient, CanvasAPIError, config
 
 init(autoreset=True)
 
-ACCESS_TOKEN = os.getenv('ACCESS_TOKEN')
-API_URL = 'https://poli.instructure.com/api/v1/'
-ACCOUNT_ID = 1
+ACCOUNT_ID = int(config.CANVAS_ACCOUNT_ID)
 
-HEADERS = {
-    'Authorization': f'Bearer {ACCESS_TOKEN}',
-    "User-Agent": "Cargue de contenidos por Unidades/0.1.0"
-}
-
-# ---------------------- CONFIGURACIÓN DINÁMICA DEL ZIP ----------------------
-
-print(Fore.YELLOW + "\nIngrese el NOMBRE del archivo .ZIP (sin extensión):")
-nombre_zip = input("Nombre del archivo ZIP: ").strip()
-
-base_path = r'C:\Users\ceguzman\Documents'
-zip_file_path = os.path.join(base_path, f"{nombre_zip}.zip")
-temp_extract_folder = os.path.join(base_path, f"{nombre_zip}_temp")
-
-if not os.path.isfile(zip_file_path):
-    raise FileNotFoundError(Fore.RED + f"❌ No se encontró el archivo: {zip_file_path}")
+# Carpeta donde el operador deja el ZIP del aula. Configurable por entorno
+# para no depender de la máquina/usuario (antes: C:\Users\ceguzman\Documents).
+ZIP_DIR = Path(os.getenv("AULAS_MASTER_ZIP_DIR", str(Path.home() / "Documents")))
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 plantilla_excel_path = os.path.join(SCRIPT_DIR, 'templates_aulasmaster.xlsx')
+
+# Cliente compartido; se inicializa en main() (permite importar el módulo
+# sin token, p. ej. para pruebas de las funciones puras).
+client: CanvasClient = None
+
+
+def api(method, endpoint, **kwargs):
+    """Petición a Canvas vía CanvasClient (reintentos + backoff 429).
+    Lanza CanvasAPIError si la respuesta no es 2xx — equivalente al
+    raise_for_status() del código anterior."""
+    response = client.request(method, endpoint, **kwargs)
+    if not (200 <= response.status_code < 300):
+        raise CanvasAPIError(endpoint=endpoint, status_code=response.status_code,
+                             body=response.text)
+    return response
 
 # ---------------------- FUNCIONES ----------------------
 
@@ -106,7 +120,6 @@ def solicitar_course_id():
             print(Fore.RED + "❌ Por favor, ingrese un ID numérico válido")
 
 def crear_curso(nombre_curso):
-    url = f"{API_URL}accounts/{ACCOUNT_ID}/courses"
     data = {
         "course[name]": nombre_curso,
         "course[course_code]": nombre_curso,
@@ -114,32 +127,26 @@ def crear_curso(nombre_curso):
         "course[license]": "private",
         "enroll_me": True
     }
-    response = requests.post(url, headers=HEADERS, data=data)
-    response.raise_for_status()
+    response = api("POST", f"accounts/{ACCOUNT_ID}/courses", data=data)
     nuevo_curso = response.json()
     print(Fore.GREEN + f"✅ Curso creado: {nuevo_curso['name']} (ID: {nuevo_curso['id']})")
     return nuevo_curso['id']
 
 def copiar_contenido_plantilla(origen_id, destino_id):
-    url = f"{API_URL}courses/{destino_id}/content_migrations"
     json_data = {
         "migration_type": "course_copy_importer",
         "settings": {
             "source_course_id": int(origen_id)
         }
     }
-    response = requests.post(url, headers={**HEADERS, "Content-Type": "application/json"}, json=json_data)
-    response.raise_for_status()
+    response = api("POST", f"courses/{destino_id}/content_migrations", json=json_data)
     migration = response.json()
     print(Fore.YELLOW + f"📦 Copiando contenido desde plantilla (Migration ID: {migration['id']})")
     return migration['id']
 
 def esperar_migracion(course_id, migration_id):
-    url = f"{API_URL}courses/{course_id}/content_migrations/{migration_id}"
     while True:
-        response = requests.get(url, headers=HEADERS)
-        response.raise_for_status()
-        estado = response.json()
+        estado = api("GET", f"courses/{course_id}/content_migrations/{migration_id}").json()
         if estado['workflow_state'] == 'completed':
             print(Fore.GREEN + "✅ Migración completada.")
             break
@@ -454,30 +461,29 @@ def subir_archivo(course_id, full_path, relative_path):
         'on_duplicate': 'rename'
     }
 
-    init_upload_url = f'{API_URL}courses/{course_id}/files'
-    
     try:
-        # Paso 1: Inicializar la subida
-        response = requests.post(init_upload_url, headers=HEADERS, data=params, timeout=30)
-        
-        if response.status_code == 400:
-            print(Fore.RED + f"❌ Error 400 iniciando subida para {file_name}")
+        # Paso 1: Inicializar la subida (API Canvas, vía cliente con reintentos)
+        response = client.request("POST", f"courses/{course_id}/files", data=params)
+
+        if not (200 <= response.status_code < 300):
+            print(Fore.RED + f"❌ Error {response.status_code} iniciando subida para {file_name}")
             print(Fore.RED + f"   Respuesta: {response.text}")
             return None
-            
-        response.raise_for_status()
+
         upload_info = response.json()
 
         upload_url = upload_info['upload_url']
         upload_params = upload_info['upload_params']
 
-        # Paso 2: Subir el archivo
+        # Paso 2: Subir el archivo a la URL pre-firmada que entrega Canvas.
+        # Esta URL es externa al API (no lleva token), por eso va con
+        # requests directo y no por el CanvasClient.
         with open(full_path, 'rb') as f:
             files = {'file': (safe_file_name, f)}
             upload_response = requests.post(
-                upload_url, 
-                data=upload_params, 
-                files=files, 
+                upload_url,
+                data=upload_params,
+                files=files,
                 timeout=300  # 5 minutos para archivos grandes
             )
             
@@ -494,11 +500,10 @@ def subir_archivo(course_id, full_path, relative_path):
             print(Fore.CYAN + f'✅ Subido: {relative_path}')
             return file_info['id']
         else:
-            # Manejo de redirección 3xx
+            # Manejo de redirección 3xx (la confirmación sí es API Canvas)
             location = upload_response.headers.get('Location')
             if location:
-                confirm_response = requests.get(location, headers=HEADERS, timeout=30)
-                confirm_response.raise_for_status()
+                confirm_response = api("GET", location)
                 file_info = confirm_response.json()
                 print(Fore.CYAN + f'✅ Subido: {relative_path}')
                 return file_info['id']
@@ -543,9 +548,7 @@ def actualizar_pagina_con_iframe(course_id, page_url, file_id):
 </p>
 """
     data = {"wiki_page": {"body": html, "editing_roles": "teachers"}}
-    endpoint = f"{API_URL}courses/{course_id}/pages/{page_url}"
-    response = requests.put(endpoint, headers={**HEADERS, "Content-Type": "application/json"}, json=data)
-    response.raise_for_status()
+    api("PUT", f"courses/{course_id}/pages/{page_url}", json=data)
     print(Fore.GREEN + f"✅ Página '{page_url}' actualizada correctamente.")
 
 def actualizar_pagina_complementaria(course_id, page_url, file_id, unidad):
@@ -564,9 +567,7 @@ def actualizar_pagina_complementaria(course_id, page_url, file_id, unidad):
             data-api-returntype="File" /></span></a></p>
 """
     data = {"wiki_page": {"body": html, "editing_roles": "teachers"}}
-    endpoint = f"{API_URL}courses/{course_id}/pages/{page_url}"
-    response = requests.put(endpoint, headers={**HEADERS, "Content-Type": "application/json"}, json=data)
-    response.raise_for_status()
+    api("PUT", f"courses/{course_id}/pages/{page_url}", json=data)
     print(Fore.GREEN + f"✅ Página '{page_url}' actualizada correctamente.")
 
 def actualizar_pagina_material_trabajo(course_id, page_url, archivos_ids):
@@ -632,9 +633,7 @@ def actualizar_pagina_material_trabajo(course_id, page_url, archivos_ids):
     html_final = encabezado + contenido_botones
 
     data = {"wiki_page": {"body": html_final, "editing_roles": "teachers"}}
-    endpoint = f"{API_URL}courses/{course_id}/pages/{page_url}"
-    response = requests.put(endpoint, headers={**HEADERS, "Content-Type": "application/json"}, json=data)
-    response.raise_for_status()
+    api("PUT", f"courses/{course_id}/pages/{page_url}", json=data)
     print(Fore.GREEN + f"✅ Página '{page_url}' actualizada correctamente.")
 
 
@@ -679,9 +678,7 @@ def actualizar_front_del_curso(course_id, nombre_curso):
     html = reemplazar_modulo(html, "CIERRE", texto_cierre)
 
     data = {"wiki_page": {"body": html, "editing_roles": "teachers"}}
-    endpoint = f"{API_URL}courses/{course_id}/pages/front-del-curso"
-    response = requests.put(endpoint, headers={**HEADERS, "Content-Type": "application/json"}, json=data)
-    response.raise_for_status()
+    api("PUT", f"courses/{course_id}/pages/front-del-curso", json=data)
     print(Fore.GREEN + "✅ Página 'front-del-curso' actualizada correctamente.")
 
 
@@ -797,10 +794,9 @@ def crear_paginas_contenido_interactivo(course_id, contenido_interactivo):
                 }
             }
             
-            endpoint = f"{API_URL}courses/{course_id}/pages"
-            response = requests.post(endpoint, headers={**HEADERS, "Content-Type": "application/json"}, json=data)
-            
-            if response.status_code in [200, 201]:
+            response = client.request("POST", f"courses/{course_id}/pages", json=data)
+
+            if 200 <= response.status_code < 300:
                 pagina_info = response.json()
                 paginas_creadas[unidad].append({
                     'numero': numero,
@@ -843,9 +839,11 @@ def generar_boton_contenido_interactivo(course_id, pagina_info, numero_contenido
     return f"""<a class="toModal" title="{titulo}" href="https://poli.instructure.com/courses/{course_id}/pages/{url_pagina}" target="_blank" rel="noopener" data-api-endpoint="https://poli.instructure.com/api/v1/courses/{course_id}/pages/{url_pagina}" data-api-returntype="Page"><span class="iconos"><img id="20594" style="width: 185px;" src="https://imgact.poligran.edu.co/dise_Instruc_v1/{codigo_img}.png" alt="recurso interactivo" data-api-endpoint="https://imgact.poligran.edu.co/dise_Instruc_v1/{codigo_img}.png" data-api-returntype="File" /></span></a>"""
 
 
-def actualizar_material_fundamental(course_id, paginas_interactivas=None):
+def actualizar_material_fundamental(course_id, archivos_ids, paginas_interactivas=None):
     """
-    Actualiza las páginas de Material Fundamental incluyendo contenido interactivo
+    Actualiza las páginas de Material Fundamental incluyendo contenido interactivo.
+    (archivos_ids ahora es parámetro explícito; antes se usaba como global
+    implícita definida en el bloque __main__.)
     """
     encabezado_html = """
 <p><img id="22169" role="banner de página" src="https://imgact.poligran.edu.co/dise_Instruc_v1/cabezote_mat_fund.png" alt=""
@@ -1052,11 +1050,11 @@ def actualizar_material_fundamental(course_id, paginas_interactivas=None):
         cuerpo_html = "".join(contenido_html_parts)
 
         # Actualizar en Canvas
-        endpoint = f"{API_URL}courses/{course_id}/pages/unidad-{unidad}-material-fundamental"
         data = {"wiki_page": {"body": cuerpo_html, "editing_roles": "teachers"}}
-        response = requests.put(endpoint, headers={**HEADERS, "Content-Type": "application/json"}, json=data)
-        
-        if response.status_code == 200:
+        response = client.request(
+            "PUT", f"courses/{course_id}/pages/unidad-{unidad}-material-fundamental", json=data)
+
+        if 200 <= response.status_code < 300:
             print(Fore.GREEN + f"✅ Página unidad-{unidad}-material-fundamental actualizada correctamente.")
         else:
             print(Fore.RED + f"❌ Error actualizando página unidad-{unidad}-material-fundamental: {response.status_code}")
@@ -1140,7 +1138,7 @@ def procesar_contenido_interactivo_completo(course_id, archivos_ids):
     mostrar_resumen_contenido_interactivo(contenido_interactivo, paginas_creadas)
     
     # Paso 3: Actualizar páginas de Material Fundamental con los botones
-    actualizar_material_fundamental(course_id, paginas_creadas)
+    actualizar_material_fundamental(course_id, archivos_ids, paginas_creadas)
     
     print(Fore.MAGENTA + "\n" + "="*60)
     print(Fore.MAGENTA + "✅ PROCESAMIENTO COMPLETADO")
@@ -1148,11 +1146,7 @@ def procesar_contenido_interactivo_completo(course_id, archivos_ids):
     
     return paginas_creadas
 
-def vincular_pdfs_a_actividades(course_id, API_URL, HEADERS):
-    from colorama import Fore
-    import requests
-    import unicodedata
-    import re
+def vincular_pdfs_a_actividades(course_id):
 
     # 🔗 Mapeo mejorado para manejar archivos múltiples
     vinculos_pdf_actividad = {
@@ -1194,13 +1188,10 @@ def vincular_pdfs_a_actividades(course_id, API_URL, HEADERS):
         return None
 
     print(Fore.YELLOW + "📂 Obteniendo archivos del curso...")
-    files = []
-    url = f"{API_URL}courses/{course_id}/files?per_page=100"
-    while url:
-        response = requests.get(url, headers=HEADERS)
-        response.raise_for_status()
-        files.extend(response.json())
-        url = response.links.get('next', {}).get('url')
+    files = list(client.paginate(
+        f"courses/{course_id}/files", params={"per_page": 100},
+        operation=f"Archivos del curso {course_id}",
+    ))
 
     pdf_files = {
         f["display_name"]: f
@@ -1211,15 +1202,17 @@ def vincular_pdfs_a_actividades(course_id, API_URL, HEADERS):
     print(Fore.CYAN + f"\n🔍 Se encontraron {len(pdf_files)} PDF(s).")
 
     print(Fore.YELLOW + "📝 Obteniendo tareas del curso...")
-    response = requests.get(f"{API_URL}courses/{course_id}/assignments?per_page=100", headers=HEADERS)
-    response.raise_for_status()
-    assignments = response.json()
+    assignments = list(client.paginate(
+        f"courses/{course_id}/assignments", params={"per_page": 100},
+        operation=f"Actividades del curso {course_id}",
+    ))
     assignment_map = {a["name"]: a for a in assignments}
 
     print(Fore.YELLOW + "💬 Obteniendo foros del curso...")
-    response = requests.get(f"{API_URL}courses/{course_id}/discussion_topics?per_page=100", headers=HEADERS)
-    response.raise_for_status()
-    foros = response.json()
+    foros = list(client.paginate(
+        f"courses/{course_id}/discussion_topics", params={"per_page": 100},
+        operation=f"Foros del curso {course_id}",
+    ))
     foros_map = {f["title"]: f for f in foros}
 
     # Fragmento HTML decorativo
@@ -1288,10 +1281,9 @@ def vincular_pdfs_a_actividades(course_id, API_URL, HEADERS):
 
             if es_foro:
                 nueva_descripcion = f"{enlaces_html}<br><br>{actividad.get('message', '')}"
-                url_update = f"{API_URL}courses/{course_id}/discussion_topics/{actividad['id']}"
-                response = requests.put(url_update, headers=HEADERS, json={
-                    "message": nueva_descripcion
-                })
+                response = client.request(
+                    "PUT", f"courses/{course_id}/discussion_topics/{actividad['id']}",
+                    json={"message": nueva_descripcion})
             else:
                 descripcion_actual = actividad.get('description') or ''
 
@@ -1303,10 +1295,9 @@ def vincular_pdfs_a_actividades(course_id, API_URL, HEADERS):
 
                 # Nueva descripción con imagen al inicio y múltiples enlaces
                 nueva_descripcion = f"{img_html}\n<p>{enlaces_html}</p>\n<br>{descripcion_sin_img}"
-                url_update = f"{API_URL}courses/{course_id}/assignments/{actividad['id']}"
-                response = requests.put(url_update, headers=HEADERS, json={
-                    "assignment": {"description": nueva_descripcion}
-                })
+                response = client.request(
+                    "PUT", f"courses/{course_id}/assignments/{actividad['id']}",
+                    json={"assignment": {"description": nueva_descripcion}})
 
             if response.ok:
                 tipo = "foro" if es_foro else "tarea"
@@ -1492,18 +1483,53 @@ def actualizar_pagina_complementaria_multiple(course_id, page_url, archivos_list
     html += "</p>"
     
     data = {"wiki_page": {"body": html, "editing_roles": "teachers"}}
-    endpoint = f"{API_URL}courses/{course_id}/pages/{page_url}"
-    response = requests.put(endpoint, headers={**HEADERS, "Content-Type": "application/json"}, json=data)
-    response.raise_for_status()
+    api("PUT", f"courses/{course_id}/pages/{page_url}", json=data)
     print(Fore.GREEN + f"✅ Página '{page_url}' actualizada con {len(archivos_lista)} archivos complementarios.")
 
 
-# ---------------------- EJECUCIÓN PRINCIPAL MEJORADA ----------------------
-if __name__ == '__main__':
+# ---------------------- VALIDACIÓN PREVIA ----------------------
+
+def validar_recursos_del_proceso():
+    """Verifica ANTES de tocar Canvas que existan los recursos versionados
+    junto al script. Falla temprano con mensaje claro."""
+    faltantes = [
+        nombre for nombre in
+        ('templates_aulasmaster.xlsx', 'GM_ESC562.xlsx', 'course_front.html')
+        if not os.path.isfile(os.path.join(SCRIPT_DIR, nombre))
+    ]
+    if faltantes:
+        raise FileNotFoundError(
+            f"Recursos faltantes en {SCRIPT_DIR}: {', '.join(faltantes)}")
+
+
+def pedir_ruta_zip():
+    """Pide el nombre del ZIP y lo resuelve contra ZIP_DIR."""
+    print(Fore.WHITE + f"\n📁 Carpeta de ZIPs: {ZIP_DIR}")
+    print(Fore.WHITE + "   (configurable con la variable de entorno AULAS_MASTER_ZIP_DIR)")
+    print(Fore.YELLOW + "\nIngrese el NOMBRE del archivo .ZIP (sin extensión):")
+    nombre_zip = input("Nombre del archivo ZIP: ").strip()
+    zip_file_path = ZIP_DIR / f"{nombre_zip}.zip"
+    if not zip_file_path.is_file():
+        raise FileNotFoundError(f"No se encontró el archivo: {zip_file_path}")
+    return str(zip_file_path), str(ZIP_DIR / f"{nombre_zip}_temp")
+
+
+# ---------------------- EJECUCIÓN PRINCIPAL ----------------------
+
+def main():
+    global client
+
+    print(Fore.CYAN + "🚀 Iniciando proceso de creación de curso automatizado")
+    print("=" * 60)
+
+    if not config.validate():
+        sys.exit(1)
+    client = CanvasClient()
+
+    validar_recursos_del_proceso()
+    zip_file_path, temp_extract_folder = pedir_ruta_zip()
+
     try:
-        print(Fore.CYAN + "🚀 Iniciando proceso de creación de curso automatizado")
-        print("=" * 60)
-        
         # 1. Determinar opción de curso
         opcion_curso = solicitar_opcion_curso()
         
@@ -1539,19 +1565,29 @@ if __name__ == '__main__':
         total_archivos = sum(len(files) for _, _, files in os.walk(ruta_contenido))
         contador_archivos = 0
         
+        subidas_fallidas = []
         for root, _, files in os.walk(ruta_contenido):
             for file in files:
                 contador_archivos += 1
                 full_path = os.path.join(root, file)
                 relative_path = os.path.relpath(full_path, ruta_contenido).replace("\\", "/")
                 file_id = subir_archivo(nuevo_course_id, full_path, relative_path)
-                archivos_ids[relative_path] = file_id
-                
+                # Solo se registran subidas exitosas: un file_id None generaba
+                # después iframes/botones apuntando a "None".
+                if file_id is not None:
+                    archivos_ids[relative_path] = file_id
+                else:
+                    subidas_fallidas.append(relative_path)
+
                 # Mostrar progreso
                 porcentaje = (contador_archivos / total_archivos) * 100
                 print(Fore.CYAN + f"   Progreso: {contador_archivos}/{total_archivos} ({porcentaje:.1f}%)", end='\r')
-        
+
         print() # Nueva línea después del progreso
+        if subidas_fallidas:
+            print(Fore.RED + f"⚠ {len(subidas_fallidas)} archivo(s) NO se subieron:")
+            for ruta in subidas_fallidas:
+                print(Fore.RED + f"   • {ruta}")
 
         # 4. Generar reportes y validaciones
         generar_reporte_archivos(archivos_ids)
@@ -1602,12 +1638,12 @@ if __name__ == '__main__':
             print(Fore.CYAN + "ℹ Omitiendo actualización del front (curso existente)")
 
         # Páginas de 'material fundamental' por unidad (función mejorada)
-        actualizar_material_fundamental(nuevo_course_id, paginas_interactivas)
+        actualizar_material_fundamental(nuevo_course_id, archivos_ids, paginas_interactivas)
         print(Fore.GREEN + "✅ Material fundamental actualizado por unidades")
 
         # 8. Vincular PDFs a actividades (función mejorada)
         print(Fore.YELLOW + "\n🔗 Vinculando PDFs a actividades...")
-        vincular_pdfs_a_actividades(nuevo_course_id, API_URL, HEADERS)
+        vincular_pdfs_a_actividades(nuevo_course_id)
 
         # 9. Limpieza y resumen final
         print(Fore.YELLOW + "\n🧹 Limpiando archivos temporales...")
@@ -1629,14 +1665,27 @@ if __name__ == '__main__':
     except FileNotFoundError as e:
         print(Fore.RED + f'❌ Archivo no encontrado: {e}')
         print(Fore.YELLOW + "💡 Verificar rutas de archivos y nombres de carpetas")
+    except CanvasAPIError as e:
+        print(Fore.RED + f'❌ Error de la API de Canvas: {e}')
+        print(Fore.YELLOW + "💡 Verificar token de acceso, permisos y IDs")
+        if 'nuevo_course_id' in locals():
+            print(Fore.YELLOW + f"🔄 Curso parcialmente creado con ID: {nuevo_course_id}")
+            print(Fore.YELLOW + "   Puede continuar manualmente desde Canvas")
     except requests.RequestException as e:
         print(Fore.RED + f'❌ Error de conexión API: {e}')
         print(Fore.YELLOW + "💡 Verificar token de acceso y conectividad")
     except Exception as e:
         print(Fore.RED + f'❌ Error inesperado: {e}')
         print(Fore.YELLOW + "💡 Revisar logs para más detalles")
-        
+
         # Opcional: guardar estado para recuperación
         if 'nuevo_course_id' in locals():
             print(Fore.YELLOW + f"🔄 Curso parcialmente creado con ID: {nuevo_course_id}")
             print(Fore.YELLOW + "   Puede continuar manualmente desde Canvas")
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        print(Fore.YELLOW + "\n\n👋 Interrumpido por el usuario")

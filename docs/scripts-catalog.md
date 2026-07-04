@@ -195,55 +195,16 @@ Auditoría de actividades de Canvas LMS para uno o varios períodos. Consolida l
 
 ## 02c — Aulas Máster (Carga de Contenido)
 
-### `scripts/02_courses/03_aulas_master/run_upload.py` → `upload_aulamaster_refactored.py` `legacy`
+### `scripts/02_courses/03_aulas_master/script_cargue_contenidos.py` `canvas_toolkit`
 
-Sube contenido estructurado (plantillas HTML, materiales de trabajo, páginas) a cursos de Canvas. Arquitectura modular interna con managers separados por responsabilidad.
-
-| | |
-|---|---|
-| **Punto de entrada** | `run_upload.py` |
-| **Entrada de datos** | Configuración en `config/templates_config.py` |
-| **Salida** | Contenido cargado directamente en Canvas; log de progreso en consola |
-| **Estado** | Pendiente de migración a canvas_toolkit (managers usan `requests` directamente) |
-
----
-
-### `scripts/02_courses/03_aulas_master/script_cargue_contenidos.py` `legacy`
-
-Monolito completo para carga de contenido desde ZIP. Implementa el pipeline de 9 pasos: extracción → normalización de carpetas → subida de archivos → detección de contenido interactivo → actualización de páginas (presentación, cierre, complementarios, material de trabajo, front-del-curso, material fundamental) → vinculación de PDFs a actividades.
+Único punto de entrada del módulo. Pipeline completo de carga de contenido desde ZIP: extracción → normalización de carpetas → subida de archivos → detección de contenido interactivo → actualización de páginas (presentación, cierre, complementarios, material de trabajo, front-del-curso, material fundamental) → vinculación de PDFs a actividades.
 
 | | |
 |---|---|
-| **Entrada** | Nombre del ZIP en `C:\Users\ceguzman\Documents\` + selección interactiva de plantilla |
-| **Recursos** | `templates_aulasmaster.xlsx`, `GM_ESC562.xlsx`, `course_front.html` (en la misma carpeta) |
+| **Entrada** | Nombre del ZIP en la carpeta `AULAS_MASTER_ZIP_DIR` (variable de entorno; default: `~/Documents` del usuario actual) + selección interactiva de plantilla |
+| **Recursos** | `templates_aulasmaster.xlsx`, `GM_ESC562.xlsx`, `course_front.html` (versionados en la misma carpeta) |
 | **Salida** | Contenido cargado y páginas actualizadas en Canvas |
-| **Estado** | Referencia funcional más completa; pendiente de migración a canvas_toolkit |
-
-**Arquitectura interna:**
-
-```
-02_courses/03_aulas_master/
-├── run_upload.py                     # Punto de entrada (arquitectura modular)
-├── upload_aulamaster_refactored.py   # Orquestador principal
-├── script_cargue_contenidos.py       # Monolito v7 (pipeline completo)
-├── managers/
-│   ├── template_manager.py
-│   ├── course_upload_manager.py
-│   ├── file_structure_manager.py
-│   ├── content_migration_manager.py
-│   └── page_updater.py
-├── models/
-│   ├── course_template.py
-│   ├── file_structure.py
-│   └── upload_config.py
-├── config/
-│   └── templates_config.py
-├── local_utils/
-│   ├── file_utils.py
-│   ├── html_generator.py
-│   └── progress_tracker.py
-└── [recursos: templates_aulasmaster.xlsx, GM_ESC562.xlsx, course_front.html]
-```
+| **Nota** | El pipeline modular anterior (`run_upload.py`, `upload_aulamaster_refactored.py`, `managers/`, `models/`, `config/`, `local_utils/`) se eliminó en la v3: dependía de `utils.api_client` (borrado con `legacy/`) y duplicaba este script |
 
 ---
 
@@ -333,7 +294,7 @@ Copia la hoja "Estructura" de un Excel plantilla a múltiples archivos de planes
 | `02_courses/02_configuraciones` | ✅ Migrado |
 | `02_courses/05_content_links` | ✅ Migrado |
 | `04_activities/00_ampliación` | ✅ Migrado |
-| `02_courses/03_aulas_master` | Pendiente de migración a canvas_toolkit |
+| `02_courses/03_aulas_master` | ✅ Migrado (v3; pipeline modular eliminado) |
 | `04_activities/quizzes_&_question_banks` (auditoria_bancos.py) | ✅ Migrado |
 | `local/planes_de_estudio` | Sin API (local) |
 | `02_courses/04_plantilla` | ✅ Migrado |
