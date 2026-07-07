@@ -1,3 +1,17 @@
+"""
+Auditoría de cursos Canvas por período (solo lectura).
+
+Genera dos informes Excel complementarios:
+  - Nivel CURSO: actividades, ponderación, profesores, estudiantes
+    matriculados y verificación del conjunto SUBGRUPOS por curso.
+  - Nivel ACTIVIDAD: fechas (unlock/due/lock), ponderación y estado de
+    publicación de cada actividad.
+
+La aplicación masiva de fechas que este script tenía se retiró en la v3:
+esa responsabilidad vive en scripts/04_activities/assignments/
+fechas_actividades_periodos.py (con dry-run y registro de procesados).
+"""
+
 import os
 import sys
 import argparse
@@ -7,37 +21,15 @@ import logging
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from canvas_toolkit import CanvasClient
+from canvas_toolkit import CanvasClient, config
 
 # ---------------------- CONFIGURACIÓN Y LOGGING ----------------------
-def get_access_token():
-    token = os.getenv('ACCESS_TOKEN')
-    if not token:
-        logging.error("❌ ACCESS_TOKEN environment variable not set.")
-        sys.exit(1)
-    return token
-
 def setup_logging():
     logging.basicConfig(
         level=logging.INFO,
         format='%(asctime)s [%(levelname)s] %(message)s',
         handlers=[logging.StreamHandler()]
     )
-
-# ---------------------- CARGA DE ARCHIVO CSV ----------------------
-def cargar_archivo_csv(ruta):
-    """
-    Carga del archivo .CSV y validación de las columnas requeridas
-    """
-    logging.info(f"📂 Cargando archivo CSV desde: {ruta}")
-    if not os.path.exists(ruta):
-        raise FileNotFoundError(f"❌ La ruta especificada no existe: {ruta}")
-    df = pd.read_csv(ruta, sep=';', encoding='latin1')
-    columnas_requeridas = {'tipo', 'nombre', 'fecha_inicio', 'fecha_fin'}
-    if not columnas_requeridas.issubset(df.columns):
-        raise Exception(f"❌ El archivo no contiene las columnas requeridas: {columnas_requeridas}")
-    logging.info("✅ Archivo cargado correctamente.")
-    return df
 
 # ---------------------- GESTIÓN DE MÚLTIPLES PERÍODOS ----------------------
 def obtener_periodos_usuario():
@@ -212,20 +204,6 @@ class CanvasAPI:
 
     def obtener_actividades_canvas(self, course_id):
         return list(self.client.paginate(f"courses/{course_id}/assignments"))
-
-    def actualizar_fecha(self, course_id, actividad_canvas, fecha_inicio, fecha_fin):
-        payload = {
-            "assignment[unlock_at]": fecha_inicio,
-            "assignment[due_at]": fecha_fin,
-            "assignment[lock_at]": fecha_fin
-        }
-        result = self.client.put(
-            f"courses/{course_id}/assignments/{actividad_canvas['id']}",
-            data=payload
-        )
-        if result is None:
-            return False, "Error"
-        return True, "Modificada"
 
     def obtener_conjuntos_grupos(self, course_id):
         result = self.client.get(
@@ -893,138 +871,7 @@ def formatear_fecha(fecha_str):
     else:
         return 'No definida'
 
-# ---------------------- LÓGICA DE APLICACIÓN MULTI-PERÍODO ----------------------
-def aplicar_fechas_multiperiodo(api, cursos_por_periodo, actividades_df, filtro=None):
-    """
-    Aplica fechas a actividades en múltiples períodos
-    """
-    logging.info(f"🔄 Aplicando fechas a actividades en {len(cursos_por_periodo)} período(s)...")
-    
-    log_total = []
-    
-    for periodo_id, cursos_periodo in cursos_por_periodo.items():
-        logging.info(f"🎓 APLICANDO FECHAS EN PERÍODO {periodo_id}")
-        
-        for curso in cursos_periodo:
-            log_curso = aplicar_fechas_a_curso(api, curso['id'], actividades_df, curso['name'], filtro, periodo_id)
-            log_total.extend(log_curso)
-    
-    return log_total
-
-def aplicar_fechas_a_curso(api, course_id, actividades_df, nombre_curso=None, filtro=None, periodo_id=None):
-    actividades_canvas = api.obtener_actividades_canvas(course_id)
-    actividades_aplicadas = 0
-    log_curso = []
-
-    for _, act in actividades_df.iterrows():
-        if filtro:
-            if filtro['tipo'] == 'nombre' and filtro['valor'].lower() not in act['nombre'].lower():
-                continue
-            if filtro['tipo'] == 'tipo' and filtro['valor'].lower() != str(act.get('tipo', '')).lower():
-                continue
-
-        nombre = act['nombre'].strip().lower()
-        actividad_canvas = next(
-            (a for a in actividades_canvas if a.get('name') and a['name'].strip().lower() == nombre),
-            None
-        )
-
-        if actividad_canvas:
-            ok, mensaje = api.actualizar_fecha(
-                course_id,
-                actividad_canvas,
-                act['fecha_inicio'],
-                act['fecha_fin']
-            )
-            if ok:
-                actividades_aplicadas += 1
-                log_curso.append({
-                    "periodo_id": periodo_id,
-                    "curso_id": course_id,
-                    "curso_nombre": nombre_curso,
-                    "actividad": actividad_canvas['name'],
-                    "fecha_inicio": act['fecha_inicio'],
-                    "fecha_fin": act['fecha_fin']
-                })
-
-    if actividades_aplicadas > 0:
-        periodo_info = f" | Período: {periodo_id}" if periodo_id else ""
-        logging.info(f"\n📘 Curso: {course_id}" + (f" | {nombre_curso}" if nombre_curso else "") + periodo_info)
-        for linea in log_curso:
-            logging.info(f"  ✅ {linea['actividad']} => {linea['fecha_inicio']} - {linea['fecha_fin']}")
-        logging.info(f"🔢 Total actividades ajustadas en curso {course_id}: {actividades_aplicadas}")
-
-    return log_curso
-
-def aplicar_fechas_cursos_especificos_multiperiodo(api, cursos_por_periodo, ids_cursos, actividades_df, filtro=None):
-    """
-    Aplica fechas a cursos específicos que pueden estar en diferentes períodos
-    """
-    logging.info(f"🎯 Aplicando fechas a cursos específicos: {', '.join(ids_cursos)}")
-    
-    log_total = []
-    cursos_encontrados = []
-    cursos_no_encontrados = []
-    
-    # Buscar los cursos en todos los períodos
-    for curso_id in ids_cursos:
-        curso_encontrado = None
-        periodo_encontrado = None
-        
-        for periodo_id, cursos_periodo in cursos_por_periodo.items():
-            curso = next((c for c in cursos_periodo if str(c['id']) == curso_id), None)
-            if curso:
-                curso_encontrado = curso
-                periodo_encontrado = periodo_id
-                break
-        
-        if curso_encontrado:
-            cursos_encontrados.append({
-                'curso': curso_encontrado,
-                'periodo': periodo_encontrado,
-                'id': curso_id
-            })
-        else:
-            cursos_no_encontrados.append(curso_id)
-    
-    # Reportar cursos no encontrados
-    if cursos_no_encontrados:
-        logging.warning(f"⚠️ Cursos no encontrados en los períodos cargados: {', '.join(cursos_no_encontrados)}")
-    
-    # Aplicar fechas a los cursos encontrados
-    for item in cursos_encontrados:
-        curso = item['curso']
-        periodo_id = item['periodo']
-        logging.info(f"📘 Procesando curso {curso['id']} del período {periodo_id}")
-        
-        log_curso = aplicar_fechas_a_curso(
-            api, 
-            curso['id'], 
-            actividades_df, 
-            curso['name'], 
-            filtro, 
-            periodo_id
-        )
-        log_total.extend(log_curso)
-    
-    return log_total
-
-# ---------------------- FILTRO Y MENÚ MEJORADO ----------------------
-def definir_filtro():
-    print("\n🎯 ¿Desea aplicar un filtro a las actividades?")
-    print("1. Aplicar todas")
-    print("2. Filtrar por nombre (palabra clave)")
-    print("3. Filtrar por tipo")
-    opcion = input("Seleccione una opción (1-3): ").strip()
-    if opcion == "2":
-        palabra = input("🔍 Ingrese palabra clave (ej: Unidad 1): ").strip()
-        return {"tipo": "nombre", "valor": palabra}
-    elif opcion == "3":
-        tipo = input("🔍 Ingrese tipo de actividad (ej: foro, quiz, taller): ").strip()
-        return {"tipo": "tipo", "valor": tipo}
-    else:
-        return None
-
+# ---------------------- MENÚ ----------------------
 def mostrar_resumen_periodos(cursos_por_periodo):
     """
     Muestra un resumen de los períodos cargados
@@ -1038,113 +885,69 @@ def mostrar_resumen_periodos(cursos_por_periodo):
 
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'data', '02_courses', '00_auditoria')
 
-# ---------------------- FUNCIÓN PRINCIPAL MEJORADA ----------------------
+# ---------------------- FUNCIÓN PRINCIPAL ----------------------
 def main():
     setup_logging()
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    default_csv_path = os.path.join(script_dir, 'activitiesmaster.csv')
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-    parser = argparse.ArgumentParser(description="Canvas LMS - Actualización masiva de fechas de actividades (Multi-Período)")
-    parser.add_argument('--csv', type=str, required=False, default=default_csv_path, help='Ruta al archivo CSV de actividades')
-    parser.add_argument('--api_url', type=str, default='https://poli.instructure.com/api/v1/', help='URL base de la API de Canvas')
-    parser.add_argument('--account_id', type=int, default=1, help='ID de la cuenta Canvas')
+    parser = argparse.ArgumentParser(
+        description="Canvas LMS - Auditoría de cursos por período (informes nivel curso y nivel actividad)")
+    parser.add_argument('--account_id', type=int, default=int(config.CANVAS_ACCOUNT_ID),
+                        help='ID de la cuenta Canvas')
     args = parser.parse_args()
 
-    get_access_token()
-    api = CanvasAPI()
-
-    try:
-        actividades_df = cargar_archivo_csv(args.csv)
-    except Exception as e:
-        logging.error(e)
+    if not config.validate():
         sys.exit(1)
+    api = CanvasAPI()
 
     # Configuración inicial de períodos
     periodos_list = obtener_periodos_usuario()
     cursos_por_periodo = cargar_cursos_multiples_periodos(api, args.account_id, periodos_list)
-    
+
     # Verificar si se cargaron cursos
     total_cursos = sum(len(cursos) for cursos in cursos_por_periodo.values())
     if total_cursos == 0:
         logging.error("❌ No se encontraron cursos en los períodos especificados")
         sys.exit(1)
-    
+
     mostrar_resumen_periodos(cursos_por_periodo)
-    log_total = []
 
     while True:
-        print("\n🧭 MENÚ PRINCIPAL - GESTIÓN MULTI-PERÍODO")
-        print("1. Aplicar fechas a TODOS los cursos de TODOS los períodos")
-        print("2. Aplicar fechas a uno o más cursos específicos (IDs separados por coma)")
-        print("3. Aplicar fechas a TODOS los cursos de UN período específico")
-        print("4. Cambiar/Agregar períodos académicos")
-        print("5. Exportar log de cambios a Excel")
-        print("6. 📊 Generar informe de actividades (con opción de filtrar por IDs)")
-        print("7. 📅 Generar informe detallado de fechas y ponderaciones (con opción de filtrar por IDs)")
-        print("8. 📋 Ver resumen de períodos cargados")
-        print("9. Salir")
-        
-        opcion = input("Seleccione una opción (1-9): ").strip()
+        print("\n🧭 MENÚ — AUDITORÍA DE CURSOS")
+        print("1. 📊 Informe nivel CURSO (actividades, ponderación, profesores, estudiantes, SUBGRUPOS)")
+        print("2. 📅 Informe nivel ACTIVIDAD (fechas, ponderación y publicación por actividad)")
+        print("3. 🔄 Cambiar/Agregar períodos académicos")
+        print("4. 📋 Ver resumen de períodos cargados")
+        print("5. Salir")
+
+        opcion = input("Seleccione una opción (1-5): ").strip()
 
         if opcion == "1":
-            # Aplicar a todos los cursos de todos los períodos
-            print(f"\n🚀 Aplicando fechas a TODOS los cursos de TODOS los períodos ({total_cursos} cursos)")
-            confirmacion = input("¿Está seguro? (s/N): ").strip().lower()
-            if confirmacion == 's':
-                filtro = definir_filtro()
-                log_cambios = aplicar_fechas_multiperiodo(api, cursos_por_periodo, actividades_df, filtro)
-                log_total.extend(log_cambios)
-                print(f"✅ Proceso completado. Se realizaron {len(log_cambios)} cambios.")
-            else:
-                print("❌ Operación cancelada")
-                
+            try:
+                tipo_seleccion, ids_filtrar, cursos_filtrados = seleccionar_cursos_para_informe(cursos_por_periodo)
+                if tipo_seleccion:
+                    nombre_archivo = generar_informe_actividades_multiperiodo(
+                        api, cursos_filtrados, ids_filtrar)
+                    print(f"\n✅ Informe nivel curso generado: {nombre_archivo}")
+            except Exception as e:
+                logging.error(f"❌ Error al generar el informe: {str(e)}")
+
         elif opcion == "2":
-            # Aplicar a cursos específicos
-            ids_input = input("🔎 IDs de cursos separados por coma: ").strip()
-            ids = [i.strip() for i in ids_input.split(",") if i.strip().isdigit()]
-            if ids:
-                filtro = definir_filtro()
-                log_cambios = aplicar_fechas_cursos_especificos_multiperiodo(
-                    api, cursos_por_periodo, ids, actividades_df, filtro
-                )
-                log_total.extend(log_cambios)
-                print(f"✅ Proceso completado. Se realizaron {len(log_cambios)} cambios.")
-            else:
-                print("❌ No se ingresaron IDs válidos")
-                
+            try:
+                tipo_seleccion, ids_filtrar, cursos_filtrados = seleccionar_cursos_para_informe(cursos_por_periodo)
+                if tipo_seleccion:
+                    nombre_archivo = generar_informe_fechas_actividades_multiperiodo(
+                        api, cursos_filtrados, ids_filtrar)
+                    print(f"\n✅ Informe nivel actividad generado: {nombre_archivo}")
+            except Exception as e:
+                logging.error(f"❌ Error al generar el informe detallado: {str(e)}")
+
         elif opcion == "3":
-            # Aplicar a todos los cursos de un período específico
-            mostrar_resumen_periodos(cursos_por_periodo)
-            periodo_objetivo = input("\n🎓 Ingrese el ID del período objetivo: ").strip()
-            
-            if periodo_objetivo in cursos_por_periodo:
-                cursos_periodo = cursos_por_periodo[periodo_objetivo]
-                print(f"🚀 Aplicando fechas a todos los cursos del período {periodo_objetivo} ({len(cursos_periodo)} cursos)")
-                confirmacion = input("¿Está seguro? (s/N): ").strip().lower()
-                
-                if confirmacion == 's':
-                    filtro = definir_filtro()
-                    log_cambios = []
-                    for curso in cursos_periodo:
-                        log_curso = aplicar_fechas_a_curso(
-                            api, curso['id'], actividades_df, curso['name'], filtro, periodo_objetivo
-                        )
-                        log_cambios.extend(log_curso)
-                    log_total.extend(log_cambios)
-                    print(f"✅ Proceso completado. Se realizaron {len(log_cambios)} cambios.")
-                else:
-                    print("❌ Operación cancelada")
-            else:
-                print(f"❌ El período {periodo_objetivo} no está entre los períodos cargados")
-                
-        elif opcion == "4":
-            # Cambiar/Agregar períodos
             print("\n🔄 GESTIÓN DE PERÍODOS")
             print("1. Reemplazar períodos actuales")
             print("2. Agregar períodos adicionales")
             sub_opcion = input("Seleccione una opción (1-2): ").strip()
-            
+
             if sub_opcion == "1":
                 periodos_list = obtener_periodos_usuario()
                 cursos_por_periodo = cargar_cursos_multiples_periodos(api, args.account_id, periodos_list)
@@ -1153,80 +956,22 @@ def main():
             elif sub_opcion == "2":
                 nuevos_periodos = obtener_periodos_usuario()
                 nuevos_cursos = cargar_cursos_multiples_periodos(api, args.account_id, nuevos_periodos)
-                
-                # Combinar con los períodos existentes
                 for periodo_id, cursos in nuevos_cursos.items():
                     if periodo_id not in cursos_por_periodo:
                         cursos_por_periodo[periodo_id] = cursos
                         logging.info(f"➕ Período {periodo_id} agregado")
                     else:
                         logging.warning(f"⚠️ El período {periodo_id} ya estaba cargado, se mantiene el anterior")
-                
                 total_cursos = sum(len(cursos) for cursos in cursos_por_periodo.values())
                 mostrar_resumen_periodos(cursos_por_periodo)
-                
+
+        elif opcion == "4":
+            mostrar_resumen_periodos(cursos_por_periodo)
+
         elif opcion == "5":
-            # Exportar log
-            if not log_total:
-                logging.warning("⚠️ No hay datos para exportar aún.")
-            else:
-                df_log = pd.DataFrame(log_total)
-                timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-                periodos_str = '_'.join(list(cursos_por_periodo.keys()))
-                nombre_archivo = os.path.join(OUTPUT_DIR, f"log_actualizacion_multiperiodo_{periodos_str}_{timestamp}.xlsx")
-                df_log.to_excel(nombre_archivo, index=False)
-                logging.info(f"📤 Log exportado a {nombre_archivo}")
-                print(f"✅ Log de cambios exportado: {nombre_archivo}")
-                
-        elif opcion == "6":
-            # Generar informe de actividades CON OPCIÓN DE FILTRAR
-            if not cursos_por_periodo or total_cursos == 0:
-                logging.warning("⚠️ No hay cursos cargados. Primero configure los períodos académicos.")
-            else:
-                try:
-                    # Solicitar selección de cursos
-                    tipo_seleccion, ids_filtrar, cursos_filtrados = seleccionar_cursos_para_informe(cursos_por_periodo)
-                    
-                    if tipo_seleccion:
-                        nombre_archivo = generar_informe_actividades_multiperiodo(
-                            api, 
-                            cursos_filtrados, 
-                            ids_filtrar
-                        )
-                        print(f"\n✅ Informe de actividades generado exitosamente: {nombre_archivo}")
-                except Exception as e:
-                    logging.error(f"❌ Error al generar el informe: {str(e)}")
-                    
-        elif opcion == "7":
-            # Generar informe detallado de fechas y ponderaciones CON OPCIÓN DE FILTRAR
-            if not cursos_por_periodo or total_cursos == 0:
-                logging.warning("⚠️ No hay cursos cargados. Primero configure los períodos académicos.")
-            else:
-                try:
-                    # Solicitar selección de cursos
-                    tipo_seleccion, ids_filtrar, cursos_filtrados = seleccionar_cursos_para_informe(cursos_por_periodo)
-                    
-                    if tipo_seleccion:
-                        nombre_archivo = generar_informe_fechas_actividades_multiperiodo(
-                            api, 
-                            cursos_filtrados, 
-                            ids_filtrar
-                        )
-                        print(f"\n✅ Informe detallado generado exitosamente: {nombre_archivo}")
-                except Exception as e:
-                    logging.error(f"❌ Error al generar el informe detallado: {str(e)}")
-                    
-        elif opcion == "8":
-            # Ver resumen de períodos
-            if cursos_por_periodo:
-                mostrar_resumen_periodos(cursos_por_periodo)
-            else:
-                print("⚠️ No hay períodos cargados")
-                
-        elif opcion == "9":
             print("👋 Saliendo de la aplicación...")
             break
-            
+
         else:
             logging.error("❌ Opción inválida. Intente de nuevo.")
 

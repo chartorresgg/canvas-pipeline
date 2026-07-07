@@ -50,12 +50,13 @@ Crea cursos masivamente en Canvas y copia el contenido de un curso fuente (Bluep
 
 ### `scripts/02_courses/00_auditoria/06_auditoría_cursos.py` `canvas_toolkit`
 
-Genera un reporte de auditoría de cursos: configuración, visibilidad, funcionalidades habilitadas.
+Auditoría de cursos por período, **solo lectura**, con dos niveles de informe: nivel CURSO (actividades, ponderación, profesores, estudiantes matriculados, verificación de SUBGRUPOS) y nivel ACTIVIDAD (fechas unlock/due/lock, ponderación y publicación por actividad).
 
 | | |
 |---|---|
-| **Entrada** | CSV con IDs de cursos a auditar |
-| **Salida** | Reporte por consola / CSV |
+| **Entrada** | Uno o más `canvas_term_id` (interactivo); opción de filtrar por IDs de curso |
+| **Salida** | Excel multi-hoja en `data/02_courses/00_auditoria/` (con timestamp) |
+| **Nota v3** | La aplicación masiva de fechas que tenía este script se retiró; esa función vive en `fechas_actividades_periodos.py` |
 
 ---
 
@@ -189,6 +190,7 @@ Auditoría de actividades de Canvas LMS para uno o varios períodos. Consolida l
 | **Informe 1 — Ponderaciones** | Total actividades y `points_possible` por curso; Top-10; cursos sin actividades |
 | **Informe 2 — Fechas** | `unlock_at / due_at / lock_at` por actividad; hoja "Próximas 30 días"; hoja "Sin fechas" |
 | **Informe 3 — Multi-período** | Comparativa consolidada entre todos los períodos cargados |
+| **Informe 4 — Bancos** | Bancos de preguntas por curso: cantidad, preguntas totales, promedio por banco, Top-20, cursos sin bancos (absorbe las métricas de `auditoria_bancos.py`) |
 | **Salida** | Excel en `data/04_activities/informes/` |
 
 ---

@@ -2,14 +2,17 @@
 """
 Auditoría de actividades de Canvas LMS por período.
 
-Genera tres tipos de informe Excel:
+Genera cuatro tipos de informe Excel:
   1. Ponderaciones  — total actividades y points_possible por curso,
                       top-10, cursos sin actividades.
   2. Fechas         — unlock_at / due_at / lock_at por actividad;
                       hojas "próximas 30 días" y "sin fechas asignadas".
   3. Multi-período  — comparativa consolidada entre períodos cargados.
+  4. Bancos         — bancos de preguntas por curso: cantidad, preguntas
+                      totales, promedio por banco, cursos sin bancos, top-20.
 
-Consolida la reportería de: actividades_fechasv3.py y fechas_v4.py.
+Consolida la reportería de: actividades_fechasv3.py, fechas_v4.py y las
+métricas de bancos de auditoria_bancos.py.
 Fuente de datos: API Canvas paginada vía canvas_toolkit.
 """
 
@@ -345,6 +348,123 @@ def generar_informe_multiperiodo(client: CanvasClient,
     return path
 
 
+# ── Informe 4: Bancos de preguntas ───────────────────────────────────────────
+
+def _metricas_bancos_curso(client: CanvasClient, course_id: int) -> dict:
+    """Bancos del curso con conteo de preguntas por banco (paginado)."""
+    bancos = list(client.paginate(
+        f"courses/{course_id}/question_banks",
+        params={"per_page": 100},
+        operation=f"Bancos de preguntas del curso {course_id}",
+    ))
+    detalle = []
+    total_preguntas = 0
+    for banco in bancos:
+        cantidad = sum(1 for _ in client.paginate(
+            f"courses/{course_id}/question_banks/{banco['id']}/questions",
+            params={"per_page": 100},
+            operation=f"Preguntas del banco {banco['id']} (curso {course_id})",
+        ))
+        total_preguntas += cantidad
+        detalle.append(f"{banco.get('title', 'Sin nombre')} ({cantidad} preg.)")
+    return {
+        "total_bancos": len(bancos),
+        "total_preguntas": total_preguntas,
+        "promedio_por_banco": round(total_preguntas / len(bancos), 2) if bancos else 0.0,
+        "detalle": " | ".join(detalle) if detalle else "Sin bancos",
+    }
+
+
+def generar_informe_bancos(client: CanvasClient,
+                            cursos_por_periodo: dict[str, list[dict]]) -> Path:
+    """
+    Por cada curso: cantidad de bancos, preguntas totales y promedio por banco.
+    Hojas: Detalle_Cursos, Resumen, Top_20_Bancos, Cursos_Sin_Bancos, Errores.
+    Nota: cuenta las preguntas banco por banco — es el informe más lento.
+    """
+    titulo("🗂️  Generando informe de bancos de preguntas...")
+    filas: list[dict] = []
+    errores: list[dict] = []
+
+    for term_id, cursos in cursos_por_periodo.items():
+        barra = tqdm(cursos, desc=f"  Período {term_id}", unit="curso",
+                     bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}", colour="cyan")
+        for curso in barra:
+            try:
+                metricas = _metricas_bancos_curso(client, curso["id"])
+            except Exception as e:
+                errores.append({
+                    "Periodo_ID": term_id, "Curso_ID": curso["id"],
+                    "Curso_Nombre": curso.get("name", ""), "Error": str(e),
+                })
+                continue
+            filas.append({
+                "Periodo_ID":              term_id,
+                "Curso_ID":                curso["id"],
+                "Curso_Nombre":            curso.get("name", ""),
+                "Curso_Codigo":            curso.get("course_code", ""),
+                "SIS_Course_ID":           curso.get("sis_course_id", ""),
+                "Total_Bancos":            metricas["total_bancos"],
+                "Total_Preguntas":         metricas["total_preguntas"],
+                "Promedio_Preguntas_Banco": metricas["promedio_por_banco"],
+                "Detalle_Bancos":          metricas["detalle"],
+                "Estado_Curso":            curso.get("workflow_state", ""),
+            })
+        barra.close()
+
+    df = pd.DataFrame(filas)
+    periodos_str = "_".join(cursos_por_periodo.keys())
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    path = OUTPUT_DIR / f"informe_bancos_{periodos_str}_{generate_timestamp()}.xlsx"
+
+    with pd.ExcelWriter(path, engine="openpyxl") as writer:
+        df.to_excel(writer, sheet_name="Detalle_Cursos", index=False)
+
+        total_bancos = int(df["Total_Bancos"].sum()) if not df.empty else 0
+        total_preguntas = int(df["Total_Preguntas"].sum()) if not df.empty else 0
+        pd.DataFrame({
+            "Métrica": [
+                "Períodos", "Total Cursos", "Total Bancos", "Total Preguntas",
+                "Promedio Bancos por Curso", "Promedio Preguntas por Curso",
+                "Promedio Preguntas por Banco", "Cursos sin Bancos",
+                "Cursos con Error",
+            ],
+            "Valor": [
+                periodos_str,
+                len(df),
+                total_bancos,
+                total_preguntas,
+                round(df["Total_Bancos"].mean(), 2) if not df.empty else 0,
+                round(df["Total_Preguntas"].mean(), 2) if not df.empty else 0,
+                round(total_preguntas / total_bancos, 2) if total_bancos else 0,
+                int((df["Total_Bancos"] == 0).sum()) if not df.empty else 0,
+                len(errores),
+            ],
+        }).to_excel(writer, sheet_name="Resumen", index=False)
+
+        if not df.empty:
+            df.nlargest(20, "Total_Bancos")[
+                ["Periodo_ID", "Curso_Nombre", "Curso_Codigo", "Total_Bancos",
+                 "Total_Preguntas", "Promedio_Preguntas_Banco", "Detalle_Bancos"]
+            ].to_excel(writer, sheet_name="Top_20_Bancos", index=False)
+
+            sin_bancos = df[df["Total_Bancos"] == 0][
+                ["Periodo_ID", "Curso_Nombre", "Curso_Codigo", "SIS_Course_ID", "Estado_Curso"]
+            ]
+            if not sin_bancos.empty:
+                sin_bancos.to_excel(writer, sheet_name="Cursos_Sin_Bancos", index=False)
+
+        if errores:
+            pd.DataFrame(errores).to_excel(writer, sheet_name="Errores", index=False)
+
+    print(Fore.GREEN + f"\n✅ Reporte: {path}")
+    print(Fore.WHITE + f"   Cursos procesados: {len(df)}  ·  Bancos: {int(df['Total_Bancos'].sum()) if not df.empty else 0}"
+                       f"  ·  Preguntas: {int(df['Total_Preguntas'].sum()) if not df.empty else 0}")
+    if errores:
+        print(Fore.YELLOW + f"   ⚠️  Cursos con error: {len(errores)} (ver hoja Errores)")
+    return path
+
+
 # ── Menú interactivo ──────────────────────────────────────────────────────────
 
 def _pedir_periodos() -> list[str]:
@@ -389,10 +509,11 @@ def main():
         print(Fore.WHITE + "  1) 📊 Informe de ponderaciones y actividades")
         print(Fore.WHITE + "  2) 📅 Informe detallado de fechas")
         print(Fore.WHITE + "  3) 🌐 Informe comparativo multi-período")
-        print(Fore.WHITE + "  4) 🔄 Cambiar períodos")
-        print(Fore.WHITE + "  5) 🚪 Salir")
+        print(Fore.WHITE + "  4) 🗂️  Informe de bancos de preguntas (lento: cuenta pregunta por banco)")
+        print(Fore.WHITE + "  5) 🔄 Cambiar períodos")
+        print(Fore.WHITE + "  6) 🚪 Salir")
 
-        opcion = input(Fore.YELLOW + "\nElige una opción [1-5]: " + Style.RESET_ALL).strip()
+        opcion = input(Fore.YELLOW + "\nElige una opción [1-6]: " + Style.RESET_ALL).strip()
 
         if opcion == "1":
             generar_informe_ponderaciones(client, cursos_por_periodo)
@@ -401,14 +522,16 @@ def main():
         elif opcion == "3":
             generar_informe_multiperiodo(client, cursos_por_periodo)
         elif opcion == "4":
+            generar_informe_bancos(client, cursos_por_periodo)
+        elif opcion == "5":
             periodos_list = _pedir_periodos()
             cursos_por_periodo = _cargar_periodos(client, periodos_list)
             total_cursos = sum(len(c) for c in cursos_por_periodo.values())
-        elif opcion == "5":
+        elif opcion == "6":
             print(Fore.YELLOW + "\n👋 Hasta pronto.")
             break
         else:
-            print(Fore.RED + "❌ Opción inválida, elige entre 1 y 5.")
+            print(Fore.RED + "❌ Opción inválida, elige entre 1 y 6.")
 
 
 if __name__ == "__main__":
