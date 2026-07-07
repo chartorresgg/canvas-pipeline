@@ -121,28 +121,44 @@ Script `12_historial_usuario/00_historial_usuario.py` para auditar la actividad 
 
 ---
 
-## Estado actual (junio 2026)
+## Fase 7 — Auditoría técnica y arquitectura v3 (julio 2026)
+
+**Commits:** `cba8ff7` → `51e77fc`
+
+**Detonante:** una auditoría completa del código (`docs/auditoria_2026-07.md`) encontró bugs críticos (imports rotos por el hack de `sys.path`, crashes garantizados, informes truncados en silencio por `paginate`, rechazo de respuestas 201 que institucionalizó el bypass del cliente con `_send`) y duplicación masiva (~2 500 líneas dobles entre las dos auditorías). La respuesta fue la arquitectura v3 (`docs/arquitectura_v3.md`), cuyo principio es: la v2 ya tiene la forma correcta; la v3 endurece el toolkit y elimina las fallas silenciosas, sin frameworks ni dependencias nuevas.
+
+**Lo que se hizo:**
+
+- **Paquete instalable** (`cba8ff7`): `pyproject.toml` + `pip install -e .` — mata el hack de `sys.path.insert(parents[N])` que ya había roto 5 scripts.
+- **Toolkit v3** (`7e59291`): excepción `CanvasAPIError` (endpoint, status, cuerpo); `_handle_response` acepta 200–299 (un 201 ya no es "error"); `paginate()` estricto que lanza en vez de truncar en silencio; método público `request()` (reemplaza `_send`); `get_by_sis_user_id()` (lookup exacto en vez de `search_term` paginado); `get_logger` escribe en `logs/` (no en el cwd); nuevo módulo `cli.py` con las utilidades de consola copiadas ≥3 veces entre scripts.
+- **Suite de pruebas inicial** (`13f4a31`): 34 pruebas (unittest + mocks) para cliente, cli, io_utils y aulas_master — `tests/` deja de estar vacío.
+- **Fixes críticos en scripts** (`10e1a00`): crash de `contenido_pages`, imports rotos, `None.lower()` en `nota_actividad`, informes con timestamp (ya no se sobrescriben), overrides paginados, `forums`/`questions` migrados del `session` crudo al cliente con reintentos.
+- **aulas_master** (`5750162`): se retiró el pipeline modular muerto (dependía de `utils/` eliminado) y el monolito `script_cargue_contenidos.py` se migró a `canvas_toolkit` con ruta de ZIP configurable.
+- **Consolidación de auditorías** (`7ccd355`): `06_auditoría_cursos.py` pasó a solo lectura (la aplicación de fechas vive en `fechas_actividades_periodos.py`) y `01_informe_actividades.py` absorbió las métricas de bancos de `auditoria_bancos.py` (Informe 4).
+
+**Decisión de fondo:** el patrón de los scripts "segunda generación" (dry-run, validación previa, confirmación, reporte Excel por fila, salida con timestamp) se volvió el **estándar obligatorio** para todo script que mute Canvas.
+
+---
+
+## Estado actual (julio 2026)
 
 | Área | Estado |
 |---|---|
-| `canvas_toolkit` | Estable, en uso activo |
-| Scripts de matriculación | Migrados a `canvas_toolkit` |
-| Scripts de historial | Migrados a `canvas_toolkit` |
-| Scripts de cursos | Migración en progreso |
-| Scripts de fechas | Migración en progreso |
-| Scripts restantes | Legacy, aún en `utils/` |
-| Tests unitarios | Pendiente |
-| Documentación técnica | Este documento + `arquitectura.md` |
+| `canvas_toolkit` | v3.0.0 — empaquetado, instalable, con errores explícitos y paginación estricta |
+| Migración a `canvas_toolkit` | **Completa** — `legacy/` y `utils/` eliminados |
+| Tests unitarios | 34 pruebas, todas pasan (`python -m unittest discover -s tests`) |
+| Consolidación de auditorías | Hecha en código; falta validar el Informe 4 de bancos y retirar `auditoria_bancos.py` |
+| Documentación técnica | Este documento + `arquitectura.md` + `auditoria_2026-07.md` + `arquitectura_v3.md` + `estado_proyecto_2026-07-07.md` |
 
 ---
 
 ## Próximos pasos
 
-1. **Migrar los scripts restantes a `canvas_toolkit`** — especialmente `04_activities_dates/` y `02_courses_pregradopresencial/`.
-2. **Eliminar `utils/` legacy** una vez completada la migración.
-3. **Agregar pruebas unitarias** para `canvas_toolkit` (al menos para el manejo de throttling y la paginación).
-4. **Script de supletorios** (`11_supletorios/`) — ampliar funcionalidad.
-5. **Nuevos scripts detectados en staging:**
-   - `scripts/01_massive_enrollment/00_docentes/` — matriculación de docentes.
-   - `scripts/02_courses_pregradopresencial/00_courses.py` — creación de cursos refactorizada.
-   - `scripts/06_getcourses/07_fechas_por_periodo.py` — consulta de fechas por período.
+Ver el detalle en `docs/estado_proyecto_2026-07-07.md` (§6). En resumen:
+
+1. **Validar el Informe 4 de bancos** contra un período real y **retirar `auditoria_bancos.py`** (~85 % duplicado de la auditoría de cursos).
+2. **Decisiones de arquitectura abiertas** (requieren al dueño):
+   - `task=delete` en desmatriculación (borrado irreversible de matrícula + calificaciones): ¿cambiar a `conclude` o documentar como intencional?
+   - Mover la plantilla de `fechas_actividades_periodos.py` fuera de `Downloads/` a una ruta configurable por variable de entorno.
+   - Refactor de `ampliacion_actividades.py` (1 727 líneas), el mayor monolito restante.
+3. **Deuda menor**: dry-run retroactivo en scripts viejos que mutan, unificar los tres esquemas de logging, `UnicodeEncodeError` de emojis en consola cp1252, invocar `validate_token()` al arrancar los scripts.

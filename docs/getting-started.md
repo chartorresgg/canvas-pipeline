@@ -50,7 +50,10 @@ Deberías ver `(.venv)` al inicio del prompt cuando el entorno está activo.
 
 ```bash
 pip install -r requirements.txt
+pip install -e .
 ```
+
+El segundo comando instala `canvas_toolkit` en modo editable dentro del venv: `from canvas_toolkit import ...` funciona desde cualquier script, a cualquier profundidad de carpeta y desde cualquier directorio de trabajo (sin hacks de `sys.path`).
 
 Dependencias principales:
 
@@ -115,14 +118,15 @@ Verificar que el valor en `.env` sea correcto y que el token no haya expirado.
 
 ## 6. Estructura de salida de reportes
 
-Los scripts guardan sus reportes en `data/<nombre_carpeta_script>/`. Esta carpeta se crea automáticamente. Por ejemplo, un script en `scripts/01_massive_enrollment/` guarda sus reportes en `data/01_massive_enrollment/`.
+Los scripts guardan sus reportes bajo `data/`, en una subcarpeta que refleja el dominio del script. La carpeta se crea automáticamente y los nombres de archivo incluyen timestamp (las corridas no se sobrescriben entre sí).
 
 ```
 data/
-├── 01_massive_enrollment/
-│   └── reporte_matriculaciones_20260626_143000.xlsx
-├── 04_activities_dates/
-│   └── reporte_fechas_20260626_160000.xlsx
+├── 01_enrollments/
+│   └── reporte_matriculaciones_20260707_143000.xlsx
+├── 04_activities/
+│   └── informes/
+│       └── informe_fechas_20260707_160000.xlsx
 └── ...
 ```
 
@@ -134,7 +138,7 @@ Todos los scripts se ejecutan desde la raíz del proyecto con el entorno virtual
 
 ```bash
 # Desde la raíz del proyecto
-python scripts/01_massive_enrollment/00_enrollment.py
+python scripts/03_users/01_enrollments/00_enrollment.py
 ```
 
 Cada script tiene al inicio de su código la configuración de entrada (ruta del archivo Excel, IDs, etc.). Leer los comentarios iniciales de cada script antes de ejecutarlo.
@@ -143,7 +147,7 @@ Cada script tiene al inicio de su código la configuración de entrada (ruta del
 
 ## 8. Logs
 
-Cada ejecución genera un archivo `.log` en la carpeta desde donde se ejecuta el script, con formato:
+Cada ejecución genera un archivo `.log` en `logs/` en la raíz del proyecto (independiente del directorio desde donde se ejecute el script), con formato:
 
 ```
 2026-06-26 14:30:00 | INFO     | Iniciando proceso de matriculación...
@@ -176,11 +180,24 @@ Configurar el intérprete de Python apuntando al entorno virtual:
 
 ---
 
+## 10. Ejecutar las pruebas
+
+```bash
+python -m unittest discover -s tests
+```
+
+> **Nota (Windows):** la consola cp1252 no soporta los emojis de la salida de algunos módulos y 3 pruebas fallan con `UnicodeEncodeError`. Ejecutar con UTF-8:
+> ```powershell
+> $env:PYTHONIOENCODING = "utf-8"; python -m unittest discover -s tests
+> ```
+
+---
+
 ## Solución de problemas comunes
 
 | Problema | Causa probable | Solución |
 |---|---|---|
-| `ModuleNotFoundError: canvas_toolkit` | Ejecutando desde fuera de la raíz | Ejecutar siempre desde la raíz del proyecto |
+| `ModuleNotFoundError: canvas_toolkit` | Falta la instalación editable | `pip install -e .` desde la raíz con el venv activo |
 | `Token inválido (401)` | Token expirado o mal copiado | Regenerar token en Canvas y actualizar `.env` |
 | `403 + Rate Limit` | Demasiadas requests seguidas | El cliente reintenta automáticamente; si persiste, reducir el lote |
 | `FileNotFoundError` al leer Excel | Ruta relativa incorrecta | Usar ruta absoluta o ejecutar desde la raíz |

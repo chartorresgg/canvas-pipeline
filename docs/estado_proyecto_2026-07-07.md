@@ -94,7 +94,7 @@ En buen estado general. La dupla `auditoria_2026-07.md` + `arquitectura_v3.md` e
 1. **Cerrar la consolidación en curso** (§3): validar Informe 4, retirar `auditoria_bancos.py`, commitear.
 2. **`git push`** de los 7 commits pendientes.
 3. **Fix del entorno de pruebas**: `UnicodeEncodeError` cp1252/emojis.
-4. **Actualizar `historial_desarrollo.md` y `README.md`** con la fase v3.
+4. ~~**Actualizar `historial_desarrollo.md` y `README.md`** con la fase v3.~~ ✅ Hecho el mismo día (también `arquitectura.md` y `getting-started.md`).
 
 ### Decisiones de arquitectura abiertas (requieren al dueño)
 

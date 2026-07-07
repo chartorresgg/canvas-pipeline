@@ -2,19 +2,18 @@
 
 ## Visión general
 
-El proyecto sigue una arquitectura en capas: una librería central (`canvas_toolkit`) que abstrae la comunicación con la API, modelos de datos, controladores de negocio, y scripts operativos por dominio. El objetivo es que cada script nuevo consuma `canvas_toolkit` en lugar de reimplementar autenticación, reintentos o logging.
+El proyecto sigue una arquitectura de dos capas: una librería central (`canvas_toolkit`, instalable con `pip install -e .`) que abstrae la comunicación con la API, y scripts operativos delgados organizados por dominio. Cada script consume `canvas_toolkit` en lugar de reimplementar autenticación, reintentos, paginación o logging.
+
+> Las capas `models/` y `controllers/` de la arquitectura MVC original se retiraron junto con el código legacy: resultaron demasiado abstractas para tareas operativas concretas (ver `historial_desarrollo.md`, Fase 1).
 
 ```
-┌─────────────────────────────────────────┐
-│             Scripts operativos          │  scripts/XX_dominio/
-├─────────────────────────────────────────┤
-│            Controladores                │  controllers/
-├─────────────────────────────────────────┤
-│             Modelos de datos            │  models/
-├─────────────────────────────────────────┤
-│           canvas_toolkit                │  canvas_toolkit/
-│  client · config · cache · logging · io │
-└─────────────────────────────────────────┘
+┌─────────────────────────────────────────────────┐
+│              Scripts operativos                 │  scripts/<dominio>/
+│  dry-run · validación previa · reporte Excel    │
+├─────────────────────────────────────────────────┤
+│               canvas_toolkit                    │  canvas_toolkit/
+│  client · config · cache · logging · io · cli   │
+└─────────────────────────────────────────────────┘
               │
               ▼
         Canvas LMS API REST
@@ -36,19 +35,27 @@ Cliente HTTP sobre `requests.Session` con:
 - **Detección de throttling** — Canvas señaliza rate-limiting con `429` o con `403` + header `X-Rate-Limit-Remaining`. El cliente distingue un 403 de permisos (sin header) de un 403 de cuota (con header) y reintenta correctamente.
 - **Advertencia de cuota baja** — cuando `X-Rate-Limit-Remaining` cae bajo 200 puntos, emite un warning en el log antes de que Canvas empiece a rechazar requests.
 - **Resumen de consumo** — al terminar la ejecución, loguea el total de `X-Request-Cost` acumulado.
-- **Paginación automática** — `client.paginate(endpoint)` itera sobre todas las páginas siguiendo los headers `Link` de Canvas.
+- **Aceptación de 2xx** (v3) — cualquier respuesta 200–299 es éxito; un `201 Created` ya no se registra como error (antes obligaba a los scripts a saltarse la capa pública).
+- **Paginación estricta** (v3) — `client.paginate(endpoint)` itera todas las páginas siguiendo los headers `Link` de Canvas y **lanza `CanvasAPIError` si una página intermedia falla**: nunca devuelve resultados parciales en silencio (con `strict=False` se recupera el comportamiento tolerante).
+- **Errores explícitos** (v3) — `CanvasAPIError` transporta endpoint, status HTTP y cuerpo de la respuesta.
+- **`request(method, endpoint, **kwargs)`** (v3) — método público que devuelve el `Response` crudo, para los casos que necesitan el status o los headers (reemplaza los usos del método privado `_send`).
+- **`get_by_sis_user_id(sis_id)`** (v3) — lookup exacto vía `users/sis_user_id:{id}`, en lugar del `search_term` paginado que solo traía la primera página.
 
 ```python
-from canvas_toolkit import CanvasClient
+from canvas_toolkit import CanvasClient, CanvasAPIError
 
 client = CanvasClient()
 client.validate_token()                        # verifica credenciales
 curso  = client.get("courses/12345")           # GET → dict o None
-result = client.post("courses", data={...})    # POST
+result = client.post("courses", data={...})    # POST (acepta 200–299)
 result = client.put("courses/12345", data={})  # PUT
+user   = client.get_by_sis_user_id("100012345")
 
-for item in client.paginate("courses/12345/enrollments"):
-    ...  # itera automáticamente todas las páginas
+try:
+    for item in client.paginate("courses/12345/enrollments"):
+        ...  # itera automáticamente todas las páginas
+except CanvasAPIError as e:
+    ...  # una página falló: el resultado parcial NO se entrega como completo
 ```
 
 ### `Config` (`config.py`)
@@ -66,7 +73,7 @@ config.validate()          # True/False — imprime error si falta el token
 
 ### `get_logger` (`logging_setup.py`)
 
-Crea un logger con salida simultánea a consola y a archivo rotativo (`<name>.log`). Si el logger ya existe (misma sesión), lo reutiliza sin duplicar handlers.
+Crea un logger con salida simultánea a consola y a archivo rotativo (`logs/<name>.log` en la raíz del proyecto — antes escribía en el cwd, lo que regaba archivos `.log` por el repo). Si el logger ya existe (misma sesión), lo reutiliza sin duplicar handlers.
 
 ```python
 from canvas_toolkit import get_logger
@@ -106,57 +113,54 @@ Utilidades de I/O para scripts que leen Excel/CSV como entrada y generan reporte
 | `save_csv(data, path, encoding?)` | Guarda a CSV |
 | `clean_dataframe(df)` | Elimina filas/columnas vacías, limpia espacios |
 | `validate_columns(df, required)` | Retorna columnas faltantes |
-| `generate_timestamp()` | `"20260626_143000"` |
+| `generate_timestamp()` | `"20260707_143000"` |
+| `find_project_root(start?)` | Raíz del proyecto (donde vive `.env`/`pyproject.toml`) |
 | `get_output_dir(script_file)` | `data/<carpeta_script>/` desde la raíz del proyecto |
 | `backup_file(path)` | Copia con timestamp antes de sobreescribir |
 
 `get_output_dir(__file__)` resuelve la ruta correctamente sin importar desde dónde se ejecute el script.
 
----
+### `cli` (`cli.py`) — utilidades de consola compartidas (v3)
 
-## Modelos (`models/`)
+Consolida lo que antes estaba copiado ≥3 veces entre scripts. Nada más entra aquí sin cumplir esa regla.
 
-Representaciones de entidades Canvas como dataclasses con type hints. No hacen llamadas a la API directamente; reciben los datos ya parseados.
-
-| Módulo | Entidad |
+| Función | Uso |
 |---|---|
-| `models/assignment.py` | Tareas y entregas |
-| `models/discussion.py` | Foros y discusiones |
-| `models/enrollment.py` | Matriculaciones |
-| `models/user.py` | Usuarios |
-
----
-
-## Controladores (`controllers/`)
-
-Orquestan operaciones usando los modelos y `canvas_toolkit`. Contienen la lógica de negocio: validaciones, operaciones en lote, manejo de errores de nivel de proceso.
-
-| Módulo | Responsabilidad |
-|---|---|
-| `controllers/enrollment_controller.py` | Matriculación/desmatriculación masiva |
-| `controllers/discussion_controller.py` | Gestión de foros |
+| `titulo(texto)` | Banner de sección en consola |
+| `preguntar_modo()` | Selector dry-run / ejecución real con confirmación |
+| `pedir_periodos()` | Captura y validación de IDs de término |
+| `listar_cursos_por_termino(client, term_id, account_id?)` | Cursos de un término, paginados |
+| `a_fecha_local(iso)` / `formatear_fecha(iso)` | Conversión ISO-UTC → hora Colombia en un solo lugar |
+| `extraer_nombre_curso(nombre)` | Regla institucional: lo que sigue al último `/` |
 
 ---
 
 ## Scripts operativos (`scripts/`)
 
-Cada subcarpeta es un dominio de negocio independiente. Los scripts leen un archivo de entrada (Excel/CSV), llaman a la API de Canvas via `canvas_toolkit`, y generan un reporte en `data/<carpeta>/`.
+Cada subcarpeta es un dominio de negocio independiente. Los scripts leen un archivo de entrada (Excel/CSV) o piden parámetros por consola, llaman a la API de Canvas vía `canvas_toolkit`, y generan un reporte Excel con timestamp bajo `data/`.
 
 | Carpeta | Dominio |
 |---|---|
-| `00_forums_basicsciences/` | Foros de Ciencias Básicas |
-| `01_massive_enrollment/` | Matriculación masiva de estudiantes y docentes |
-| `02_courses_pregradopresencial/` | Creación de cursos pregrado presencial |
-| `03_clear_activities_dates/` | Limpieza de fechas de actividades |
-| `04_activities_dates/` | Actualización de fechas (incluyendo ampliaciones individuales) |
-| `04_upload_courses/` | Carga masiva de cursos desde Excel |
-| `06_getcourses/` | Consultas de cursos y fechas por período |
-| `07_planes_de_estudio/` | Gestión de planes de estudio |
-| `08_notas/` | Gestión de notas y calificaciones |
-| `09_question_banks/` | Bancos de preguntas |
-| `10_duplicar_cursos/` | Duplicación de cursos |
-| `11_supletorios/` | Configuración de supletorios |
-| `12_historial_usuario/` | Historial de acciones y diagnóstico de usuarios |
+| `02_courses/00_auditoria/` | Auditoría de configuración de cursos (solo lectura) |
+| `02_courses/01_pregrado_presencial/` | Creación masiva de cursos pregrado |
+| `02_courses/02_configuraciones/` | Publicación y asignación de sub-cuentas |
+| `02_courses/03_aulas_master/` | Carga de contenido a cursos (aulas máster) |
+| `02_courses/04_plantilla/` | Creación de cursos desde plantilla |
+| `02_courses/05_content_links/` | Auditoría de enlaces y páginas HTML |
+| `02_courses/duplicacion/` | Duplicación masiva de cursos |
+| `03_users/00_history_user/` | Historial de accesos y diagnóstico por usuario |
+| `03_users/01_enrollments/` | Matriculación masiva de estudiantes y docentes |
+| `03_users/02_profile/` | Perfil de usuario |
+| `03_users/03_course_users/` | Exportación de usuarios por curso |
+| `04_activities/assignments/` | Fechas, ampliaciones e informes de actividades |
+| `04_activities/discussions/` | Auditoría y gestión de foros |
+| `04_activities/quizzes_&_question_banks/` | Bancos de preguntas y cuestionarios |
+| `06_notas/` | Notas y calificaciones |
+| `local/planes_de_estudio/` | Planes de estudio (sin API Canvas) |
+
+### Estándar de script v3
+
+Todo script que **muta** Canvas debe tener: (1) modo dry-run, (2) validación previa de existencia, (3) confirmación explícita, (4) reporte Excel con resultado por fila, (5) salida con timestamp bajo `data/` vía `get_output_dir`. Los de solo lectura: (4) y (5). Los scripts de "segunda generación" (`00_enrollment`, `01_enrollment_docentes`, `00_courses`, `fechas_actividades_periodos`, `00_historial_usuario`, `01_informe_actividades`) son la referencia del patrón.
 
 ---
 
@@ -198,12 +202,11 @@ Canvas impone límites de tasa de API. El `CanvasClient` los gestiona automátic
 
 ---
 
-## Estado de migración
+## Empaquetado y pruebas
 
-Los scripts en `scripts/` están en proceso de migración a `canvas_toolkit`. Los scripts que aún están en `utils/` (legacy) siguen funcionando pero serán migrados gradualmente.
-
-- `canvas_toolkit` — arquitectura actual, todos los scripts nuevos deben usarla.
-- `utils/` — legacy, no agregar código nuevo aquí.
+- `canvas_toolkit` está empaquetado (`pyproject.toml`, v3.0.0) y se instala en modo editable: `pip install -e .`. Esto eliminó el hack histórico de `sys.path.insert(parents[N])` en los scripts.
+- La migración a `canvas_toolkit` está **completa**: la carpeta `legacy/` y el módulo `utils/` fueron eliminados; todos los scripts operativos consumen el toolkit.
+- `tests/` contiene la suite unitaria (unittest + mocks, sin dependencias nuevas): cliente HTTP (2xx, throttling, paginación estricta), `cli`, `io_utils` y aulas_master. Ejecutar con `python -m unittest discover -s tests`.
 
 ---
 
