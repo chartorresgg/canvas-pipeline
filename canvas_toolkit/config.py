@@ -1,6 +1,7 @@
 """Configuración centralizada para los scripts de automatización de Canvas."""
 
 import os
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -8,6 +9,13 @@ from dotenv import load_dotenv
 # variables de entorno ya definidas en el sistema.
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(_PROJECT_ROOT / ".env")
+
+# Empaquetado como .exe (PyInstaller): __file__ vive dentro del bundle
+# temporal, no junto al ejecutable, así que el .env de la carpeta del
+# proyecto nunca existe ahí. Se busca además un .env junto al propio
+# ejecutable, sin pisar variables ya cargadas arriba.
+if getattr(sys, "frozen", False):
+    load_dotenv(Path(sys.executable).resolve().parent / ".env")
 
 
 class Config:

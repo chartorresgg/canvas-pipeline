@@ -18,6 +18,7 @@ Requisitos:
 - Variable de entorno ACCESS_TOKEN configurada
 """
 
+import getpass
 import os
 import sys
 import time
@@ -28,33 +29,46 @@ import pandas as pd
 from colorama import Fore, Style, init
 from tqdm import tqdm
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+# La consola de Windows por defecto (cp1252/cp850) no puede codificar los
+# emojis usados en los mensajes; se fuerza UTF-8 para que no truene fuera de
+# una terminal ya configurada en UTF-8 (p.ej. al ejecutar el .exe empaquetado).
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+# Empaquetado como .exe (PyInstaller), canvas_toolkit ya viaja embebido en el
+# bundle y no hace falta (ni es válido) tocar sys.path con rutas del repo.
+FROZEN = getattr(sys, "frozen", False)
+if not FROZEN:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from canvas_toolkit import config, CanvasClient, CanvasAPIError
 from canvas_toolkit.io_utils import load_excel, validate_columns, generate_timestamp, save_excel
 
 init(autoreset=True)
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = SCRIPT_DIR.parents[3]
-OUTPUT_DIR = PROJECT_ROOT / "data" / "01_massive_enrollment" / "00_docentes"
+# En modo .exe, todo (script, Excel, terms.csv, reportes) vive junto al
+# ejecutable; en modo fuente, junto al .py dentro del repo.
+SCRIPT_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 
-# El Excel/CSV de origen viven en el repositorio de trabajo compartido (OneDrive),
-# donde el equipo los diligencia directamente -- el script lee de ahí para no
-# depender de una copia manual dentro del repo de código. La ruta es
-# configurable vía variable de entorno por si cambia el usuario/equipo.
-DOCENTES_SOURCE_DIR = Path(os.getenv(
-    "DOCENTES_SOURCE_DIR",
-    r"C:\Users\Charlie\OneDrive - Politécnico Grancolombiano (1)\Repositorio\Ambientes de Aprendizaje"
-    r"\2 - Procesos del área\18 - Automatización de Procesos\00_matriculaciones\00_docentes",
-))
-EXCEL_FILE = DOCENTES_SOURCE_DIR / "Matriculación de docentes en Canvas.xlsx"
+if FROZEN:
+    OUTPUT_DIR = SCRIPT_DIR / "resultados"
+else:
+    PROJECT_ROOT = SCRIPT_DIR.parents[3]
+    OUTPUT_DIR = PROJECT_ROOT / "data" / "01_massive_enrollment" / "00_docentes"
+
+# El Excel/CSV de origen viven en la misma carpeta que este script (o que el
+# .exe). La ruta es configurable vía variable de entorno por si cambia la
+# ubicación.
+DOCENTES_SOURCE_DIR = Path(os.getenv("DOCENTES_SOURCE_DIR", str(SCRIPT_DIR)))
+EXCEL_FILE = DOCENTES_SOURCE_DIR / "data_docentes.xlsx"
 TERMS_FILE = DOCENTES_SOURCE_DIR / "terms.csv"
 SHEET_NAME = "Docentes"
 TEACHER_ROLE_ID = 4
 ACCOUNT_ID = 1
 
 REQUIRED_COLUMNS = ["Matricular", "PERIODO", "PARTE PERIODO", "NRC", "PIDM"]
+ESTADO_COLUMN = "ESTADO DE MATRICULACIÓN EN CANVAS"
 
 BAR = "─" * 60
 
@@ -67,7 +81,7 @@ def titulo(texto: str) -> None:
 
 def cargar_terms(terms_file: Path) -> Dict[str, int]:
     """Carga terms.csv y devuelve un dict term_id -> canvas_term_id."""
-    df = pd.read_csv(terms_file, sep=";", encoding="utf-8")
+    df = pd.read_csv(terms_file, encoding="utf-8")
     mapping: Dict[str, int] = {}
     for _, row in df.iterrows():
         term_id = row.get("term_id")
@@ -263,7 +277,17 @@ class DocenteEnrollmentProcessor:
     # ── Procesamiento por fila ──────────────────────────────────────────
 
     def _procesar_fila(self, fila: int, row, results: Dict[str, Any]) -> None:
-        action, periodo, parte_periodo, nrc, pidm = self._parse_row(row)
+        action, periodo, parte_periodo, nrc, pidm, estado_actual = self._parse_row(row)
+
+        if estado_actual:
+            results["already_processed"] += 1
+            results["processed_operations"].append({
+                "row": fila, "action": "—", "pidm": pidm, "nrc": nrc, "periodo": f"{periodo}-{parte_periodo}",
+                "canvas_term_id": None, "course_id": None, "user_id": None,
+                "success": None, "error": None,
+            })
+            tqdm.write(Fore.WHITE + f"➖ Fila {fila}: ya tiene estado '{estado_actual}' — se omite")
+            return
 
         if action is None:
             results["skipped_rows"] += 1
@@ -347,12 +371,15 @@ class DocenteEnrollmentProcessor:
         nrc = str(row.get("NRC", "")).strip()
         pidm = str(row.get("PIDM", "")).strip()
 
+        estado_raw = row.get(ESTADO_COLUMN)
+        estado_actual = "" if pd.isna(estado_raw) else str(estado_raw).strip()
+
         # pandas puede leer enteros como float (ej. "202630.0"); se normaliza
         periodo = periodo[:-2] if periodo.endswith(".0") else periodo
         nrc = nrc[:-2] if nrc.endswith(".0") else nrc
         pidm = pidm[:-2] if pidm.endswith(".0") else pidm
 
-        return action, periodo, parte_periodo, nrc, pidm
+        return action, periodo, parte_periodo, nrc, pidm, estado_actual
 
     def _process_with_retries(self, action: int, course_id: int, user_id: int) -> Tuple[bool, Optional[str]]:
         for attempt in range(self.max_retries):
@@ -388,6 +415,7 @@ class DocenteEnrollmentProcessor:
             "failed_enrollments": 0,
             "failed_unenrollments": 0,
             "skipped_rows": 0,
+            "already_processed": 0,
             "errors": [],
             "processed_operations": [],
         }
@@ -410,6 +438,7 @@ class DocenteEnrollmentProcessor:
         fila_resumen("❌", "Matriculaciones fallidas", results["failed_enrollments"], Fore.RED)
         fila_resumen("❌", "Desmatriculaciones fallidas", results["failed_unenrollments"], Fore.RED)
         fila_resumen("⚠️ ", "Filas omitidas", omitidas, Fore.YELLOW)
+        fila_resumen("➖", "Ya matriculadas/procesadas", results["already_processed"], Fore.WHITE)
 
         if total:
             pct_exito = (exitosas / total) * 100
@@ -451,7 +480,7 @@ class DocenteEnrollmentProcessor:
                 "Canvas_Term_ID": op["canvas_term_id"],
                 "Course_ID": op["course_id"],
                 "User_ID": op["user_id"],
-                "Resultado": "Éxito" if op["success"] else "Fallo",
+                "Resultado": "Omitido" if op["success"] is None else ("Éxito" if op["success"] else "Fallo"),
                 "Simulado": "Sí" if op.get("simulado") else "No",
                 "Error": op.get("error") or "",
             } for op in results["processed_operations"]]
@@ -459,6 +488,31 @@ class DocenteEnrollmentProcessor:
             save_excel(data, output_file, sheet_name="Resultados")
         except Exception as e:
             print(Fore.RED + f"❌ Error al guardar reporte de Excel: {e}")
+
+
+def solicitar_token_si_falta() -> None:
+    """Si no hay token de Canvas en el entorno/.env, lo pide por consola
+    (oculto, como una contraseña) y opcionalmente lo guarda en el .env
+    de la carpeta del ejecutable para no volver a pedirlo."""
+    if config.get_access_token():
+        return
+
+    print(Fore.YELLOW + "\nNo se encontró un token de acceso a Canvas configurado.")
+    token = getpass.getpass(
+        Fore.YELLOW + "Pega tu token de acceso a Canvas (no se mostrará en pantalla): " + Style.RESET_ALL
+    ).strip()
+    if not token:
+        return
+
+    os.environ["ACCESS_TOKEN"] = token
+
+    if FROZEN:
+        guardar = input(Fore.YELLOW + "¿Guardar este token en .env para no pedirlo la próxima vez? (s/n): "
+                                       + Style.RESET_ALL).strip().lower()
+        if guardar in ("s", "si", "sí", "y", "yes"):
+            env_file = SCRIPT_DIR / ".env"
+            env_file.write_text(f"ACCESS_TOKEN={token}\n", encoding="utf-8")
+            print(Fore.GREEN + f"Token guardado en {env_file}")
 
 
 def preguntar_modo() -> bool:
@@ -485,6 +539,7 @@ def main():
     print(Fore.CYAN + Style.BRIGHT + "\n🎓 Canvas LMS — Matriculación Masiva de Docentes")
     print(Fore.CYAN + BAR)
 
+    solicitar_token_si_falta()
     dry_run = preguntar_modo()
 
     processor = DocenteEnrollmentProcessor(max_retries=3, dry_run=dry_run)
@@ -498,3 +553,6 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         print(Fore.YELLOW + "\n\n👋 Interrumpido por el usuario")
+    finally:
+        if FROZEN:
+            input(Fore.WHITE + "\nPresiona Enter para salir...")
