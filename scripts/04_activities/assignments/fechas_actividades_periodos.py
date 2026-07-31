@@ -9,16 +9,16 @@ aplicado fechas todavía) usando un registro local por término, sin tener
 que releer curso por curso en cada corrida -- solo UNA llamada paginada
 para listar los cursos del término, comparada contra el registro.
 
-Fuentes (solo lectura, nunca se modifican):
-- Plantilla de actividades: Downloads/Calendario de actividades - Oferta
-  Académica.xlsx (hojas "Pregrado" y "Posgrado"). Cada hoja tiene actividades
-  de ejemplo ya fechadas para un periodo de referencia que inicia clases el
-  2026-05-05; el offset de cada actividad respecto a esa fecha es lo que se
-  reproyecta sobre el periodo real.
-- Periodos: Ambientes de Aprendizaje BI/Canvas Data/terms_power_bi.csv,
-  columna "ID TERM CANVAS" (= canvas_term_id), de donde se obtiene el nivel
-  de estudio (Pregrado/Posgrado, decide qué hoja usar) y la fecha real de
-  inicio/fin de clases del periodo (reemplaza el ancla 2026-05-05).
+Fuentes (solo lectura, nunca se modifican). Por defecto ambas viven junto a
+este script; se pueden reubicar con la variable de entorno FECHAS_SOURCE_DIR:
+- Plantilla de actividades: "Calendario de actividades - Oferta Académica
+  Virtual.xlsx". Cada hoja tiene actividades de ejemplo ya fechadas para un
+  periodo de referencia que inicia clases el 2026-05-05; el offset de cada
+  actividad respecto a esa fecha es lo que se reproyecta sobre el periodo real.
+- Periodos: terms_power_bi.csv, columna "ID TERM CANVAS" (= canvas_term_id),
+  de donde se obtiene el nivel de estudio (Pregrado/Posgrado, decide qué hoja
+  usar) y la fecha real de inicio/fin de clases del periodo (reemplaza el
+  ancla 2026-05-05).
 
 Nota: se ignora la columna MODELO INSTRUCCIONAL de la plantilla -- se aplica
 la misma lista de actividades a todos los cursos del término, sin distinguir
@@ -29,6 +29,7 @@ Requisitos:
 - Variable de entorno ACCESS_TOKEN configurada
 """
 
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -56,18 +57,14 @@ def titulo(texto: str) -> None:
     print(Fore.CYAN + Style.BRIGHT + texto)
     print(Fore.CYAN + BAR)
 
-# Fecha de inicio de clases de referencia usada en la plantilla de Excel:
-# todas las fechas de ejemplo (Pregrado y Posgrado) están calculadas a
-# partir de este día. El offset de cada actividad se mide contra él.
-ANCLA_PLANTILLA = datetime(2026, 5, 5)
+# Los dos insumos viven por defecto junto a este script. Se puede apuntar a
+# otra carpeta con la variable de entorno FECHAS_SOURCE_DIR (mismo patrón que
+# DOCENTES_SOURCE_DIR en 01_enrollment_docentes.py).
+SCRIPT_DIR = Path(__file__).resolve().parent
+FECHAS_SOURCE_DIR = Path(os.getenv("FECHAS_SOURCE_DIR", str(SCRIPT_DIR)))
 
-PLANTILLA_FILE = Path(
-    r"C:\Users\Charlie\Downloads\Calendario de actividades - Oferta Académica Virtual.xlsx"
-)
-TERMS_POWER_BI_FILE = Path(
-    r"C:\Users\Charlie\OneDrive - Politécnico Grancolombiano (1)\Ambientes de Aprendizaje BI"
-    r"\Canvas Data\terms_power_bi.csv"
-)
+PLANTILLA_FILE = FECHAS_SOURCE_DIR / "Calendario de actividades - Oferta Académica Virtual.xlsx"
+TERMS_POWER_BI_FILE = FECHAS_SOURCE_DIR / "terms_power_bi.csv"
 
 MODELOS_EXCLUIDOS: set = set()
 
@@ -100,12 +97,33 @@ def _hoja_para_nivel(nivel_estudio: str) -> str:
     raise ValueError(f"Nivel de estudio no soportado: '{nivel_estudio}' (se esperaba Pregrado/Posgrado)")
 
 
+def _es_marcador_bloque(nombre: Any, modelo: Any) -> Optional[str]:
+    """Si la fila es un título de bloque, devuelve 'segundo' o 'transversal';
+    si es una fila normal, devuelve None.
+
+    Las dos hojas marcan los bloques de forma distinta, así que se revisan
+    ambas columnas: Pregrado los pone en MODELO ('2° BLOQUE' / 'BLOQUE
+    TRANSVERSAL') y Posgrado en el nombre ('ACTIVIDADES DE SEGUNDO BLOQUE' /
+    'ACTIVIDADES DE BLOQUE TRANSVERSAL')."""
+    for campo in (str(nombre).strip().lower(), str(modelo).strip().lower()):
+        if "bloque transversal" in campo:
+            return "transversal"
+        if "segundo bloque" in campo or campo in ("2° bloque", "2 bloque"):
+            return "segundo"
+    return None
+
+
 def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLANTILLA_FILE,
                                   semanas_periodo: int = 8) -> List[ActividadPlantilla]:
     """Carga la hoja Pregrado/Posgrado y devuelve las actividades como
-    offsets relativos al ancla de la plantilla (2026-05-05).
+    offsets relativos al inicio de clases de referencia de esa hoja.
 
-    Para Posgrado la hoja tiene tres bloques separados por filas de título:
+    El ancla no es una constante fija: se deriva de la propia hoja (la
+    actividad más temprana, llevada a su martes de referencia), de modo que
+    si se actualiza el periodo base de la plantilla el cálculo sigue siendo
+    correcto. Pregrado arranca 2026-05-05 y Posgrado 2026-09-22, por ejemplo.
+
+    Cada hoja tiene tres bloques separados por filas de título:
       - Bloque 1 (semanas 1-8): siempre se incluye.
       - Segundo bloque (duplicado para otro periodo): siempre se ignora.
       - Bloque transversal (semanas 1-16): se incluye solo si semanas_periodo >= 16.
@@ -122,33 +140,28 @@ def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLAN
         col_nombre, col_tipo, col_modelo = "NOMBRE DE LA ACTIVIDAD", "TIPO DE ACTIVIDAD", "MODELO INSTRUCCIONAL"
         col_inicio, col_fin = "INICIO", "FIN"
 
-    MARCADOR_SEGUNDO_BLOQUE = "actividades de segundo bloque"
-    MARCADOR_TRANSVERSAL    = "actividades de bloque transversal"
-
     bloque_actual = "primero"  # "primero" | "segundo" | "transversal"
 
-    actividades: List[ActividadPlantilla] = []
+    # Primer paso: recolectar las actividades incluidas con sus fechas
+    # absolutas. El ancla se calcula después, a partir de la más temprana.
+    crudas = []  # (tipo, nombre, inicio, fin)
     vistos = set()
 
     for _, row in df.iterrows():
-        modelo = str(row.get(col_modelo, "")).strip().lower()
-        if modelo in MODELOS_EXCLUIDOS:
-            continue
-
         nombre = row.get(col_nombre)
         tipo = row.get(col_tipo)
         inicio = row.get(col_inicio)
         fin = row.get(col_fin)
+        modelo = row.get(col_modelo)
 
-        # Detectar filas de título de bloque
-        if not pd.isna(nombre):
-            nombre_str = str(nombre).strip().lower()
-            if nombre_str == MARCADOR_SEGUNDO_BLOQUE:
-                bloque_actual = "segundo"
-                continue
-            if nombre_str == MARCADOR_TRANSVERSAL:
-                bloque_actual = "transversal"
-                continue
+        if str(modelo).strip().lower() in MODELOS_EXCLUIDOS:
+            continue
+
+        # Detectar filas de título de bloque (en cualquiera de las dos hojas)
+        marcador = _es_marcador_bloque(nombre, modelo)
+        if marcador:
+            bloque_actual = marcador
+            continue
 
         # Ignorar siempre el segundo bloque (duplicado de otro periodo)
         if bloque_actual == "segundo":
@@ -161,6 +174,7 @@ def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLAN
         if pd.isna(nombre) or pd.isna(tipo) or pd.isna(inicio) or pd.isna(fin):
             continue
 
+        # Saltar filas de encabezado repetidas dentro de la hoja
         if str(inicio).strip().upper() == col_inicio.upper():
             continue
 
@@ -172,20 +186,26 @@ def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLAN
         inicio = pd.to_datetime(inicio).normalize()
         fin = pd.to_datetime(fin).normalize()
 
-        offset_inicio = inicio - ANCLA_PLANTILLA
-        offset_fin = fin - ANCLA_PLANTILLA
-
-        clave = (tipo, nombre, offset_inicio, offset_fin)
+        clave = (tipo, nombre, inicio, fin)
         if clave in vistos:
             continue
         vistos.add(clave)
+        crudas.append((tipo, nombre, inicio, fin))
 
-        actividades.append(ActividadPlantilla(
+    if not crudas:
+        return []
+
+    # El ancla de la plantilla = martes de la semana 1 de su periodo de
+    # referencia, tomado como la actividad más temprana llevada a su martes.
+    ancla = _martes_de_referencia(min(inicio for _, _, inicio, _ in crudas))
+
+    return [
+        ActividadPlantilla(
             tipo=tipo, nombre=nombre,
-            offset_inicio=offset_inicio, offset_fin=offset_fin,
-        ))
-
-    return actividades
+            offset_inicio=inicio - ancla, offset_fin=fin - ancla,
+        )
+        for tipo, nombre, inicio, fin in crudas
+    ]
 
 
 # ── Resolución de periodo ────────────────────────────────────────────────
