@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from canvas_toolkit import config, CanvasClient
-from canvas_toolkit.io_utils import get_output_dir
+from canvas_toolkit.io_utils import find_project_root
 
 init(autoreset=True)
 
@@ -85,6 +85,9 @@ class CanvasForumManager:
         self.resultados: List[Dict] = []
         self.df_cursos = None
         self.course_ids: List[int] = []
+        # Se activa al primer 403 leyendo rúbricas, para no repetir la
+        # llamada (y el error) en cada foro de cada curso.
+        self._rubric_read_forbidden = False
 
         self.actividades_deseadas = [
             "Foro: Desarrollo del trabajo - Escenarios 3, 4 y 5",
@@ -200,23 +203,36 @@ class CanvasForumManager:
         NO de la RubricAssociation — por eso PUT /rubric_associations/:id con
         ese valor devuelve 404.
 
-        GET /courses/:course_id/rubrics/:rubric_id?include[]=associations
-        requiere permisos de gestión de rúbricas (403 con un token de
-        profesor/TA normal), así que en su lugar listamos las asociaciones
-        del curso:
+        OJO: GET /courses/:course_id/rubric_associations NO existe en la API
+        de Canvas (ese recurso solo tiene POST/PUT/DELETE); usarlo devolvía la
+        página HTML 404 completa por cada curso. La vía de lectura es:
 
-            GET /courses/:course_id/rubric_associations
+            GET /courses/:course_id/rubrics/:rubric_id?include[]=associations
 
-        y filtramos por la rúbrica y el assignment buscados.
+        que trae la rúbrica con sus asociaciones. Leer rúbricas requiere el
+        permiso de gestión de rúbricas: si el token no lo tiene (403), se
+        avisa una sola vez, se deja de intentar y la Opción 7 lo reportará
+        por foro.
         """
-        if not rubric_id:
+        if not rubric_id or self._rubric_read_forbidden:
             return None
 
-        associations = self.client.get(
-            f"courses/{course_id}/rubric_associations",
-            operation=f"Asociaciones de rúbrica del curso {course_id}",
-        ) or []
-        for assoc in associations:
+        r = self.client.request(
+            "GET",
+            f"courses/{course_id}/rubrics/{rubric_id}",
+            params={"include[]": "associations"},
+        )
+        if r.status_code == 403:
+            self._rubric_read_forbidden = True
+            print(Fore.YELLOW + "  ⚠️  El token no tiene permiso para leer rúbricas (403): "
+                                "no se podrá resolver rubric_association_id y la Opción 7 "
+                                "no estará disponible con este token.")
+            return None
+        if r.status_code != 200:
+            print(Fore.RED + f"  ❌ Rúbrica {rubric_id} del curso {course_id}: HTTP {r.status_code}")
+            return None
+
+        for assoc in r.json().get("associations") or []:
             if assoc.get("rubric_id") != rubric_id:
                 continue
             if assoc.get("association_type") != "Assignment":
@@ -477,7 +493,11 @@ class CanvasForumManager:
 
         ts       = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"reporte_foros_{ts}.xlsx"
-        ruta     = get_output_dir(__file__) / filename
+        # Espeja la estructura de scripts/ bajo data/ (como assignments y
+        # 00_auditoria); get_output_dir usaría solo "data/discussions".
+        output_dir = find_project_root(Path(__file__)) / "data" / "04_activities" / "discussions"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        ruta = output_dir / filename
 
         wb = Workbook()
         self._build_data_sheet(wb, df)
@@ -751,9 +771,9 @@ class CanvasForumManager:
 
             course_id = res["course_id"]
 
-            # rubric_association_id viene de rubric_settings.id en la respuesta
-            # del assignment (GET /assignments/:id). Canvas expone ahí el ID de
-            # la RubricAssociation, que es el objeto que controla use_for_grading.
+            # rubric_association_id se resuelve en la Opción 1 vía
+            # resolve_rubric_association_id(); es el objeto que controla
+            # use_for_grading.
             assoc_id = res.get("rubric_association_id")
             if not assoc_id:
                 errores += 1

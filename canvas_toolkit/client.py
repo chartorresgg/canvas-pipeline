@@ -29,6 +29,16 @@ class CanvasAPIError(Exception):
         )
 
 
+def _resumen_cuerpo_error(response: requests.Response) -> str:
+    """Cuerpo del error apto para log: los endpoints inexistentes devuelven
+    la página HTML completa de Canvas ("Página no encontrada"), que inundaba
+    la consola; se resume en una línea y el resto se trunca a 300 chars."""
+    content_type = response.headers.get("Content-Type", "")
+    if "text/html" in content_type:
+        return "respuesta HTML de Canvas (¿endpoint inexistente o URL mal formada?)"
+    return response.text[:300]
+
+
 MAX_INTENTOS_DEFAULT = 5
 BACKOFF_BASE_DEFAULT = 2
 
@@ -91,9 +101,10 @@ class CanvasClient:
 
         Canvas señaliza el throttling con 429 o con 403 (su doc oficial de
         "Throttling" dice textualmente 403 Forbidden / Rate Limit Exceeded;
-        algunos despliegues devuelven 429). Un 403 normal (sin permisos) no
-        trae la cabecera X-Rate-Limit-Remaining, así que esa cabecera es lo
-        que distingue throttling de un error de permisos real."""
+        algunos despliegues devuelven 429). OJO: la cabecera
+        X-Rate-Limit-Remaining viene en TODAS las respuestas (también en un
+        403 de permisos), así que lo que distingue el throttling real es el
+        cuerpo "Rate Limit Exceeded"."""
         url = self._url(endpoint)
 
         for intento in range(max_intentos):
@@ -136,7 +147,10 @@ class CanvasClient:
     def _es_rate_limit(response: requests.Response) -> bool:
         if response.status_code == 429:
             return True
-        return response.status_code == 403 and "X-Rate-Limit-Remaining" in response.headers
+        # Un 403 de permisos también trae X-Rate-Limit-Remaining; solo el
+        # throttling real responde "403 Forbidden (Rate Limit Exceeded)".
+        return (response.status_code == 403
+                and "rate limit exceeded" in (response.text or "").lower())
 
     def _registrar_consumo(self, response: requests.Response) -> None:
         """Acumula el costo de cada request (X-Request-Cost) y advierte una
@@ -218,7 +232,7 @@ class CanvasClient:
         response = self._send("DELETE", endpoint, params=params)
         if response.status_code in (200, 204):
             return {"success": True}
-        logger.error(f"DELETE falló ({operation}) {response.status_code}: {response.text}")
+        logger.error(f"DELETE falló ({operation}) {response.status_code}: {_resumen_cuerpo_error(response)}")
         return None
 
     def paginate(self, endpoint: str, params: Optional[dict] = None, operation: str = "",
@@ -260,5 +274,5 @@ class CanvasClient:
             except ValueError:
                 return {"success": True}
 
-        logger.error(f"Error API ({operation}) {response.status_code}: {response.text}")
+        logger.error(f"Error API ({operation}) {response.status_code}: {_resumen_cuerpo_error(response)}")
         return None

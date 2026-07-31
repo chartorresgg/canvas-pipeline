@@ -443,15 +443,13 @@ def generar_informe_actividades_multiperiodo(api, cursos_por_periodo, ids_cursos
     cursos_error_subgrupos = len(df_informe[df_informe['Tiene_Subgrupos'] == 'ERROR'])
     porcentaje_subgrupos_global = (cursos_con_subgrupos_global / total_cursos_procesados * 100) if total_cursos_procesados > 0 else 0
     
-    # Crear archivo Excel con múltiples hojas
+    # Crear archivo Excel con múltiples hojas (nombre corto, sin períodos,
+    # para no exceder el límite de longitud de rutas de Windows)
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    periodos_str = '_'.join(list(cursos_por_periodo.keys()))
-    
-    # Agregar indicador si es filtrado
-    filtro_str = f"_filtrado_{len(informe_data)}_cursos" if ids_cursos_filtrar else ""
-    nombre_archivo = os.path.join(OUTPUT_DIR, f"informe_actividades_multiperiodo_{periodos_str}_{timestamp}.xlsx")
-    
-    
+    filtro_str = "_filtrado" if ids_cursos_filtrar else ""
+    nombre_archivo = os.path.join(OUTPUT_DIR, f"informe_cursos{filtro_str}_{timestamp}.xlsx")
+
+
     with pd.ExcelWriter(nombre_archivo, engine='openpyxl') as writer:
         # Hoja principal con datos detallados
         df_informe.to_excel(writer, sheet_name='Detalle_Cursos', index=False)
@@ -756,13 +754,11 @@ def generar_informe_fechas_actividades_multiperiodo(api, cursos_por_periodo, ids
     actividades_con_fecha_vencimiento = len([a for a in actividades_detalladas if a['Fecha_Vencimiento'] != 'No definida'])
     actividades_sin_ponderacion = len([a for a in actividades_detalladas if a['Ponderacion'] == 0])
     
-    # Generar archivo Excel
+    # Generar archivo Excel (nombre corto, sin períodos, para no exceder
+    # el límite de longitud de rutas de Windows)
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    periodos_str = '_'.join(list(cursos_por_periodo.keys()))
-    
-    # Agregar indicador si es filtrado
-    filtro_str = f"_filtrado_{total_cursos_procesados}_cursos" if ids_cursos_filtrar else ""
-    nombre_archivo = os.path.join(OUTPUT_DIR, f"informe_fechas_{periodos_str}_{timestamp}.xlsx")
+    filtro_str = "_filtrado" if ids_cursos_filtrar else ""
+    nombre_archivo = os.path.join(OUTPUT_DIR, f"informe_actividades{filtro_str}_{timestamp}.xlsx")
     
     with pd.ExcelWriter(nombre_archivo, engine='openpyxl') as writer:
         # Hoja principal con todas las actividades detalladas
@@ -883,7 +879,8 @@ def mostrar_resumen_periodos(cursos_por_periodo):
         total_cursos += len(cursos)
     print(f"  🎯 TOTAL: {total_cursos} cursos en {len(cursos_por_periodo)} período(s)")
 
-OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'data', '02_courses', '00_auditoria')
+# Ruta resuelta (sin '..') para no exceder el límite de 260 caracteres de Windows
+OUTPUT_DIR = str(Path(__file__).resolve().parents[3] / 'data' / '02_courses' / '00_auditoria')
 
 # ---------------------- FUNCIÓN PRINCIPAL ----------------------
 def main():
