@@ -181,7 +181,12 @@ class EnrollmentManager:
         )
 
     def unenroll_user(self, course_id: int, user_id: int) -> bool:
-        """Desmatricula a un usuario de un curso, eliminando TODAS sus matriculaciones."""
+        """Desmatricula a un usuario concluyendo TODAS sus matriculaciones.
+
+        Usa task=conclude (recuperable): el usuario pierde el acceso pero se
+        conservan sus calificaciones e historial, y puede reactivarse. NO se
+        usa task=delete, que borra la matrícula y las notas de forma
+        irreversible."""
         enrollments = self.get_user_enrollments(course_id, user_id)
 
         if not enrollments:
@@ -193,16 +198,16 @@ class EnrollmentManager:
             enrollment_id = enr["id"]
             response = self.client.delete(
                 f"courses/{course_id}/enrollments/{enrollment_id}",
-                params={"task": "delete"},
-                operation=f"Desmatricular usuario {user_id} (enrollment {enrollment_id})",
+                params={"task": "conclude"},
+                operation=f"Concluir matrícula del usuario {user_id} (enrollment {enrollment_id})",
             )
             if response and response.get("success"):
                 exitosas += 1
-                print(Fore.YELLOW + f"      ↳ Matriculación {enrollment_id} eliminada")
+                print(Fore.YELLOW + f"      ↳ Matriculación {enrollment_id} concluida")
             else:
-                print(Fore.RED + f"      ↳ Error eliminando matriculación {enrollment_id}")
+                print(Fore.RED + f"      ↳ Error concluyendo matriculación {enrollment_id}")
 
-        print(Fore.WHITE + f"      📊 {exitosas}/{len(enrollments)} matriculaciones eliminadas")
+        print(Fore.WHITE + f"      📊 {exitosas}/{len(enrollments)} matriculaciones concluidas")
         return exitosas == len(enrollments)
 
 
