@@ -154,7 +154,7 @@ Cada subcarpeta es un dominio de negocio independiente. Los scripts leen un arch
 | `03_users/03_course_users/` | Exportación de usuarios por curso |
 | `04_activities/assignments/` | Fechas, ampliaciones e informes de actividades |
 | `04_activities/discussions/` | Auditoría y gestión de foros |
-| `04_activities/quizzes_&_question_banks/` | Bancos de preguntas y cuestionarios |
+| `04_activities/quizzes_question_banks/` | Bancos de preguntas y cuestionarios |
 | `06_notas/` | Notas y calificaciones |
 | `local/planes_de_estudio/` | Planes de estudio (sin API Canvas) |
 

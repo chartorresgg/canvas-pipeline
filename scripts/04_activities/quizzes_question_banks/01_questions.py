@@ -15,7 +15,7 @@ from docx import Document
 from bs4 import BeautifulSoup
 from typing import Dict, List, Tuple, Optional
 
-# parents[3] = raíz del proyecto (scripts/04_activities/quizzes_&_question_banks está a 3 niveles).
+# parents[3] = raíz del proyecto (scripts/04_activities/quizzes_question_banks está a 3 niveles).
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from canvas_toolkit import config, CanvasClient

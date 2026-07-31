@@ -48,7 +48,7 @@ Crea cursos masivamente en Canvas y copia el contenido de un curso fuente (Bluep
 
 ---
 
-### `scripts/02_courses/00_auditoria/06_auditoría_cursos.py` `canvas_toolkit`
+### `scripts/02_courses/00_auditoria/06_auditoria_cursos.py` `canvas_toolkit`
 
 Auditoría de cursos por período, **solo lectura**, con dos niveles de informe: nivel CURSO (actividades, ponderación, profesores, estudiantes matriculados, verificación de SUBGRUPOS) y nivel ACTIVIDAD (fechas unlock/due/lock, ponderación y publicación por actividad).
 
@@ -224,7 +224,7 @@ Audita y gestiona foros de Ciencias Básicas en Canvas: verifica publicación, r
 
 ## 06 — Bancos de Preguntas
 
-### `scripts/04_activities/quizzes_&_question_banks/01_questions.py` `canvas_toolkit`
+### `scripts/04_activities/quizzes_question_banks/01_questions.py` `canvas_toolkit`
 
 Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáticamente a Canvas como bancos de preguntas.
 
@@ -233,18 +233,6 @@ Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáti
 | **Entrada** | Archivo `.docx` con preguntas en formato estructurado |
 | **Salida** | Banco de preguntas creado directamente en Canvas |
 | **Configurable en el script** | ID del curso destino, ruta del archivo Word |
-
----
-
-### `scripts/04_activities/quizzes_&_question_banks/auditoria_bancos.py` `canvas_toolkit`
-
-Script combinado: aplica fechas absolutas a actividades desde CSV y genera informes multi-período con métricas de bancos de preguntas (cantidad de bancos, preguntas, promedios por curso).
-
-| | |
-|---|---|
-| **Entrada** | `scripts/04_activities/quizzes_&_question_banks/activitiesmaster.csv` con columnas `tipo;nombre;fecha_inicio;fecha_fin` (separador `;`) |
-| **Salida** | Fechas aplicadas en Canvas + Excel de informe en `data/` |
-| **Parámetro** | `--csv <ruta>` para usar un CSV diferente al por defecto |
 
 ---
 
@@ -291,13 +279,12 @@ Copia la hoja "Estructura" de un Excel plantilla a múltiples archivos de planes
 | `03_users/00_history_user` | ✅ Migrado |
 | `03_users/01_enrollments` | ✅ Migrado |
 | `04_activities/01_periodos` | ✅ Migrado |
-| `04_activities/quizzes_&_question_banks` (01_questions.py) | ✅ Migrado |
+| `04_activities/quizzes_question_banks` (01_questions.py) | ✅ Migrado |
 | `02_courses/00_auditoria` | ✅ Migrado |
 | `02_courses/02_configuraciones` | ✅ Migrado |
 | `02_courses/05_content_links` | ✅ Migrado |
 | `04_activities/00_ampliación` | ✅ Migrado |
 | `02_courses/03_aulas_master` | ✅ Migrado (v3; pipeline modular eliminado) |
-| `04_activities/quizzes_&_question_banks` (auditoria_bancos.py) | ✅ Migrado |
 | `local/planes_de_estudio` | Sin API (local) |
 | `02_courses/04_plantilla` | ✅ Migrado |
 | `03_users/03_course_users` | ✅ Migrado |

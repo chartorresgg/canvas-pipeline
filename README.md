@@ -32,7 +32,7 @@ Pipeline de automatización en Python para gestionar Canvas LMS mediante su API 
 │   ├── 04_activities/             # Contenidos y actividades del curso
 │   │   ├── assignments/           # Fechas, ampliaciones e informes de actividades
 │   │   ├── discussions/           # Auditoría y gestión de foros
-│   │   └── quizzes_&_question_banks/ # Bancos de preguntas y cuestionarios
+│   │   └── quizzes_question_banks/ # Bancos de preguntas y cuestionarios
 │   ├── 06_notas/                  # Notas y calificaciones
 │   └── local/                     # Utilidades locales (sin API Canvas)
 │       └── planes_de_estudio/     # Gestión de planes de estudio

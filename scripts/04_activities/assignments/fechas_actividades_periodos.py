@@ -325,7 +325,7 @@ def registrar_procesados(canvas_term_id: int, output_dir: Path, cursos: List[dic
 def listar_cursos_termino(client: CanvasClient, canvas_term_id: int) -> List[Dict[str, Any]]:
     """Lista TODOS los cursos del término con una sola llamada paginada
     (sin releer curso por curso), igual al patrón ya usado en
-    06_auditoría_cursos.py (CanvasAPI.obtener_cursos_por_periodo)."""
+    06_auditoria_cursos.py (CanvasAPI.obtener_cursos_por_periodo)."""
     return list(client.paginate(
         f"accounts/{ACCOUNT_ID}/courses",
         params={"enrollment_term_id": canvas_term_id, "per_page": 100},
@@ -337,7 +337,7 @@ def aplicar_fechas_a_curso(client: CanvasClient, course_id: int,
                             df_actividades: pd.DataFrame) -> List[Dict[str, Any]]:
     """Aplica las fechas calculadas a las actividades de un curso, emparejando
     por nombre exacto (case-insensitive, trim) -- mismo criterio de
-    aplicar_fechas_a_curso en 06_auditoría_cursos.py."""
+    aplicar_fechas_a_curso en 06_auditoria_cursos.py."""
     actividades_canvas = list(client.paginate(
         f"courses/{course_id}/assignments",
         operation=f"Listar actividades del curso {course_id}",
