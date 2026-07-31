@@ -18,6 +18,89 @@ ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
 
 log_ampliaciones = []
 
+# ==================== MODO SIMULACIÓN (dry-run) ====================
+# Se activa al arrancar (ver preguntar_modo). En simulación, el cliente global
+# se envuelve para que ninguna operación toque Canvas: las lecturas pasan tal
+# cual, pero POST/PUT/DELETE solo se registran en consola.
+
+MODO_SIMULACION = False
+
+
+class _RespuestaSimulada:
+    """Imita lo mínimo de un requests.Response que usan los flujos (un 2xx y un
+    cuerpo vacío) para que la lógica posterior siga el camino de éxito."""
+    status_code = 200
+    text = "[simulado] sin llamada real a Canvas"
+    ok = True
+
+    def json(self):
+        return {}
+
+
+class _ClienteSimulado:
+    """Envuelve el CanvasClient real. Delegas las lecturas (get, paginate, ...)
+    al cliente real; las operaciones que MUTAN Canvas (POST/PUT/DELETE) no se
+    ejecutan: se registran y devuelven una respuesta de éxito simulada, con la
+    misma forma que espera cada sitio (JSON no nulo para put/delete, objeto
+    tipo Response para request)."""
+
+    _MUTANTES = {"POST", "PUT", "DELETE", "PATCH"}
+
+    def __init__(self, real):
+        self._real = real
+
+    def __getattr__(self, nombre):
+        # Todo lo no redefinido aquí (get, paginate, get_by_sis_user_id,
+        # session, ...) se delega al cliente real sin cambios.
+        return getattr(self._real, nombre)
+
+    @staticmethod
+    def _registrar(metodo, endpoint, datos):
+        detalle = f"  datos={datos}" if datos else ""
+        print(f"   🧪 [SIMULADO] {metodo} {endpoint}{detalle}")
+
+    def put(self, endpoint, data=None, operation="", **kwargs):
+        self._registrar("PUT", endpoint, data)
+        return {"success": True, "simulado": True}
+
+    def post(self, endpoint, data=None, operation="", **kwargs):
+        self._registrar("POST", endpoint, data)
+        return {"success": True, "simulado": True}
+
+    def delete(self, endpoint, params=None, operation="", **kwargs):
+        self._registrar("DELETE", endpoint, params)
+        return {"success": True, "simulado": True}
+
+    def request(self, method, endpoint, **kwargs):
+        if method.upper() in self._MUTANTES:
+            self._registrar(method.upper(), endpoint, kwargs.get("json") or kwargs.get("data"))
+            return _RespuestaSimulada()
+        return self._real.request(method, endpoint, **kwargs)
+
+
+def preguntar_modo():
+    """Selector dry-run / ejecución real al arrancar. En simulación envuelve el
+    cliente global para que ninguna operación toque Canvas."""
+    global client, MODO_SIMULACION
+    print("\n¿Cómo deseas ejecutar el sistema?")
+    print("  1) 🧪 Simulación (dry-run) — muestra qué se haría, sin cambiar nada en Canvas")
+    print("  2) 🚀 Ejecución real — aplica los cambios en Canvas")
+    while True:
+        opcion = input("\nElige una opción [1/2]: ").strip()
+        if opcion == "1":
+            MODO_SIMULACION = True
+            client = _ClienteSimulado(client)
+            print("🧪 MODO SIMULACIÓN activado: no se hará ningún cambio real en Canvas.")
+            return
+        if opcion == "2":
+            confirm = input("⚠️  Esto hará cambios REALES en Canvas. ¿Confirmas? (s/n): ").strip().lower()
+            if confirm in ("s", "si", "sí", "y", "yes"):
+                print("🚀 MODO EJECUCIÓN REAL.")
+                return
+            print("Cancelado, vuelve a elegir.")
+        else:
+            print("❌ Opción inválida, ingresa 1 o 2.")
+
 # Días hacia adelante que se consideran "próximas a vencer".
 # Con UMBRAL=1: un lunes amplía lo que vence el martes o antes.
 UMBRAL_DIAS_PROXIMAS = 1
@@ -1670,8 +1753,11 @@ def menu():
     print("  🆕 Ampliación de estudiantes tardíos (lote por CSV)")
     print("═" * 62)
 
+    preguntar_modo()
+
     while True:
-        print("\n  🧭 MENÚ")
+        modo = "🧪 SIMULACIÓN — sin cambios reales" if MODO_SIMULACION else "🚀 EJECUCIÓN REAL"
+        print(f"\n  🧭 MENÚ   [{modo}]")
         print("  1️⃣   Ampliación por IDs de cursos (masiva)")
         print("  2️⃣   Ampliación por IDs de periodos (masiva)")
         print("  3️⃣   Ampliación con formato específico (general)")
