@@ -133,6 +133,7 @@ save_excel(resultados, output_dir / "reporte.xlsx")
 | [docs/auditoria_2026-07.md](docs/auditoria_2026-07.md)       | Auditoría técnica de julio 2026 (hallazgos y severidades) |
 | [docs/arquitectura_v3.md](docs/arquitectura_v3.md)           | Propuesta de arquitectura v3 y estándar de scripts      |
 | [docs/estado_proyecto_2026-07-07.md](docs/estado_proyecto_2026-07-07.md) | Revisión de estado: avance v3, pendientes y decisiones abiertas |
+| [docs/refactor-ampliacion.md](docs/refactor-ampliacion.md)   | Propuesta para fraccionar el monolito `ampliacion_actividades.py` |
 
 
 ---
