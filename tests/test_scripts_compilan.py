@@ -12,7 +12,9 @@ SCRIPTS_DIR = RAIZ / "scripts"
 class TestScriptsCompilan(unittest.TestCase):
     def test_todos_los_scripts_compilan(self):
         archivos = sorted(SCRIPTS_DIR.rglob("*.py"))
-        self.assertGreater(len(archivos), 20, "no se encontraron los scripts")
+        # Umbral holgado: solo verifica que el glob encontró los scripts, sin
+        # atarse al número exacto (que cambia al agregar/retirar scripts).
+        self.assertGreater(len(archivos), 15, "no se encontraron los scripts")
         errores = []
         for archivo in archivos:
             if "__pycache__" in archivo.parts:

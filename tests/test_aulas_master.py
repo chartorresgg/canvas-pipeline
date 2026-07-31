@@ -86,10 +86,12 @@ class TestCorregirEstructura(unittest.TestCase):
 
 class TestConfiguracion(unittest.TestCase):
     def test_zip_dir_por_defecto_es_documents_del_usuario_actual(self):
-        # Salvo override por AULAS_MASTER_ZIP_DIR, nunca debe apuntar a otro usuario
+        # Salvo override por AULAS_MASTER_ZIP_DIR, ZIP_DIR debe derivarse de la
+        # carpeta del usuario actual (Path.home()), nunca de una ruta fija a
+        # otro usuario. Comparar contra Path.home() ya cubre ambas cosas y no
+        # depende de qué usuario ejecute las pruebas.
         if not os.getenv("AULAS_MASTER_ZIP_DIR"):
             self.assertEqual(aulas.ZIP_DIR, Path.home() / "Documents")
-        self.assertNotIn("ceguzman", str(aulas.ZIP_DIR))
 
     def test_recursos_del_proceso_existen(self):
         # Los tres recursos versionados deben estar junto al script
