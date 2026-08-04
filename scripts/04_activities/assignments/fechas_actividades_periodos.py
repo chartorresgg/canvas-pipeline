@@ -392,8 +392,11 @@ def seleccionar_periodos_vigentes(df_terms: pd.DataFrame,
     'Futuros' + 'iniciados hace <= 2 semanas' es un único rango contiguo, así
     que basta una comparación. Devuelve también los INGRESO descartados por no
     tener ID TERM CANVAS, para avisarlos en vez de omitirlos en silencio."""
+    # Se usa timedelta de la librería estándar y no pd.Timedelta: con NumPy 2.x
+    # este último emite un DeprecationWarning al recibir un entero "pelado"
+    # (unidad genérica), y el aviso salía en pantalla en cada menú.
     hoy = pd.Timestamp.now().normalize() if hoy is None else pd.Timestamp(hoy).normalize()
-    desde = hoy - pd.Timedelta(days=DIAS_RETROSPECTIVA)
+    desde = hoy - timedelta(days=DIAS_RETROSPECTIVA)
 
     df = filtrar_por_nivel(df_terms, nivel).copy()
     df["_inicio"] = pd.to_datetime(df["INICIO DE CLASES"], errors="coerce")
@@ -1167,7 +1170,7 @@ def confirmar(pregunta: str) -> bool:
 def mostrar_periodos(periodos: List[Periodo], sin_term: List[str],
                       hoy: pd.Timestamp) -> None:
     print(Fore.WHITE + f"\nSe seleccionaron {len(periodos)} periodo(s) con inicio de clases "
-                       f"desde {(hoy - pd.Timedelta(days=DIAS_RETROSPECTIVA)).date()} "
+                       f"desde {(hoy - timedelta(days=DIAS_RETROSPECTIVA)).date()} "
                        f"(hoy − {DIAS_RETROSPECTIVA} días) en adelante:\n")
     print(Fore.CYAN + f"  {'INGRESO':<12} {'TERM':>6}  {'INICIO':<12} {'FIN':<12} {'NIVEL':<10} ESTADO")
     for p in periodos:
