@@ -234,6 +234,9 @@ def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLAN
     ]
 
 
+_COLISIONES_AVISADAS: set = set()
+
+
 def _resolver_colisiones_de_nombre(crudas: List[tuple]) -> List[tuple]:
     """Deja una sola fila por nombre de actividad, avisando de las descartadas.
 
@@ -258,7 +261,11 @@ def _resolver_colisiones_de_nombre(crudas: List[tuple]) -> List[tuple]:
             continue
         por_nombre[clave] = fila
 
-    if descartadas:
+    # El aviso se emite una sola vez por corrida: la misma hoja se carga para
+    # 8 y 16 semanas, y en un lote se pediría una vez por periodo.
+    clave_aviso = tuple(sorted(d[1] for _, d in descartadas))
+    if descartadas and clave_aviso not in _COLISIONES_AVISADAS:
+        _COLISIONES_AVISADAS.add(clave_aviso)
         print(Fore.YELLOW + f"\n⚠️  {len(descartadas)} actividad(es) de la plantilla tienen un nombre "
                             "repetido con fechas distintas. Se conserva la primera aparición:")
         for conservada, descartada in descartadas:
@@ -625,24 +632,43 @@ def aplicar_plan(client: CanvasClient, plan: PlanCurso) -> List[Dict[str, Any]]:
 
 # ── Menú interactivo ──────────────────────────────────────────────────────
 
-def preguntar_modo() -> bool:
-    """Pregunta al usuario si desea simular (dry-run) o ejecutar de verdad."""
-    print(Fore.CYAN + "\n¿Cómo deseas ejecutar el proceso?")
-    print(Fore.WHITE + "  1) 🧪 Simulación (dry-run) — valida todo, sin hacer cambios en Canvas")
-    print(Fore.WHITE + "  2) 🚀 Ejecución real — aplica los cambios en Canvas")
+def _n(cantidad: int, singular: str, plural: Optional[str] = None) -> str:
+    """'1 curso' / '3 cursos', para no llenar la interfaz de '(s)'."""
+    return f"{cantidad} {singular if cantidad == 1 else (plural or singular + 's')}"
 
+
+def elegir_opcion(encabezado: str, opciones: List[str]) -> str:
+    """Muestra un menú numerado y devuelve la opción elegida ('1', '2', ...).
+
+    Todos los menús del script pasan por aquí para que el formato, el prompt
+    y el mensaje de error sean siempre los mismos."""
+    print(Fore.CYAN + f"\n{encabezado}")
+    for numero, texto in enumerate(opciones, start=1):
+        print(Fore.WHITE + f"  {numero}. {texto}")
+
+    validas = {str(numero) for numero in range(1, len(opciones) + 1)}
     while True:
-        opcion = input(Fore.YELLOW + "\nElige una opción [1/2]: " + Style.RESET_ALL).strip()
+        opcion = input(Fore.YELLOW + f"\nOpción [1-{len(opciones)}]: " + Style.RESET_ALL).strip()
+        if opcion in validas:
+            return opcion
+        print(Fore.RED + f"Opción no válida. Escribe un número del 1 al {len(opciones)}.")
+
+
+def preguntar_modo() -> Optional[bool]:
+    """Simular o aplicar. True = simulación, False = real, None = cancelar."""
+    while True:
+        opcion = elegir_opcion("¿Cómo quieres ejecutarlo?", [
+            "Simular — revisa el resultado sin tocar Canvas",
+            "Aplicar — escribe los cambios en Canvas",
+            "Cancelar",
+        ])
         if opcion == "1":
             return True
-        if opcion == "2":
-            confirm = input(Fore.RED + "⚠️  Esto hará cambios reales en Canvas. ¿Confirmas? (s/n): "
-                                        + Style.RESET_ALL).strip().lower()
-            if confirm in ("s", "si", "sí", "y", "yes"):
-                return False
-            print(Fore.YELLOW + "Cancelado, vuelve a elegir.")
-        else:
-            print(Fore.RED + "Opción inválida, ingresa 1 o 2.")
+        if opcion == "3":
+            return None
+        if confirmar("⚠️  Se harán cambios reales en Canvas. ¿Confirmas?"):
+            return False
+        print(Fore.YELLOW + "Cancelado.")
 
 
 MAX_NOMBRES_EN_REPORTE = 10
@@ -1024,10 +1050,9 @@ def pedir_periodo(df_terms: pd.DataFrame, nivel: Optional[str] = None) -> Option
     """Pide el INGRESO (p. ej. '202680-K1') y lo resuelve contra
     terms_power_bi.csv, insistiendo hasta que sea válido. Solo acepta
     periodos del nivel indicado. Devuelve None si el usuario decide volver."""
-    print(Fore.CYAN + "\nIngrese el INGRESO del periodo (columna INGRESO de "
-                      f"{TERMS_POWER_BI_FILE.name}), por ejemplo: "
-                      f"{_ingreso_de_ejemplo(df_terms, nivel)}")
-    print(Fore.WHITE + "Escribe 'salir' para volver al menú anterior.")
+    print(Fore.CYAN + f"\nPeriodo específico{f' de {nivel}' if nivel else ''}")
+    print(Fore.WHITE + f"  Escribe el INGRESO (ej. {_ingreso_de_ejemplo(df_terms, nivel)}) "
+                       "o 'salir' para volver.")
 
     while True:
         respuesta = input(Fore.YELLOW + "\nINGRESO: " + Style.RESET_ALL).strip()
@@ -1068,20 +1093,12 @@ def _ingreso_de_ejemplo(df_terms: pd.DataFrame, nivel: Optional[str]) -> str:
 
 def preguntar_siguiente_accion(nivel: str) -> str:
     """Menú de cierre. Devuelve 'seguir', 'nivel' o 'salir'."""
-    print(Fore.CYAN + "\n¿Qué deseas hacer ahora?")
-    print(Fore.WHITE + f"  1) Seguir trabajando en {nivel}")
-    print(Fore.WHITE + "  2) Cambiar de nivel de estudio")
-    print(Fore.WHITE + "  3) Salir del programa")
-
-    while True:
-        opcion = input(Fore.YELLOW + "\nElige una opción [1/2/3]: " + Style.RESET_ALL).strip()
-        if opcion == "1":
-            return "seguir"
-        if opcion == "2":
-            return "nivel"
-        if opcion == "3":
-            return "salir"
-        print(Fore.RED + "Opción inválida, ingresa 1, 2 o 3.")
+    opcion = elegir_opcion("¿Qué sigue?", [
+        f"Seguir en {nivel}",
+        "Cambiar de nivel",
+        "Salir",
+    ])
+    return {"1": "seguir", "2": "nivel", "3": "salir"}[opcion]
 
 
 def preparar_periodo(client: CanvasClient, periodo: Periodo, solo_nuevos: bool
@@ -1095,49 +1112,49 @@ def preparar_periodo(client: CanvasClient, periodo: Periodo, solo_nuevos: bool
     return df_actividades, cursos, (nuevos if solo_nuevos else cursos)
 
 
-def procesar_periodo(client: CanvasClient, periodo: Periodo) -> None:
+def procesar_periodo(client: CanvasClient, periodo: Periodo) -> bool:
     """Flujo completo para un periodo ya resuelto: calcular fechas, listar
-    cursos, elegir alcance y modo, aplicar y reportar."""
-    titulo(f"📅 {periodo.ingreso} — término {periodo.canvas_term_id}")
-    print(Fore.WHITE + f"  Nombre del término: {periodo.name_term}")
-    print(Fore.WHITE + f"  Nivel de estudio:   {periodo.nivel_estudio}")
-    print(Fore.WHITE + f"  Inicio de clases:   {periodo.inicio_clases.date()}")
-    print(Fore.WHITE + f"  Fin de clases:      {periodo.fin_clases.date()}")
-
+    cursos, elegir alcance y modo, aplicar y reportar. Devuelve False si el
+    usuario canceló, para no encadenar otro menú sobre una nada."""
+    # La plantilla se carga antes de imprimir la ficha porque puede emitir
+    # avisos propios (nombres duplicados) que si no partirían el bloque.
     df_actividades = calcular_fechas_actividades(periodo)
-    print(Fore.WHITE + f"\nActividades calculadas desde la plantilla: {len(df_actividades)}")
+
+    titulo(f"📅 {periodo.ingreso} · término {periodo.canvas_term_id}")
+    print(Fore.WHITE + f"  {periodo.name_term}")
+    print(Fore.WHITE + f"  {periodo.nivel_estudio} · clases del "
+                       f"{periodo.inicio_clases.date()} al {periodo.fin_clases.date()}")
+    print(Fore.WHITE + f"  {_n(len(df_actividades), 'actividad', 'actividades')} en la plantilla")
 
     cursos = listar_cursos_termino(client, periodo.canvas_term_id)
-    print(Fore.WHITE + f"Cursos encontrados en el término: {len(cursos)}")
+    if not cursos:
+        print(Fore.YELLOW + "  Sin cursos en Canvas todavía: no hay nada que hacer.")
+        return False
 
     procesados = cargar_registro_procesados(periodo.canvas_term_id, OUTPUT_DIR)
     nuevos = cursos_pendientes(cursos, procesados)
-    print(Fore.WHITE + f"  • Cursos nuevos (sin fechas aplicadas aún): {len(nuevos)}")
-    print(Fore.WHITE + f"  • Cursos ya procesados anteriormente:       {len(cursos) - len(nuevos)}")
+    print(Fore.WHITE + f"  {_n(len(cursos), 'curso')} en Canvas: {_n(len(nuevos), 'nuevo')}, "
+                       f"{len(cursos) - len(nuevos)} ya procesados")
 
-    print(Fore.CYAN + "\n¿Qué deseas hacer?")
-    print(Fore.WHITE + "  1) Aplicar fechas solo a los cursos NUEVOS")
-    print(Fore.WHITE + "  2) Aplicar fechas a TODOS los cursos del término")
-    print(Fore.WHITE + "  3) Cancelar y elegir otro periodo")
-
-    while True:
-        opcion = input(Fore.YELLOW + "\nElige una opción [1/2/3]: " + Style.RESET_ALL).strip()
-        if opcion in ("1", "2", "3"):
-            break
-        print(Fore.RED + "Opción inválida, ingresa 1, 2 o 3.")
-
+    opcion = elegir_opcion("¿A qué cursos aplicar las fechas?", [
+        f"Solo los cursos nuevos ({len(nuevos)})",
+        f"Todos los cursos del periodo ({len(cursos)})",
+        "Cancelar",
+    ])
     if opcion == "3":
-        print(Fore.YELLOW + "Operación cancelada.")
-        return
+        return False
 
     cursos_objetivo = nuevos if opcion == "1" else cursos
     if not cursos_objetivo:
-        print(Fore.YELLOW + "No hay cursos para procesar.")
-        return
+        print(Fore.YELLOW + "\nNo hay cursos nuevos: todos ya fueron procesados.")
+        return False
 
     dry_run = preguntar_modo()
-    modo = "🧪 SIMULACIÓN (dry-run)" if dry_run else "🚀 EJECUCIÓN REAL"
-    titulo(f"{modo} — {len(cursos_objetivo)} curso(s) de {periodo.ingreso}")
+    if dry_run is None:
+        return False
+
+    modo = "🧪 Simulación" if dry_run else "🚀 Aplicando en Canvas"
+    titulo(f"{modo} — {_n(len(cursos_objetivo), 'curso')} de {periodo.ingreso}")
 
     salida = procesar_cursos(client, cursos_objetivo, df_actividades,
                               periodo.canvas_term_id, dry_run)
@@ -1152,7 +1169,8 @@ def procesar_periodo(client: CanvasClient, periodo: Periodo) -> None:
     if snapshot:
         print(Fore.GREEN + f"💾 Fechas anteriores (para revertir): {snapshot}")
 
-    print(Fore.GREEN + Style.BRIGHT + f"\n🎉 Periodo {periodo.ingreso} finalizado.")
+    print(Fore.GREEN + Style.BRIGHT + f"\n🎉 {periodo.ingreso} finalizado.")
+    return True
 
 
 # ── Modo lote: periodos vigentes y futuros ───────────────────────────────
@@ -1169,38 +1187,32 @@ def confirmar(pregunta: str) -> bool:
 
 def mostrar_periodos(periodos: List[Periodo], sin_term: List[str],
                       hoy: pd.Timestamp) -> None:
-    print(Fore.WHITE + f"\nSe seleccionaron {len(periodos)} periodo(s) con inicio de clases "
-                       f"desde {(hoy - timedelta(days=DIAS_RETROSPECTIVA)).date()} "
-                       f"(hoy − {DIAS_RETROSPECTIVA} días) en adelante:\n")
-    print(Fore.CYAN + f"  {'INGRESO':<12} {'TERM':>6}  {'INICIO':<12} {'FIN':<12} {'NIVEL':<10} ESTADO")
+    """Tabla de los periodos que entrarían al lote. No lleva columna de nivel
+    porque el nivel ya se eligió en el menú y sería igual en todas las filas."""
+    desde = (hoy - timedelta(days=DIAS_RETROSPECTIVA)).date()
+    print(Fore.WHITE + f"\n{_n(len(periodos), 'periodo')} con inicio de clases desde el {desde} "
+                       f"(hoy − {DIAS_RETROSPECTIVA} días):\n")
+    print(Fore.CYAN + f"  {'INGRESO':<12} {'TÉRMINO':>8}  {'INICIO':<12} {'FIN':<12} ESTADO")
     for p in periodos:
         estado = "futuro" if p.inicio_clases >= hoy else "en curso"
-        print(Fore.WHITE + f"  {p.ingreso:<12} {p.canvas_term_id:>6}  "
+        print(Fore.WHITE + f"  {p.ingreso:<12} {p.canvas_term_id:>8}  "
                            f"{str(p.inicio_clases.date()):<12} {str(p.fin_clases.date()):<12} "
-                           f"{p.nivel_estudio:<10} {estado}")
+                           f"{estado}")
 
     if sin_term:
-        print(Fore.YELLOW + f"\n  ⚠️  {len(sin_term)} periodo(s) quedaron fuera por no tener "
+        print(Fore.YELLOW + f"\n  ⚠️  {_n(len(sin_term), 'periodo')} quedaron fuera por no tener "
                             f"ID TERM CANVAS: {', '.join(sin_term)}")
 
 
-def preguntar_alcance_lote() -> Optional[bool]:
+def preguntar_alcance_lote(total_periodos: int) -> Optional[bool]:
     """Alcance para TODOS los periodos del lote. True = solo cursos nuevos,
     False = todos los cursos, None = cancelar."""
-    print(Fore.CYAN + "\n¿A qué cursos se les aplican las fechas en todos los periodos?")
-    print(Fore.WHITE + "  1) Solo los cursos NUEVOS de cada periodo (según el registro)")
-    print(Fore.WHITE + "  2) TODOS los cursos de cada periodo")
-    print(Fore.WHITE + "  3) Cancelar")
-
-    while True:
-        opcion = input(Fore.YELLOW + "\nElige una opción [1/2/3]: " + Style.RESET_ALL).strip()
-        if opcion == "1":
-            return True
-        if opcion == "2":
-            return False
-        if opcion == "3":
-            return None
-        print(Fore.RED + "Opción inválida, ingresa 1, 2 o 3.")
+    opcion = elegir_opcion(f"¿A qué cursos aplicar, en {_n(total_periodos, 'periodo')}?", [
+        "Solo los cursos nuevos de cada periodo",
+        "Todos los cursos de cada periodo",
+        "Cancelar",
+    ])
+    return {"1": True, "2": False, "3": None}[opcion]
 
 
 def procesar_lote(client: CanvasClient, periodos: List[Periodo], solo_nuevos: bool,
@@ -1306,32 +1318,32 @@ def imprimir_resumen_lote(por_periodo: List[Dict[str, Any]], dry_run: bool) -> N
 
 
 def ejecutar_lote(client: CanvasClient, df_terms: pd.DataFrame,
-                   nivel: Optional[str] = None) -> None:
+                   nivel: Optional[str] = None) -> bool:
     """Modo lote: simula todos los periodos vigentes/futuros del nivel
-    elegido, muestra el consolidado y solo entonces ofrece aplicarlo."""
+    elegido, muestra el consolidado y solo entonces ofrece aplicarlo.
+    Devuelve False si se canceló antes de ejecutar nada."""
     hoy = pd.Timestamp.now().normalize()
     periodos, sin_term = seleccionar_periodos_vigentes(df_terms, hoy, nivel)
 
-    titulo(f"📦 Lote {nivel or 'todos los niveles'} — periodos vigentes y futuros")
+    titulo(f"📦 Lote de {nivel or 'todos los niveles'}")
     if not periodos:
-        print(Fore.YELLOW + f"No hay periodos de {nivel or 'ningún nivel'} que cumplan el "
-                            f"criterio (inicio de clases desde hoy − {DIAS_RETROSPECTIVA} días).")
-        return
+        print(Fore.YELLOW + f"No hay periodos de {nivel or 'ningún nivel'} vigentes ni futuros "
+                            f"(inicio de clases desde hoy − {DIAS_RETROSPECTIVA} días).")
+        return False
 
     mostrar_periodos(periodos, sin_term, hoy)
 
     if not confirmar("\n¿Continuar con estos periodos?"):
-        print(Fore.YELLOW + "Operación cancelada.")
-        return
+        print(Fore.YELLOW + "Cancelado.")
+        return False
 
-    solo_nuevos = preguntar_alcance_lote()
+    solo_nuevos = preguntar_alcance_lote(len(periodos))
     if solo_nuevos is None:
-        print(Fore.YELLOW + "Operación cancelada.")
-        return
+        return False
 
     # Pasada 1: siempre simulación, para que la decisión de escribir se tome
     # viendo el consolidado real y no a ciegas.
-    titulo("🧪 SIMULACIÓN del lote — no se escribe nada en Canvas")
+    titulo("🧪 Simulación del lote — no se escribe nada en Canvas")
     consolidado, por_periodo = procesar_lote(client, periodos, solo_nuevos, dry_run=True)
     imprimir_resumen(consolidado, dry_run=True)
     imprimir_resumen_lote(por_periodo, dry_run=True)
@@ -1343,17 +1355,16 @@ def ejecutar_lote(client: CanvasClient, df_terms: pd.DataFrame,
     total_cambios = sum(r["Con_Cambio_De_Fecha"] for r in por_periodo)
     if total_cambios == 0:
         print(Fore.GREEN + "\n✅ Nada por cambiar: todas las actividades ya tienen sus fechas.")
-        return
+        return True
 
-    print(Fore.CYAN + f"\n¿Aplicar ahora estos cambios en Canvas? "
-                      f"({total_cambios} actividad(es) con fecha distinta en "
-                      f"{len(periodos)} periodo(s))")
-    if not confirmar("⚠️  Esto hará cambios reales en Canvas. ¿Confirmas?"):
+    print(Fore.CYAN + f"\n{_n(total_cambios, 'actividad', 'actividades')} cambiarían de fecha "
+                      f"en {_n(len(periodos), 'periodo')}.")
+    if not confirmar("⚠️  Se harán cambios reales en Canvas. ¿Confirmas?"):
         print(Fore.YELLOW + "No se aplicó nada. Queda el reporte de la simulación.")
-        return
+        return True
 
     # Pasada 2: se recalcula todo (el registro pudo cambiar entre pasadas).
-    titulo("🚀 EJECUCIÓN REAL del lote")
+    titulo("🚀 Aplicando el lote en Canvas")
     consolidado, por_periodo = procesar_lote(client, periodos, solo_nuevos, dry_run=False)
     imprimir_resumen(consolidado, dry_run=False)
     imprimir_resumen_lote(por_periodo, dry_run=False)
@@ -1367,56 +1378,33 @@ def ejecutar_lote(client: CanvasClient, df_terms: pd.DataFrame,
         print(Fore.GREEN + f"💾 Fechas anteriores (para revertir): {snapshot}")
 
     print(Fore.GREEN + Style.BRIGHT + "\n🎉 Lote finalizado.")
+    return True
 
 
 # ── Menú principal ────────────────────────────────────────────────────────
 
-def menu_nivel(df_terms: pd.DataFrame) -> Optional[str]:
+def menu_nivel() -> Optional[str]:
     """Primer menú: sobre qué nivel de estudio se va a trabajar. Todo lo que
-    sigue queda acotado a ese nivel. Devuelve None si el usuario sale.
-
-    Se muestra cuántos periodos hay de cada nivel para que se note de una vez
-    si el archivo no trae datos de alguno."""
-    print(Fore.CYAN + "\n¿Sobre qué nivel de estudio quieres trabajar?")
-    for indice, nivel in enumerate(NIVELES, start=1):
-        total = len(filtrar_por_nivel(df_terms, nivel))
-        vigentes, _ = seleccionar_periodos_vigentes(df_terms, nivel=nivel)
-        print(Fore.WHITE + f"  {indice}) 🎓 {nivel:<10} "
-                           f"({total} periodo(s) en el archivo, "
-                           f"{len(vigentes)} vigente(s)/futuro(s))")
-    print(Fore.WHITE + f"  {len(NIVELES) + 1}) Salir")
-
-    opciones = {str(i): nivel for i, nivel in enumerate(NIVELES, start=1)}
-    salida = str(len(NIVELES) + 1)
-
-    while True:
-        opcion = input(Fore.YELLOW + f"\nElige una opción [1-{salida}]: " + Style.RESET_ALL).strip()
-        if opcion in opciones:
-            return opciones[opcion]
-        if opcion == salida:
-            return None
-        print(Fore.RED + f"Opción inválida, ingresa un número entre 1 y {salida}.")
+    sigue queda acotado a ese nivel. Devuelve None si el usuario sale."""
+    opcion = elegir_opcion("Nivel de estudio", list(NIVELES) + ["Salir"])
+    if opcion == str(len(NIVELES) + 1):
+        return None
+    return NIVELES[int(opcion) - 1]
 
 
 def menu_principal(nivel: str) -> str:
-    print(Fore.CYAN + f"\n¿Qué deseas hacer en {nivel}?")
-    print(Fore.WHITE + f"  1) 📦 Aplicar fechas a los periodos vigentes y futuros de {nivel} "
-                       "(lote automático)")
-    print(Fore.WHITE + f"  2) 🔎 Aplicar fechas a un periodo específico de {nivel} (por INGRESO)")
-    print(Fore.WHITE + "  3) Volver al menú de nivel de estudio")
-
-    while True:
-        opcion = input(Fore.YELLOW + "\nElige una opción [1/2/3]: " + Style.RESET_ALL).strip()
-        if opcion in ("1", "2", "3"):
-            return opcion
-        print(Fore.RED + "Opción inválida, ingresa 1, 2 o 3.")
+    return elegir_opcion(f"{nivel} — ¿qué deseas hacer?", [
+        "Aplicar fechas a los periodos vigentes y futuros",
+        "Aplicar fechas a un periodo específico",
+        "Volver al nivel de estudio",
+    ])
 
 
 def main():
     if not config.validate():
         sys.exit(1)
 
-    titulo("🎓 Canvas LMS — Aplicar fechas de actividades por periodo")
+    titulo("🎓 Canvas LMS · Fechas de actividades")
 
     # El CSV y la sesión HTTP se crean una sola vez y se reutilizan en todos
     # los periodos que se procesen en la misma corrida.
@@ -1425,7 +1413,7 @@ def main():
 
     salir = False
     while not salir:
-        nivel = menu_nivel(df_terms)
+        nivel = menu_nivel()
         if nivel is None:
             break
 
@@ -1435,12 +1423,17 @@ def main():
                 break  # vuelve a elegir nivel de estudio
 
             if opcion == "1":
-                ejecutar_lote(client, df_terms, nivel)
+                hizo_algo = ejecutar_lote(client, df_terms, nivel)
             else:
                 periodo = pedir_periodo(df_terms, nivel)
                 if periodo is None:
                     continue  # vuelve al menú del nivel sin preguntar de nuevo
-                procesar_periodo(client, periodo)
+                hizo_algo = procesar_periodo(client, periodo)
+
+            # Si se canceló sin ejecutar nada, se vuelve directo al menú del
+            # nivel en vez de encadenar otra pregunta sobre una nada.
+            if not hizo_algo:
+                continue
 
             accion = preguntar_siguiente_accion(nivel)
             if accion == "salir":
