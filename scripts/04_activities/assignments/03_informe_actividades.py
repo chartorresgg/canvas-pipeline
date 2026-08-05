@@ -18,8 +18,11 @@ API. La opción "Refrescar datos" del menú vuelve a bajarlos si algo cambió
 en Canvas a mitad de sesión.
 
 Un curso que falle en la API no tumba el informe: se anota en la hoja
-"Errores" y el recorrido sigue. El "Resumen" siempre dice cuántos cursos
-quedaron fuera, para que un informe incompleto no se lea como completo.
+"Errores" y el recorrido sigue. Los que fallaron por algo pasajero (5xx,
+cuota agotada) se reintentan una vez al final; los que fallaron por
+permisos o por no existir no, porque insistir solo gastaría cuota. El
+"Resumen" siempre dice cuántos cursos quedaron fuera, para que un informe
+incompleto no se lea como completo.
 
 Todas las fechas se muestran en hora de Colombia (UTC-5). Canvas las
 entrega en UTC; los informes anteriores a este cambio están corridos 5
@@ -38,10 +41,11 @@ Fuente de datos: API Canvas paginada vía canvas_toolkit.
 
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, NamedTuple, Optional, Tuple
 
 import pandas as pd
 from colorama import Fore, Style, init
@@ -156,7 +160,50 @@ def _barra(sel: PeriodoSeleccionado, cursos: list[dict]) -> tqdm:
                 bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}", colour="cyan")
 
 
-def _recorrer_cursos(seleccion: Seleccion, accion: Callable) -> List[dict]:
+class _CursoFallido(NamedTuple):
+    sel: PeriodoSeleccionado
+    curso: dict
+    error: Exception
+    reintentado: bool = False
+
+
+# Estados que suelen resolverse solos. El cliente ya reintenta por su cuenta
+# ante errores de red y límite de tasa (5 intentos con backoff), así que lo
+# que llega hasta aquí es lo que sobrevivió a eso; aun así, una segunda
+# pasada tras una pausa rescata cursos cuando Canvas venía sobrecargado o la
+# cuota estaba agotada.
+ESTADOS_TRANSITORIOS = frozenset({429, 500, 502, 503, 504})
+ESPERA_ANTES_DE_REINTENTAR = 5  # segundos
+
+
+def _vale_reintentar(error: Exception) -> bool:
+    """Si tiene sentido volver a pedir el curso.
+
+    Un 403 de permisos o un 404 no van a cambiar por insistir: reintentarlos
+    solo gastaría cuota, y en una cuenta con cientos de cursos ajenos serían
+    cientos de peticiones inútiles. Sí se reintenta el 403 de Canvas cuando
+    es throttling disfrazado: su documentación usa 403 para 'Rate Limit
+    Exceeded', y eso sí se recupera solo."""
+    if not isinstance(error, CanvasAPIError):
+        return True  # error de red o inesperado: puede ser pasajero
+    if error.status_code in ESTADOS_TRANSITORIOS:
+        return True
+    return (error.status_code == 403
+            and "rate limit exceeded" in (error.body or "").lower())
+
+
+def _fila_error(fallido: _CursoFallido) -> dict:
+    return {
+        **_campos_periodo(fallido.sel),
+        "Curso_ID":     fallido.curso.get("id"),
+        "Curso_Nombre": fallido.curso.get("name", ""),
+        "Error":        str(fallido.error),
+        "Reintentado":  "Sí" if fallido.reintentado else "No",
+    }
+
+
+def _recorrer_cursos(seleccion: Seleccion, accion: Callable,
+                      reintentar: bool = True) -> List[dict]:
     """Aplica `accion(sel, curso)` a cada curso de la selección, aislando los
     fallos: el que reviente se anota y el recorrido continúa.
 
@@ -165,27 +212,60 @@ def _recorrer_cursos(seleccion: Seleccion, accion: Callable) -> List[dict]:
     (strict=True) para no devolver listas parciales en silencio, así que el
     aislamiento tiene que hacerse aquí, curso por curso.
 
+    Los que fallaron por algo pasajero se reintentan una vez al final (ver
+    _reintentar). IMPORTANTE: `accion` debe hacer sus lecturas ANTES de
+    acumular nada, porque un curso que falla se vuelve a ejecutar entero; si
+    dejara filas a medias antes de reventar, el reintento las duplicaría.
+
     Devuelve las filas de error, que cada informe vuelca en su hoja 'Errores'.
     """
-    errores: List[dict] = []
+    fallidos: List[_CursoFallido] = []
     for sel, cursos in seleccion:
         barra = _barra(sel, cursos)
         for curso in barra:
             try:
                 accion(sel, curso)
             except Exception as e:
-                errores.append({
-                    **_campos_periodo(sel),
-                    "Curso_ID":     curso.get("id"),
-                    "Curso_Nombre": curso.get("name", ""),
-                    "Error":        str(e),
-                })
+                fallidos.append(_CursoFallido(sel, curso, e))
         barra.close()
 
-    if errores:
-        print(Fore.RED + f"\n⚠️  {len(errores)} curso(s) fallaron y quedan FUERA de los datos; "
+    if fallidos and reintentar:
+        fallidos = _reintentar(accion, fallidos)
+
+    if fallidos:
+        print(Fore.RED + f"\n⚠️  {len(fallidos)} curso(s) fallaron y quedan FUERA de los datos; "
                          "van anotados en la hoja 'Errores'.")
-    return errores
+    return [_fila_error(f) for f in fallidos]
+
+
+def _reintentar(accion: Callable, fallidos: List[_CursoFallido]) -> List[_CursoFallido]:
+    """Segunda y última pasada sobre los cursos que fallaron por algo
+    transitorio. Devuelve los que quedan como fallo definitivo."""
+    reintentables = [f for f in fallidos if _vale_reintentar(f.error)]
+    definitivos = [f for f in fallidos if not _vale_reintentar(f.error)]
+    if not reintentables:
+        return definitivos
+
+    print(Fore.YELLOW + f"\n🔁 {len(reintentables)} curso(s) fallaron por algo que puede ser "
+                        f"pasajero. Reintentando en {ESPERA_ANTES_DE_REINTENTAR}s...")
+    # La pausa no es cortesía: si lo que falló fue la cuota de la API,
+    # reintentar de inmediato vuelve a fallar seguro.
+    time.sleep(ESPERA_ANTES_DE_REINTENTAR)
+
+    siguen_fallando: List[_CursoFallido] = []
+    barra = tqdm(reintentables, desc="  Reintento", unit="curso",
+                 bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}", colour="yellow")
+    for fallido in barra:
+        try:
+            accion(fallido.sel, fallido.curso)
+        except Exception as e:
+            siguen_fallando.append(fallido._replace(error=e, reintentado=True))
+    barra.close()
+
+    recuperados = len(reintentables) - len(siguen_fallando)
+    if recuperados:
+        print(Fore.GREEN + f"   ✅ {recuperados} curso(s) recuperados en el reintento.")
+    return definitivos + siguen_fallando
 
 
 def _a_dataframe(filas: List[dict], columnas: List[str]) -> pd.DataFrame:
