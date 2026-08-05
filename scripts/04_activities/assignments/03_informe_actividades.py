@@ -42,8 +42,7 @@ puede pedir el lote de períodos vigentes y futuros de un nivel de estudio,
 uno o varios INGRESO sueltos, o —como escape para períodos que todavía no
 están en el CSV— IDs de término de Canvas.
 
-Consolida la reportería de: actividades_fechasv3.py y fechas_v4.py.
-Fuente de datos: API Canvas paginada vía canvas_toolkit.
+Fuente de datos: API Canvas paginada vía canvas_toolkit. Solo lee.
 """
 
 import os
@@ -51,6 +50,7 @@ import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -79,7 +79,7 @@ SIN_FECHA = "No definida"
 ZONA_HORARIA = "America/Bogota (UTC-5)"
 
 # Los períodos a auditar, con sus cursos ya listados. Se resuelve una sola
-# vez por corrida y se reutiliza en los tres informes.
+# vez por corrida y se reutiliza en los dos informes.
 Seleccion = List[Tuple[PeriodoSeleccionado, List[dict]]]
 
 
@@ -132,7 +132,7 @@ def _listar_actividades(client: CanvasClient, course_id: int) -> list[dict]:
 
 
 def _campos_periodo(sel: PeriodoSeleccionado) -> dict:
-    """Columnas de identificación del período, iguales en los cuatro informes.
+    """Columnas de identificación del período, iguales en los dos informes.
 
     Va tanto el INGRESO (lo que se lee en el reporte) como el ID de término
     (lo que se busca en Canvas): con solo uno de los dos siempre falta el
@@ -331,6 +331,27 @@ def _reintentar(accion: Callable, fallidos: List[_CursoFallido]
     return recuperados, definitivos + [f._replace(reintentado=True) for f in siguen_fallando]
 
 
+@contextmanager
+def _excel(path: Path):
+    """ExcelWriter que nunca deja un informe a medias en la carpeta.
+
+    openpyxl guarda lo escrito hasta el momento al cerrar el writer, así que
+    un Ctrl+C —o un disco lleno— a mitad de las hojas dejaba un .xlsx con
+    solo algunas de ellas y con pinta de estar completo. Se escribe en un
+    temporal y solo se renombra al nombre definitivo cuando todas las hojas
+    están dentro; si algo falla, el temporal se borra.
+    """
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    parcial = path.with_name(path.name + ".parcial")
+    try:
+        with pd.ExcelWriter(parcial, engine="openpyxl") as writer:
+            yield writer
+        parcial.replace(path)
+    except BaseException:
+        parcial.unlink(missing_ok=True)
+        raise
+
+
 def _a_dataframe(filas: List[dict], columnas: List[str]) -> pd.DataFrame:
     """DataFrame que conserva sus columnas aunque no haya ni una fila.
 
@@ -508,10 +529,9 @@ def generar_informe_ponderaciones(datos: Recoleccion) -> Path:
 
     df = datos.df_cursos
     df_periodos = _comparativa_periodos(df, seleccion, errores)
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     path = OUTPUT_DIR / f"informe_ponderaciones_{_slug_periodos(seleccion)}_{generate_timestamp()}.xlsx"
 
-    with pd.ExcelWriter(path, engine="openpyxl") as writer:
+    with _excel(path) as writer:
         df.to_excel(writer, sheet_name="Detalle_Cursos", index=False)
 
         pd.DataFrame({
@@ -665,10 +685,9 @@ def generar_informe_fechas(datos: Recoleccion) -> Path:
 
     df_act = datos.df_actividades
     df_res = datos.df_cursos
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     path = OUTPUT_DIR / f"informe_fechas_{_slug_periodos(seleccion)}_{generate_timestamp()}.xlsx"
 
-    with pd.ExcelWriter(path, engine="openpyxl") as writer:
+    with _excel(path) as writer:
         df_act.to_excel(writer, sheet_name="Actividades_Detalladas", index=False)
         df_res.to_excel(writer, sheet_name="Resumen_Por_Cursos", index=False)
 
@@ -868,9 +887,18 @@ def _generar(accion: Callable[[], object]) -> None:
     archivo abierto, disco lleno, un error al escribir las hojas. Sin esto,
     cualquiera de esos casos obliga a volver a elegir los períodos y a
     listar sus cursos de nuevo.
+
+    Un Ctrl+C también vuelve al menú en vez de terminar el script: cancelar
+    una descarga larga es una decisión normal, no un motivo para perder los
+    períodos ya elegidos. Como KeyboardInterrupt es BaseException, hay que
+    nombrarlo aparte — 'except Exception' no lo ve.
     """
     try:
         accion()
+    except KeyboardInterrupt:
+        # No queda nada a medias: la recolección solo se guarda en la sesión
+        # si termina entera, y _excel() borra el .xlsx parcial.
+        print(Fore.YELLOW + "\n\n⏹️  Cancelado. No se generó el informe; vuelves al menú.")
     except CanvasAPIError as e:
         print(Fore.RED + f"\n❌ La API de Canvas falló y el informe no se generó: {e}")
     except PermissionError as e:

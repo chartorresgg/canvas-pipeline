@@ -333,5 +333,54 @@ class TestHojasSiemprePresentes(unittest.TestCase):
                          informe.COLUMNAS_PROXIMAS)
 
 
+class TestCancelacion(unittest.TestCase):
+    """Ctrl+C durante un informe vuelve al menú y no deja basura en disco."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._output_original = informe.OUTPUT_DIR
+        informe.OUTPUT_DIR = Path(self._tmp.name)
+
+    def tearDown(self):
+        informe.OUTPUT_DIR = self._output_original
+        self._tmp.cleanup()
+
+    def test_generar_atrapa_el_ctrl_c(self):
+        def cancelar():
+            raise KeyboardInterrupt
+
+        salida = io.StringIO()
+        with redirect_stdout(salida):
+            informe._generar(cancelar)  # no debe propagarse
+        self.assertIn("Cancelado", salida.getvalue())
+
+    def test_generar_sigue_atrapando_los_errores_normales(self):
+        salida = io.StringIO()
+        with redirect_stdout(salida):
+            informe._generar(lambda: (_ for _ in ()).throw(
+                CanvasAPIError("x", 500, "boom", "op")))
+        self.assertIn("La API de Canvas falló", salida.getvalue())
+
+    def test_el_excel_no_queda_a_medias_si_se_cancela(self):
+        path = informe.OUTPUT_DIR / "informe.xlsx"
+        with self.assertRaises(KeyboardInterrupt):
+            with informe._excel(path) as writer:
+                pd.DataFrame({"a": [1]}).to_excel(writer, sheet_name="Una", index=False)
+                raise KeyboardInterrupt  # a mitad de las hojas
+
+        self.assertFalse(path.exists(), "quedó un informe incompleto")
+        self.assertEqual(list(informe.OUTPUT_DIR.iterdir()), [],
+                         "quedó el archivo temporal sin borrar")
+
+    def test_el_excel_aparece_solo_cuando_esta_completo(self):
+        path = informe.OUTPUT_DIR / "informe.xlsx"
+        with informe._excel(path) as writer:
+            pd.DataFrame({"a": [1]}).to_excel(writer, sheet_name="Una", index=False)
+            # Mientras se escribe, el nombre definitivo todavía no existe.
+            self.assertFalse(path.exists())
+        self.assertTrue(path.exists())
+        self.assertEqual([p.name for p in informe.OUTPUT_DIR.iterdir()], ["informe.xlsx"])
+
+
 if __name__ == "__main__":
     unittest.main()

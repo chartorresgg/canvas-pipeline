@@ -71,7 +71,10 @@ from canvas_toolkit.cli import (
 
 init(autoreset=True)
 
-ACCOUNT_ID = 1
+# Sale de la configuracion (CANVAS_ACCOUNT_ID, por defecto "1") y no de un 1
+# escrito a mano: si algun dia se opera sobre otra cuenta, este script se
+# quedaba apuntando a la vieja mientras los demas ya usaban la nueva.
+ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
 BAR = "─" * 60
 
 
