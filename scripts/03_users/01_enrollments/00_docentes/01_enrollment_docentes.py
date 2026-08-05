@@ -65,7 +65,10 @@ EXCEL_FILE = DOCENTES_SOURCE_DIR / "data_docentes.xlsx"
 TERMS_FILE = DOCENTES_SOURCE_DIR / "terms.csv"
 SHEET_NAME = "Docentes"
 TEACHER_ROLE_ID = 4
-ACCOUNT_ID = 1
+# Sale de la configuracion (CANVAS_ACCOUNT_ID, por defecto "1") y no de un 1
+# escrito a mano: si algun dia se opera sobre otra cuenta, este script se
+# quedaba apuntando a la vieja mientras los demas ya usaban la nueva.
+ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
 
 REQUIRED_COLUMNS = ["Matricular", "PERIODO", "PARTE PERIODO", "NRC", "PIDM"]
 ESTADO_COLUMN = "ESTADO DE MATRICULACIÓN EN CANVAS"
