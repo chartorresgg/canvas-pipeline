@@ -19,14 +19,15 @@ del nivel hay dos modos de uso:
 2. Periodo específico: se indica el INGRESO y se procesa solo ese. Un INGRESO
    de otro nivel se rechaza.
 
-Fuentes (solo lectura, nunca se modifican). Por defecto ambas viven junto a
-este script; se pueden reubicar con la variable de entorno FECHAS_SOURCE_DIR:
+Fuentes (solo lectura, nunca se modifican):
 - Plantilla de actividades: "Calendario de actividades - Oferta Académica
-  Virtual.xlsx". Cada hoja tiene actividades de ejemplo ya fechadas para un
-  periodo de referencia que inicia clases el 2026-05-05; el offset de cada
+  Virtual.xlsx", junto a este script y reubicable con la variable de entorno
+  FECHAS_SOURCE_DIR. Cada hoja tiene actividades de ejemplo ya fechadas para
+  un periodo de referencia que inicia clases el 2026-05-05; el offset de cada
   actividad respecto a esa fecha es lo que se reproyecta sobre el periodo real.
-- Periodos: terms_power_bi.csv. El periodo se elige por su INGRESO (primera
-  columna, p. ej. "202680-K1"), de donde se obtienen el canvas_term_id
+- Periodos: data/00_terms/terms_power_bi.csv, leído por canvas_toolkit.terms
+  (compartido con 03_informe_actividades.py). El periodo se elige por su
+  INGRESO (p. ej. "202680-K1"), de donde se obtienen el canvas_term_id
   ("ID TERM CANVAS"), el nivel de estudio (Pregrado/Posgrado, decide qué hoja
   usar) y la fecha real de inicio/fin de clases del periodo (reemplaza el
   ancla 2026-05-05).
@@ -49,7 +50,7 @@ import os
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -62,6 +63,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from canvas_toolkit import config, CanvasClient, CanvasAPIError
 from canvas_toolkit.io_utils import generate_timestamp, save_csv
+from canvas_toolkit.terms import Periodo, cargar_terms
+from canvas_toolkit.cli import (
+    a_iso_utc, confirmar, contar as _n, elegir_opcion, menu_nivel,
+    pedir_periodo, pedir_periodos_vigentes,
+)
 
 init(autoreset=True)
 
@@ -74,14 +80,14 @@ def titulo(texto: str) -> None:
     print(Fore.CYAN + Style.BRIGHT + texto)
     print(Fore.CYAN + BAR)
 
-# Los dos insumos viven por defecto junto a este script. Se puede apuntar a
-# otra carpeta con la variable de entorno FECHAS_SOURCE_DIR (mismo patrón que
-# DOCENTES_SOURCE_DIR en 01_enrollment_docentes.py).
+# La plantilla vive por defecto junto a este script. Se puede apuntar a otra
+# carpeta con la variable de entorno FECHAS_SOURCE_DIR (mismo patrón que
+# DOCENTES_SOURCE_DIR en 01_enrollment_docentes.py). El CSV de periodos ya no
+# se resuelve aquí: lo ubica canvas_toolkit.terms (data/00_terms/).
 SCRIPT_DIR = Path(__file__).resolve().parent
 FECHAS_SOURCE_DIR = Path(os.getenv("FECHAS_SOURCE_DIR", str(SCRIPT_DIR)))
 
 PLANTILLA_FILE = FECHAS_SOURCE_DIR / "Calendario de actividades - Oferta Académica Virtual.xlsx"
-TERMS_POWER_BI_FILE = FECHAS_SOURCE_DIR / "terms_power_bi.csv"
 
 MODELOS_EXCLUIDOS: set = set()
 
@@ -92,16 +98,6 @@ class ActividadPlantilla:
     nombre: str
     offset_inicio: timedelta
     offset_fin: timedelta
-
-
-@dataclass(frozen=True)
-class Periodo:
-    ingreso: str
-    canvas_term_id: int
-    nivel_estudio: str
-    inicio_clases: datetime
-    fin_clases: datetime
-    name_term: str
 
 
 # ── Plantilla de actividades ─────────────────────────────────────────────
@@ -276,155 +272,23 @@ def _resolver_colisiones_de_nombre(crudas: List[tuple]) -> List[tuple]:
     return list(por_nombre.values())
 
 
-# ── Resolución de periodo ────────────────────────────────────────────────
-
-def cargar_terms(terms_file: Path = TERMS_POWER_BI_FILE) -> pd.DataFrame:
-    """Lee terms_power_bi.csv una sola vez por corrida. Antes se releía en
-    cada llamada; ahora el menú permite encadenar varios periodos.
-
-    Se usa utf-8-sig porque el archivo trae BOM: con 'utf-8' el nombre de la
-    primera columna llegaría como '﻿INGRESO' y str.strip() no quita el
-    BOM (no lo considera espacio)."""
-    df = pd.read_csv(terms_file, encoding="utf-8-sig")
-    df.columns = [str(c).strip() for c in df.columns]
-    # Clave de búsqueda normalizada: el usuario escribe el INGRESO a mano
-    # ("202680-k1"), y en el archivo viene en mayúsculas.
-    df["_ingreso_norm"] = df["INGRESO"].astype(str).str.strip().str.upper()
-    return df
-
-
-NIVELES = ("Pregrado", "Posgrado")
-
-
-def filtrar_por_nivel(df_terms: pd.DataFrame, nivel: Optional[str]) -> pd.DataFrame:
-    """Filas del nivel de estudio indicado. Con nivel=None devuelve todo."""
-    if not nivel:
-        return df_terms
-    columna = df_terms["NIVEL DE ESTUDIO"].astype(str).str.strip().str.lower()
-    return df_terms[columna == nivel.strip().lower()]
-
-
-class IngresoNoEncontrado(ValueError):
-    """El INGRESO no está en terms_power_bi.csv."""
-
-    def __init__(self, ingreso: str, sugerencias: List[str]):
-        self.ingreso = ingreso
-        self.sugerencias = sugerencias
-        super().__init__(f"El ingreso '{ingreso}' no existe en {TERMS_POWER_BI_FILE.name}")
-
-
-class IngresoDeOtroNivel(ValueError):
-    """El INGRESO existe, pero pertenece a un nivel de estudio distinto del
-    que se está operando. Se rechaza para que trabajar en Pregrado nunca
-    toque un periodo de Posgrado ni al revés."""
-
-    def __init__(self, ingreso: str, nivel_real: str, nivel_esperado: str):
-        self.ingreso = ingreso
-        self.nivel_real = nivel_real
-        self.nivel_esperado = nivel_esperado
-        super().__init__(f"El ingreso '{ingreso}' es de {nivel_real}, no de {nivel_esperado}")
-
-
-class IngresoSinTermCanvas(ValueError):
-    """El INGRESO existe pero su fila no tiene ID TERM CANVAS: hay 41 filas
-    así en el archivo (periodos aún no creados en Canvas)."""
-
-    def __init__(self, ingreso: str):
-        self.ingreso = ingreso
-        super().__init__(f"El ingreso '{ingreso}' no tiene ID TERM CANVAS asignado")
-
-
-def _sugerir_ingresos(ingreso: str, df: pd.DataFrame, limite: int = 8) -> List[str]:
-    """INGRESOs que contienen lo tecleado, para ayudar cuando hay un typo o
-    solo se recuerda el semestre ('202680' -> los de ese periodo)."""
-    if not ingreso:
-        return []
-    coincidencias = df[df["_ingreso_norm"].str.contains(ingreso, regex=False, na=False)]
-    return list(coincidencias["INGRESO"].astype(str).str.strip())[:limite]
-
-
-def resolver_periodo(ingreso: str, df_terms: Optional[pd.DataFrame] = None,
-                      nivel: Optional[str] = None) -> Periodo:
-    """Busca el periodo por INGRESO (primera columna de terms_power_bi.csv,
-    p. ej. '202680-K1') y devuelve sus datos, incluido el canvas_term_id.
-
-    Los INGRESO son únicos en el archivo, así que basta la primera fila. Si se
-    indica 'nivel', un INGRESO de otro nivel se rechaza con un error propio:
-    la búsqueda se hace sobre todo el archivo justamente para poder decir
-    'existe, pero es de Posgrado' en vez de un 'no existe' engañoso."""
-    df = cargar_terms() if df_terms is None else df_terms
-    clave = str(ingreso).strip().upper()
-
-    fila = df[df["_ingreso_norm"] == clave]
-    if fila.empty:
-        # Las sugerencias sí se acotan al nivel: no tiene sentido proponer un
-        # ingreso que después se va a rechazar.
-        raise IngresoNoEncontrado(ingreso, _sugerir_ingresos(clave, filtrar_por_nivel(df, nivel)))
-
-    fila = fila.iloc[0]
-    nivel_real = str(fila["NIVEL DE ESTUDIO"]).strip()
-    if nivel and nivel_real.lower() != nivel.strip().lower():
-        raise IngresoDeOtroNivel(ingreso, nivel_real, nivel)
-
-    if pd.isna(fila["ID TERM CANVAS"]):
-        raise IngresoSinTermCanvas(ingreso)
-
-    return _fila_a_periodo(fila)
-
-
-def _fila_a_periodo(fila: pd.Series) -> Periodo:
-    return Periodo(
-        ingreso=str(fila["INGRESO"]).strip(),
-        canvas_term_id=int(fila["ID TERM CANVAS"]),
-        nivel_estudio=str(fila["NIVEL DE ESTUDIO"]).strip(),
-        inicio_clases=pd.to_datetime(fila["INICIO DE CLASES"]),
-        fin_clases=pd.to_datetime(fila["FIN DE CLASES"]),
-        name_term=str(fila["NAME TERM"]).strip(),
-    )
-
-
-# Cuánto se mira hacia atrás en el modo lote: además de los periodos que aún
-# no empiezan, se incluyen los que arrancaron hace poco, porque sus cursos se
-# siguen creando en Canvas durante las primeras semanas de clase.
-DIAS_RETROSPECTIVA = 14
-
-
-def seleccionar_periodos_vigentes(df_terms: pd.DataFrame,
-                                   hoy: Optional[pd.Timestamp] = None,
-                                   nivel: Optional[str] = None
-                                   ) -> Tuple[List[Periodo], List[str]]:
-    """Periodos con INICIO DE CLASES desde hace DIAS_RETROSPECTIVA en
-    adelante, ordenados por fecha de inicio y acotados al nivel de estudio.
-
-    'Futuros' + 'iniciados hace <= 2 semanas' es un único rango contiguo, así
-    que basta una comparación. Devuelve también los INGRESO descartados por no
-    tener ID TERM CANVAS, para avisarlos en vez de omitirlos en silencio."""
-    # Se usa timedelta de la librería estándar y no pd.Timedelta: con NumPy 2.x
-    # este último emite un DeprecationWarning al recibir un entero "pelado"
-    # (unidad genérica), y el aviso salía en pantalla en cada menú.
-    hoy = pd.Timestamp.now().normalize() if hoy is None else pd.Timestamp(hoy).normalize()
-    desde = hoy - timedelta(days=DIAS_RETROSPECTIVA)
-
-    df = filtrar_por_nivel(df_terms, nivel).copy()
-    df["_inicio"] = pd.to_datetime(df["INICIO DE CLASES"], errors="coerce")
-    seleccion = df[df["_inicio"].notna() & (df["_inicio"] >= desde)].sort_values(
-        ["_inicio", "INGRESO"])
-
-    periodos: List[Periodo] = []
-    sin_term: List[str] = []
-    for _, fila in seleccion.iterrows():
-        if pd.isna(fila["ID TERM CANVAS"]):
-            sin_term.append(str(fila["INGRESO"]).strip())
-            continue
-        periodos.append(_fila_a_periodo(fila))
-
-    return periodos, sin_term
-
-
 # ── Cálculo de fechas reales del periodo ─────────────────────────────────
 
-HORA_INICIO_ACTIVIDAD = "05:00:00"
-HORA_FIN_ACTIVIDAD = "04:55:59"
+# Las horas se declaran en hora de Colombia -- que es como se piensan las
+# fechas del calendario academico -- y se convierten a UTC con a_iso_utc al
+# escribirlas, porque Canvas solo acepta UTC. Antes estaban ya convertidas a
+# mano ("05:00:00Z" / "04:55:59Z"), lo que escondia dos cosas: que son las
+# 00:00 y las 23:55:59 locales, y que la hora de cierre cae en el dia
+# ANTERIOR al que dice FIN en la plantilla.
+HORA_APERTURA_LOCAL = time(0, 0, 0)
+HORA_CIERRE_LOCAL = time(23, 55, 59)
+
+# La actividad cierra la noche anterior a FIN: 23:55:59 del dia previo son
+# los ultimos cinco minutos antes de la medianoche con la que empieza FIN,
+# o sea que FIN se comporta como un limite exclusivo. Es el comportamiento
+# que este script ha tenido siempre; se deja explicito en vez de escondido
+# dentro de un "04:55:59Z".
+DIAS_ANTES_DE_FIN = timedelta(days=1)
 
 # El "reloj" de actividades (semana 1, semana 2, ...) siempre arranca en
 # martes, sin importar qué día caiga INICIO DE CLASES -- igual al ancla de
@@ -445,9 +309,12 @@ def calcular_fechas_actividades(periodo: Periodo, plantilla_file: Path = PLANTIL
     de clases del periodo. Devuelve un DataFrame con el mismo esquema que
     activitiesmaster.csv (tipo, nombre, fecha_inicio, fecha_fin).
 
-    La hora se fija a HORA_INICIO_ACTIVIDAD/HORA_FIN_ACTIVIDAD (igual al
-    patrón ya usado en activitiesmaster.csv) en vez de heredar la hora de
-    la plantilla, porque en la hoja Posgrado INICIO/FIN no traen hora real.
+    La hora se fija a HORA_APERTURA_LOCAL/HORA_CIERRE_LOCAL (igual al patrón
+    ya usado en activitiesmaster.csv) en vez de heredar la hora de la
+    plantilla, porque en la hoja Posgrado INICIO/FIN no traen hora real.
+    Se declaran en hora de Colombia y salen a UTC, que es lo que guarda
+    Canvas: abre a las 00:00 del día de inicio y cierra a las 23:55:59 de la
+    noche anterior a FIN (ver DIAS_ANTES_DE_FIN).
 
     El ancla de offsets es el martes inmediatamente anterior o igual a
     INICIO DE CLASES (ver DIA_SEMANA_ANCLA), no INICIO DE CLASES en sí,
@@ -461,11 +328,13 @@ def calcular_fechas_actividades(periodo: Periodo, plantilla_file: Path = PLANTIL
     for act in actividades:
         fecha_inicio = inicio_clases + act.offset_inicio
         fecha_fin = inicio_clases + act.offset_fin
+        apertura = datetime.combine(fecha_inicio.date(), HORA_APERTURA_LOCAL)
+        cierre = datetime.combine((fecha_fin - DIAS_ANTES_DE_FIN).date(), HORA_CIERRE_LOCAL)
         filas.append({
             "tipo": act.tipo,
             "nombre": act.nombre,
-            "fecha_inicio": f"{fecha_inicio.strftime('%Y-%m-%d')}T{HORA_INICIO_ACTIVIDAD}Z",
-            "fecha_fin": f"{fecha_fin.strftime('%Y-%m-%d')}T{HORA_FIN_ACTIVIDAD}Z",
+            "fecha_inicio": a_iso_utc(apertura),
+            "fecha_fin": a_iso_utc(cierre),
         })
 
     return pd.DataFrame(filas)
@@ -631,28 +500,6 @@ def aplicar_plan(client: CanvasClient, plan: PlanCurso) -> List[Dict[str, Any]]:
 
 
 # ── Menú interactivo ──────────────────────────────────────────────────────
-
-def _n(cantidad: int, singular: str, plural: Optional[str] = None) -> str:
-    """'1 curso' / '3 cursos', para no llenar la interfaz de '(s)'."""
-    return f"{cantidad} {singular if cantidad == 1 else (plural or singular + 's')}"
-
-
-def elegir_opcion(encabezado: str, opciones: List[str]) -> str:
-    """Muestra un menú numerado y devuelve la opción elegida ('1', '2', ...).
-
-    Todos los menús del script pasan por aquí para que el formato, el prompt
-    y el mensaje de error sean siempre los mismos."""
-    print(Fore.CYAN + f"\n{encabezado}")
-    for numero, texto in enumerate(opciones, start=1):
-        print(Fore.WHITE + f"  {numero}. {texto}")
-
-    validas = {str(numero) for numero in range(1, len(opciones) + 1)}
-    while True:
-        opcion = input(Fore.YELLOW + f"\nOpción [1-{len(opciones)}]: " + Style.RESET_ALL).strip()
-        if opcion in validas:
-            return opcion
-        print(Fore.RED + f"Opción no válida. Escribe un número del 1 al {len(opciones)}.")
-
 
 def preguntar_modo() -> Optional[bool]:
     """Simular o aplicar. True = simulación, False = real, None = cancelar."""
@@ -1043,54 +890,6 @@ def imprimir_resumen(salida: ResultadoProceso, dry_run: bool) -> None:
                            "volverán a aparecer como pendientes en la próxima corrida.")
 
 
-PALABRAS_SALIR = ("salir", "s", "exit", "q")
-
-
-def pedir_periodo(df_terms: pd.DataFrame, nivel: Optional[str] = None) -> Optional[Periodo]:
-    """Pide el INGRESO (p. ej. '202680-K1') y lo resuelve contra
-    terms_power_bi.csv, insistiendo hasta que sea válido. Solo acepta
-    periodos del nivel indicado. Devuelve None si el usuario decide volver."""
-    print(Fore.CYAN + f"\nPeriodo específico{f' de {nivel}' if nivel else ''}")
-    print(Fore.WHITE + f"  Escribe el INGRESO (ej. {_ingreso_de_ejemplo(df_terms, nivel)}) "
-                       "o 'salir' para volver.")
-
-    while True:
-        respuesta = input(Fore.YELLOW + "\nINGRESO: " + Style.RESET_ALL).strip()
-
-        if respuesta.lower() in PALABRAS_SALIR:
-            return None
-        if not respuesta:
-            print(Fore.RED + "❌ No ingresaste nada. Escribe un INGRESO o 'salir'.")
-            continue
-
-        try:
-            return resolver_periodo(respuesta, df_terms, nivel)
-        except IngresoNoEncontrado as e:
-            print(Fore.RED + f"❌ El ingreso '{e.ingreso}' no existe en {TERMS_POWER_BI_FILE.name}.")
-            if e.sugerencias:
-                print(Fore.YELLOW + "   ¿Quisiste decir alguno de estos?: "
-                                    + ", ".join(e.sugerencias))
-            print(Fore.WHITE + "   Intenta de nuevo.")
-        except IngresoDeOtroNivel as e:
-            print(Fore.RED + f"❌ El ingreso '{e.ingreso}' es de {e.nivel_real} y estás "
-                             f"trabajando en {e.nivel_esperado}.")
-            print(Fore.WHITE + f"   Escribe un INGRESO de {e.nivel_esperado}, o 'salir' para "
-                               "volver y cambiar de nivel.")
-        except IngresoSinTermCanvas as e:
-            print(Fore.RED + f"❌ El ingreso '{e.ingreso}' existe, pero no tiene ID TERM CANVAS "
-                             "asignado en el archivo (periodo aún no creado en Canvas).")
-            print(Fore.WHITE + "   Elige otro INGRESO.")
-
-
-def _ingreso_de_ejemplo(df_terms: pd.DataFrame, nivel: Optional[str]) -> str:
-    """Un INGRESO real del nivel elegido, para que el ejemplo del prompt no
-    sea de la modalidad equivocada."""
-    del_nivel = filtrar_por_nivel(df_terms, nivel)
-    if del_nivel.empty:
-        return "202680-K1"
-    return str(del_nivel.iloc[-1]["INGRESO"]).strip()
-
-
 def preguntar_siguiente_accion(nivel: str) -> str:
     """Menú de cierre. Devuelve 'seguir', 'nivel' o 'salir'."""
     opcion = elegir_opcion("¿Qué sigue?", [
@@ -1174,35 +973,6 @@ def procesar_periodo(client: CanvasClient, periodo: Periodo) -> bool:
 
 
 # ── Modo lote: periodos vigentes y futuros ───────────────────────────────
-
-def confirmar(pregunta: str) -> bool:
-    while True:
-        respuesta = input(Fore.YELLOW + f"{pregunta} (s/n): " + Style.RESET_ALL).strip().lower()
-        if respuesta in ("s", "si", "sí", "y", "yes"):
-            return True
-        if respuesta in ("n", "no"):
-            return False
-        print(Fore.RED + "Responde 's' o 'n'.")
-
-
-def mostrar_periodos(periodos: List[Periodo], sin_term: List[str],
-                      hoy: pd.Timestamp) -> None:
-    """Tabla de los periodos que entrarían al lote. No lleva columna de nivel
-    porque el nivel ya se eligió en el menú y sería igual en todas las filas."""
-    desde = (hoy - timedelta(days=DIAS_RETROSPECTIVA)).date()
-    print(Fore.WHITE + f"\n{_n(len(periodos), 'periodo')} con inicio de clases desde el {desde} "
-                       f"(hoy − {DIAS_RETROSPECTIVA} días):\n")
-    print(Fore.CYAN + f"  {'INGRESO':<12} {'TÉRMINO':>8}  {'INICIO':<12} {'FIN':<12} ESTADO")
-    for p in periodos:
-        estado = "futuro" if p.inicio_clases >= hoy else "en curso"
-        print(Fore.WHITE + f"  {p.ingreso:<12} {p.canvas_term_id:>8}  "
-                           f"{str(p.inicio_clases.date()):<12} {str(p.fin_clases.date()):<12} "
-                           f"{estado}")
-
-    if sin_term:
-        print(Fore.YELLOW + f"\n  ⚠️  {_n(len(sin_term), 'periodo')} quedaron fuera por no tener "
-                            f"ID TERM CANVAS: {', '.join(sin_term)}")
-
 
 def preguntar_alcance_lote(total_periodos: int) -> Optional[bool]:
     """Alcance para TODOS los periodos del lote. True = solo cursos nuevos,
@@ -1322,19 +1092,9 @@ def ejecutar_lote(client: CanvasClient, df_terms: pd.DataFrame,
     """Modo lote: simula todos los periodos vigentes/futuros del nivel
     elegido, muestra el consolidado y solo entonces ofrece aplicarlo.
     Devuelve False si se canceló antes de ejecutar nada."""
-    hoy = pd.Timestamp.now().normalize()
-    periodos, sin_term = seleccionar_periodos_vigentes(df_terms, hoy, nivel)
-
     titulo(f"📦 Lote de {nivel or 'todos los niveles'}")
+    periodos = pedir_periodos_vigentes(df_terms, nivel)
     if not periodos:
-        print(Fore.YELLOW + f"No hay periodos de {nivel or 'ningún nivel'} vigentes ni futuros "
-                            f"(inicio de clases desde hoy − {DIAS_RETROSPECTIVA} días).")
-        return False
-
-    mostrar_periodos(periodos, sin_term, hoy)
-
-    if not confirmar("\n¿Continuar con estos periodos?"):
-        print(Fore.YELLOW + "Cancelado.")
         return False
 
     solo_nuevos = preguntar_alcance_lote(len(periodos))
@@ -1383,15 +1143,6 @@ def ejecutar_lote(client: CanvasClient, df_terms: pd.DataFrame,
 
 # ── Menú principal ────────────────────────────────────────────────────────
 
-def menu_nivel() -> Optional[str]:
-    """Primer menú: sobre qué nivel de estudio se va a trabajar. Todo lo que
-    sigue queda acotado a ese nivel. Devuelve None si el usuario sale."""
-    opcion = elegir_opcion("Nivel de estudio", list(NIVELES) + ["Salir"])
-    if opcion == str(len(NIVELES) + 1):
-        return None
-    return NIVELES[int(opcion) - 1]
-
-
 def menu_principal(nivel: str) -> str:
     return elegir_opcion(f"{nivel} — ¿qué deseas hacer?", [
         "Aplicar fechas a los periodos vigentes y futuros",
@@ -1413,8 +1164,8 @@ def main():
 
     salir = False
     while not salir:
-        nivel = menu_nivel()
-        if nivel is None:
+        continuar, nivel = menu_nivel()
+        if not continuar:
             break
 
         while True:
