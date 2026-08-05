@@ -13,9 +13,12 @@ import importlib.util
 import io
 import os
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("ACCESS_TOKEN", "token-de-prueba")
 
@@ -44,11 +47,32 @@ CURSOS = [{"id": i, "name": f"Curso {i}"} for i in (1, 2, 3)]
 
 def recorrer(accion, **kwargs):
     """Ejecuta _recorrer_cursos silenciando la salida de consola.
+    Devuelve (resultados, filas de error).
 
     Se redirige también stderr porque las barras de tqdm van ahí, no a
     stdout, y ensuciarían la salida de las pruebas."""
     with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
         return informe._recorrer_cursos([(PERIODO, CURSOS)], accion, **kwargs)
+
+
+class Contador:
+    """Cuenta intentos por curso desde varios hilos.
+
+    Un dict pelado bastaría mientras cada hilo toque solo su clave, pero
+    entonces la prueba dependería de ese detalle: con lock, mide lo que
+    quiere medir y no la suerte del planificador."""
+
+    def __init__(self):
+        self._valores = {}
+        self._lock = threading.Lock()
+
+    def contar(self, clave) -> int:
+        with self._lock:
+            self._valores[clave] = self._valores.get(clave, 0) + 1
+            return self._valores[clave]
+
+    def __getitem__(self, clave) -> int:
+        return self._valores[clave]
 
 
 class TestValeReintentar(unittest.TestCase):
@@ -81,51 +105,48 @@ class TestValeReintentar(unittest.TestCase):
 
 class TestRecorrerCursos(unittest.TestCase):
     def test_un_curso_roto_no_detiene_el_recorrido(self):
-        procesados = []
-
         def accion(sel, curso):
             if curso["id"] == 2:
                 raise CanvasAPIError("x", 403, "not authorized", "op")
-            procesados.append(curso["id"])
+            return curso["id"]
 
-        errores = recorrer(accion)
-        self.assertEqual(procesados, [1, 3])
+        resultados, errores = recorrer(accion)
+        self.assertEqual(resultados, [1, 3])
         self.assertEqual([e["Curso_ID"] for e in errores], [2])
 
     def test_fallo_transitorio_se_recupera_en_el_reintento(self):
-        intentos, procesados = {}, []
+        intentos = Contador()
 
         def accion(sel, curso):
-            intentos[curso["id"]] = intentos.get(curso["id"], 0) + 1
-            if curso["id"] == 2 and intentos[curso["id"]] == 1:
+            if curso["id"] == 2 and intentos.contar(curso["id"]) == 1:
                 raise CanvasAPIError("x", 503, "unavailable", "op")
-            procesados.append(curso["id"])
+            return curso["id"]
 
-        errores = recorrer(accion)
+        resultados, errores = recorrer(accion)
         self.assertEqual(errores, [])
-        self.assertEqual(sorted(procesados), [1, 2, 3])
+        self.assertEqual(sorted(resultados), [1, 2, 3])
 
     def test_fallo_permanente_no_gasta_un_segundo_intento(self):
-        intentos = {}
+        intentos = Contador()
 
         def accion(sel, curso):
-            intentos[curso["id"]] = intentos.get(curso["id"], 0) + 1
+            intentos.contar(curso["id"])
             if curso["id"] == 2:
                 raise CanvasAPIError("x", 403, "not authorized", "op")
 
-        errores = recorrer(accion)
+        _, errores = recorrer(accion)
         self.assertEqual(intentos[2], 1)
         self.assertEqual(errores[0]["Reintentado"], "No")
 
     def test_se_reintenta_una_sola_vez(self):
-        intentos = {}
+        intentos = Contador()
 
         def accion(sel, curso):
-            intentos[curso["id"]] = intentos.get(curso["id"], 0) + 1
+            intentos.contar(curso["id"])
             if curso["id"] == 2:
                 raise CanvasAPIError("x", 500, "sigue roto", "op")
 
-        errores = recorrer(accion)
+        _, errores = recorrer(accion)
         self.assertEqual(intentos[2], 2)  # original + un reintento, no más
         self.assertEqual(errores[0]["Reintentado"], "Sí")
 
@@ -134,22 +155,74 @@ class TestRecorrerCursos(unittest.TestCase):
             if curso["id"] == 2:
                 raise CanvasAPIError("x", 404, "not found", "op")
 
-        fila = recorrer(accion)[0]
+        fila = recorrer(accion)[1][0]
         self.assertEqual(fila["Periodo"], "202660-B1")
         self.assertEqual(fila["Periodo_ID"], "1327")
         self.assertEqual(fila["Curso_Nombre"], "Curso 2")
         self.assertIn("404", fila["Error"])
 
     def test_se_puede_desactivar_el_reintento(self):
-        intentos = {}
+        intentos = Contador()
 
         def accion(sel, curso):
-            intentos[curso["id"]] = intentos.get(curso["id"], 0) + 1
+            intentos.contar(curso["id"])
             if curso["id"] == 2:
                 raise CanvasAPIError("x", 500, "roto", "op")
 
         recorrer(accion, reintentar=False)
         self.assertEqual(intentos[2], 1)
+
+
+class TestParalelismo(unittest.TestCase):
+    """El barrido va en varios hilos; el Excel no puede depender de eso."""
+
+    def test_los_resultados_salen_en_el_orden_de_entrada(self):
+        # Se invierte deliberadamente el orden de finalización: el curso 1
+        # tarda más que el 3. Sin reordenar, el Excel saldría distinto en
+        # cada corrida.
+        def accion(sel, curso):
+            time.sleep(0.05 * (4 - curso["id"]))
+            return curso["id"]
+
+        resultados, _ = recorrer(accion)
+        self.assertEqual(resultados, [1, 2, 3])
+
+    def test_los_errores_tambien_salen_ordenados(self):
+        def accion(sel, curso):
+            time.sleep(0.05 * (4 - curso["id"]))
+            raise CanvasAPIError("x", 404, "not found", "op")
+
+        _, errores = recorrer(accion)
+        self.assertEqual([e["Curso_ID"] for e in errores], [1, 2, 3])
+
+    def test_realmente_corre_en_paralelo(self):
+        # Tres cursos de 0.3 s cada uno: en serie serían 0.9 s.
+        def accion(sel, curso):
+            time.sleep(0.3)
+            return curso["id"]
+
+        inicio = time.monotonic()
+        recorrer(accion)
+        self.assertLess(time.monotonic() - inicio, 0.6)
+
+    def test_con_un_hilo_sigue_funcionando(self):
+        # CANVAS_HILOS=1 es la vía de escape si Canvas empieza a limitar.
+        with patch.dict(os.environ, {"CANVAS_HILOS": "1"}):
+            self.assertEqual(informe._hilos(), 1)
+            resultados, _ = recorrer(lambda sel, curso: curso["id"])
+        self.assertEqual(resultados, [1, 2, 3])
+
+    def test_hilos_se_acota_a_un_rango_sensato(self):
+        casos = {"0": 1, "-4": 1, "99": informe.HILOS_MAXIMO,
+                 "no-es-un-numero": informe.HILOS_POR_DEFECTO}
+        for valor, esperado in casos.items():
+            with patch.dict(os.environ, {"CANVAS_HILOS": valor}):
+                self.assertEqual(informe._hilos(), esperado, valor)
+
+    def test_sin_variable_de_entorno_usa_el_valor_por_defecto(self):
+        entorno = {k: v for k, v in os.environ.items() if k != "CANVAS_HILOS"}
+        with patch.dict(os.environ, entorno, clear=True):
+            self.assertEqual(informe._hilos(), informe.HILOS_POR_DEFECTO)
 
 
 class TestFechasLocales(unittest.TestCase):

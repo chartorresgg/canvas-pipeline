@@ -3,6 +3,7 @@ reintentos con backoff (errores de red y límite de tasa 429) y
 paginación automática."""
 
 import atexit
+import threading
 import time
 from typing import Any, Iterator, Optional
 
@@ -66,6 +67,11 @@ class CanvasClient:
         self.session.mount("https://", adapter)
         self.session.mount("http://", adapter)
 
+        # El contador de consumo se toca desde varios hilos cuando un script
+        # pide cursos en paralelo (03_informe_actividades): sin lock, dos
+        # "+=" simultáneos pierden uno de los dos costos y el total del log
+        # queda por debajo del real.
+        self._lock_consumo = threading.Lock()
         self._costo_acumulado = 0.0
         self._cuota_baja_advertida = False
         atexit.register(self._loguear_resumen_consumo)
@@ -160,9 +166,12 @@ class CanvasClient:
         costo = response.headers.get("X-Request-Cost")
         if costo:
             try:
-                self._costo_acumulado += float(costo)
+                valor = float(costo)
             except ValueError:
-                pass
+                valor = None
+            if valor is not None:
+                with self._lock_consumo:
+                    self._costo_acumulado += valor
 
         restante = response.headers.get("X-Rate-Limit-Remaining")
         if restante is None:
@@ -172,16 +181,22 @@ class CanvasClient:
         except ValueError:
             return
 
-        if restante_val < QUOTA_WARNING_THRESHOLD:
-            if not self._cuota_baja_advertida:
-                logger.warning(
-                    f"Cuota de la API de Canvas baja: quedan {restante_val:.1f} puntos "
-                    f"(umbral de aviso: {QUOTA_WARNING_THRESHOLD:.0f}). Si sigue bajando, "
-                    "Canvas empezará a rechazar requests con 403/429."
-                )
+        # El aviso se emite una sola vez aunque varios hilos vean la cuota
+        # baja a la vez: quien entra primero deja la marca puesta.
+        avisar = False
+        with self._lock_consumo:
+            if restante_val < QUOTA_WARNING_THRESHOLD:
+                avisar = not self._cuota_baja_advertida
                 self._cuota_baja_advertida = True
-        else:
-            self._cuota_baja_advertida = False
+            else:
+                self._cuota_baja_advertida = False
+
+        if avisar:
+            logger.warning(
+                f"Cuota de la API de Canvas baja: quedan {restante_val:.1f} puntos "
+                f"(umbral de aviso: {QUOTA_WARNING_THRESHOLD:.0f}). Si sigue bajando, "
+                "Canvas empezará a rechazar requests con 403/429."
+            )
 
     def _loguear_resumen_consumo(self) -> None:
         if self._costo_acumulado > 0:

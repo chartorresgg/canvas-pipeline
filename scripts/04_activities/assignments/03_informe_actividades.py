@@ -15,6 +15,11 @@ antes cada informe repetía el mismo barrido y pagaba el doble de cuota de
 API. La opción "Refrescar datos" del menú vuelve a bajarlos si algo cambió
 en Canvas a mitad de sesión.
 
+La descarga va en paralelo (6 cursos a la vez por defecto), porque un
+barrido secuencial se pasa el tiempo esperando respuestas. Se ajusta con la
+variable de entorno CANVAS_HILOS: bájala si Canvas empieza a responder
+403/429 por límite de tasa, ponla en 1 para volver al recorrido secuencial.
+
 Un curso que falle en la API no tumba el informe: se anota en la hoja
 "Errores" y el recorrido sigue. Los que fallaron por algo pasajero (5xx,
 cuota agotada) se reintentan una vez al final; los que fallaron por
@@ -41,13 +46,15 @@ Consolida la reportería de: actividades_fechasv3.py y fechas_v4.py.
 Fuente de datos: API Canvas paginada vía canvas_toolkit.
 """
 
+import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, List, NamedTuple, Optional, Tuple
 
 import pandas as pd
 from colorama import Fore, Style, init
@@ -157,11 +164,6 @@ def _nombre_hoja(nombre: str) -> str:
     return re.sub(r"[\[\]:*?/\\]", "-", nombre)[:31]
 
 
-def _barra(sel: PeriodoSeleccionado, cursos: list[dict]) -> tqdm:
-    return tqdm(cursos, desc=f"  {sel.etiqueta}", unit="curso",
-                bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}", colour="cyan")
-
-
 class _CursoFallido(NamedTuple):
     sel: PeriodoSeleccionado
     curso: dict
@@ -204,49 +206,115 @@ def _fila_error(fallido: _CursoFallido) -> dict:
     }
 
 
-def _recorrer_cursos(seleccion: Seleccion, accion: Callable,
-                      reintentar: bool = True) -> List[dict]:
-    """Aplica `accion(sel, curso)` a cada curso de la selección, aislando los
-    fallos: el que reviente se anota y el recorrido continúa.
+HILOS_POR_DEFECTO = 6
+HILOS_MAXIMO = 16
 
-    Sin esto, un solo curso ilegible aborta un barrido de cientos y se pierde
-    todo lo ya descargado — client.paginate lanza CanvasAPIError a propósito
-    (strict=True) para no devolver listas parciales en silencio, así que el
-    aislamiento tiene que hacerse aquí, curso por curso.
 
-    Los que fallaron por algo pasajero se reintentan una vez al final (ver
-    _reintentar). IMPORTANTE: `accion` debe hacer sus lecturas ANTES de
-    acumular nada, porque un curso que falla se vuelve a ejecutar entero; si
-    dejara filas a medias antes de reventar, el reintento las duplicaría.
+def _hilos() -> int:
+    """Cuántos cursos se piden a Canvas a la vez.
 
-    Devuelve las filas de error, que cada informe vuelca en su hoja 'Errores'.
+    Un barrido secuencial gasta casi todo su tiempo esperando respuestas, así
+    que paralelizar es lo que más acorta la corrida. El tope no es arbitrario:
+    CanvasClient monta el adaptador HTTP con pool_maxsize=20, y por encima de
+    eso los hilos se quedarían haciendo cola por una conexión.
+
+    Se puede bajar con CANVAS_HILOS si Canvas empieza a responder 403/429 por
+    límite de tasa; con 1 el recorrido vuelve a ser secuencial."""
+    try:
+        valor = int(os.getenv("CANVAS_HILOS", HILOS_POR_DEFECTO))
+    except ValueError:
+        return HILOS_POR_DEFECTO
+    return max(1, min(valor, HILOS_MAXIMO))
+
+
+def _ejecutar_en_paralelo(accion: Callable, pendientes: List[Tuple[PeriodoSeleccionado, dict]],
+                           descripcion: str, colour: str = "cyan"
+                           ) -> Tuple[List[Any], List[_CursoFallido]]:
+    """Ejecuta `accion(sel, curso)` sobre cada par, en varios hilos.
+
+    Devuelve (resultados, fallidos) en el ORDEN DE ENTRADA, no en el de
+    finalización: dos corridas sobre los mismos datos tienen que producir el
+    mismo Excel, y con hilos el orden de llegada es impredecible.
     """
+    exitos: dict[int, Any] = {}
+    fallidos: dict[int, _CursoFallido] = {}
+    barra = tqdm(total=len(pendientes), desc=descripcion, unit="curso",
+                 bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}", colour=colour)
+
+    with ThreadPoolExecutor(max_workers=_hilos()) as pool:
+        futuros = {pool.submit(accion, sel, curso): i
+                   for i, (sel, curso) in enumerate(pendientes)}
+        try:
+            for futuro in as_completed(futuros):
+                indice = futuros[futuro]
+                sel, curso = pendientes[indice]
+                try:
+                    exitos[indice] = futuro.result()
+                except Exception as e:
+                    fallidos[indice] = _CursoFallido(sel, curso, e)
+                barra.update(1)
+        except KeyboardInterrupt:
+            # Sin cancelar la cola, salir del `with` esperaría a que se
+            # ejecuten TODOS los cursos encolados: un Ctrl+C sobre un lote
+            # grande tardaría minutos en surtir efecto. Cancelándola solo se
+            # espera a los que ya están en vuelo.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        finally:
+            barra.close()
+
+    return ([exitos[i] for i in sorted(exitos)],
+            [fallidos[i] for i in sorted(fallidos)])
+
+
+def _recorrer_cursos(seleccion: Seleccion, accion: Callable,
+                      reintentar: bool = True) -> Tuple[List[Any], List[dict]]:
+    """Aplica `accion(sel, curso)` a cada curso de la selección, en paralelo y
+    aislando los fallos: el que reviente se anota y el recorrido continúa.
+
+    Sin ese aislamiento, un solo curso ilegible aborta un barrido de cientos y
+    se pierde todo lo ya descargado — client.paginate lanza CanvasAPIError a
+    propósito (strict=True) para no devolver listas parciales en silencio, así
+    que hay que atajarlo aquí, curso por curso.
+
+    `accion` DEVUELVE lo que produjo para ese curso; no debe acumular nada por
+    su cuenta. Es lo que hace segura la concurrencia (ningún hilo toca
+    estructuras compartidas) y a la vez lo que hace inofensivo el reintento:
+    un curso que falla se vuelve a ejecutar entero, y si hubiera ido dejando
+    filas a medias antes de reventar, quedarían duplicadas.
+
+    Devuelve (resultados, filas de error). Las filas de error van a la hoja
+    'Errores' de cada informe.
+    """
+    resultados: List[Any] = []
     fallidos: List[_CursoFallido] = []
     for sel, cursos in seleccion:
-        barra = _barra(sel, cursos)
-        for curso in barra:
-            try:
-                accion(sel, curso)
-            except Exception as e:
-                fallidos.append(_CursoFallido(sel, curso, e))
-        barra.close()
+        r, f = _ejecutar_en_paralelo(accion, [(sel, c) for c in cursos],
+                                      descripcion=f"  {sel.etiqueta}")
+        resultados.extend(r)
+        fallidos.extend(f)
 
     if fallidos and reintentar:
-        fallidos = _reintentar(accion, fallidos)
+        recuperados, fallidos = _reintentar(accion, fallidos)
+        # Los recuperados se añaden al final en vez de en su posición
+        # original: el orden dentro de una corrida sigue siendo estable, y
+        # reordenar por un fallo transitorio no aporta nada.
+        resultados.extend(recuperados)
 
     if fallidos:
         print(Fore.RED + f"\n⚠️  {len(fallidos)} curso(s) fallaron y quedan FUERA de los datos; "
                          "van anotados en la hoja 'Errores'.")
-    return [_fila_error(f) for f in fallidos]
+    return resultados, [_fila_error(f) for f in fallidos]
 
 
-def _reintentar(accion: Callable, fallidos: List[_CursoFallido]) -> List[_CursoFallido]:
+def _reintentar(accion: Callable, fallidos: List[_CursoFallido]
+                 ) -> Tuple[List[Any], List[_CursoFallido]]:
     """Segunda y última pasada sobre los cursos que fallaron por algo
-    transitorio. Devuelve los que quedan como fallo definitivo."""
+    transitorio. Devuelve (resultados recuperados, fallos definitivos)."""
     reintentables = [f for f in fallidos if _vale_reintentar(f.error)]
     definitivos = [f for f in fallidos if not _vale_reintentar(f.error)]
     if not reintentables:
-        return definitivos
+        return [], definitivos
 
     print(Fore.YELLOW + f"\n🔁 {len(reintentables)} curso(s) fallaron por algo que puede ser "
                         f"pasajero. Reintentando en {ESPERA_ANTES_DE_REINTENTAR}s...")
@@ -254,20 +322,13 @@ def _reintentar(accion: Callable, fallidos: List[_CursoFallido]) -> List[_CursoF
     # reintentar de inmediato vuelve a fallar seguro.
     time.sleep(ESPERA_ANTES_DE_REINTENTAR)
 
-    siguen_fallando: List[_CursoFallido] = []
-    barra = tqdm(reintentables, desc="  Reintento", unit="curso",
-                 bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}", colour="yellow")
-    for fallido in barra:
-        try:
-            accion(fallido.sel, fallido.curso)
-        except Exception as e:
-            siguen_fallando.append(fallido._replace(error=e, reintentado=True))
-    barra.close()
+    recuperados, siguen_fallando = _ejecutar_en_paralelo(
+        accion, [(f.sel, f.curso) for f in reintentables],
+        descripcion="  Reintento", colour="yellow")
 
-    recuperados = len(reintentables) - len(siguen_fallando)
     if recuperados:
-        print(Fore.GREEN + f"   ✅ {recuperados} curso(s) recuperados en el reintento.")
-    return definitivos + siguen_fallando
+        print(Fore.GREEN + f"   ✅ {len(recuperados)} curso(s) recuperados en el reintento.")
+    return recuperados, definitivos + [f._replace(reintentado=True) for f in siguen_fallando]
 
 
 def _a_dataframe(filas: List[dict], columnas: List[str]) -> pd.DataFrame:
@@ -360,55 +421,71 @@ class Recoleccion:
         return _a_dataframe(self.actividades, COLUMNAS_ACTIVIDAD)
 
 
+def _procesar_curso(client: CanvasClient, sel: PeriodoSeleccionado,
+                     curso: dict) -> Tuple[dict, List[dict]]:
+    """Descarga los assignments de un curso y arma sus filas.
+
+    Devuelve (fila de curso, filas de actividad) en vez de acumular en una
+    estructura compartida: así se puede llamar desde varios hilos sin lock y
+    un reintento no puede duplicar nada (ver _recorrer_cursos).
+    """
+    actividades = _listar_actividades(client, curso["id"])
+    base = {
+        **_campos_periodo(sel),
+        "Curso_ID":     curso["id"],
+        "Curso_Nombre": curso.get("name", ""),
+        "Curso_Codigo": curso.get("course_code", ""),
+    }
+
+    filas_actividad = []
+    puntos_total = 0
+    tipos: dict[str, int] = {}
+    for act in actividades:
+        pts = act.get("points_possible") or 0
+        puntos_total += pts
+        for t in act.get("submission_types", ["unknown"]):
+            tipos[t] = tipos.get(t, 0) + 1
+
+        filas_actividad.append({
+            **base,
+            "Actividad_ID":      act.get("id"),
+            "Actividad_Nombre":  act.get("name", ""),
+            "Ponderacion":       pts,
+            "Fecha_Inicio":      _fecha_local(act.get("unlock_at")),
+            "Fecha_Vencimiento": _fecha_local(act.get("due_at")),
+            "Fecha_Bloqueo":     _fecha_local(act.get("lock_at")),
+            "Tipo_Submission":   ", ".join(act.get("submission_types", [])),
+            "Publicada":         "Sí" if act.get("published") else "No",
+        })
+
+    fila_curso = {
+        **base,
+        "Total_Actividades": len(actividades),
+        # round(2) porque sumar decimales en coma flotante deja ruido
+        # (12.5 + 12.5 + 5.5 = 30.500000000000004) que acabaría en el Excel.
+        "Ponderacion_Total": round(puntos_total, 2),
+        "Estado_Curso":      curso.get("workflow_state", ""),
+        "Tipos_Actividades": ", ".join(f"{k}:{v}" for k, v in tipos.items()),
+    }
+    return fila_curso, filas_actividad
+
+
 def recolectar_actividades(client: CanvasClient, seleccion: Seleccion) -> Recoleccion:
     """Recorre los cursos una vez y arma las dos granularidades a la vez.
 
     Los cursos sin ninguna actividad quedan igualmente en `cursos` (con
     total 0): son justamente los que interesa listar en el informe, y un
     groupby sobre las actividades los haría desaparecer."""
-    titulo("📥 Descargando actividades de Canvas (una sola vez)")
+    titulo(f"📥 Descargando actividades de Canvas ({_hilos()} en paralelo)")
     datos = Recoleccion(seleccion=seleccion)
 
-    def procesar(sel: PeriodoSeleccionado, curso: dict) -> None:
-        actividades = _listar_actividades(client, curso["id"])
-        base = {
-            **_campos_periodo(sel),
-            "Curso_ID":     curso["id"],
-            "Curso_Nombre": curso.get("name", ""),
-            "Curso_Codigo": curso.get("course_code", ""),
-        }
+    resultados, datos.errores = _recorrer_cursos(
+        seleccion, lambda sel, curso: _procesar_curso(client, sel, curso))
 
-        puntos_total = 0
-        tipos: dict[str, int] = {}
-        for act in actividades:
-            pts = act.get("points_possible") or 0
-            puntos_total += pts
-            for t in act.get("submission_types", ["unknown"]):
-                tipos[t] = tipos.get(t, 0) + 1
+    for fila_curso, filas_actividad in resultados:
+        datos.cursos.append(fila_curso)
+        datos.actividades.extend(filas_actividad)
 
-            datos.actividades.append({
-                **base,
-                "Actividad_ID":      act.get("id"),
-                "Actividad_Nombre":  act.get("name", ""),
-                "Ponderacion":       pts,
-                "Fecha_Inicio":      _fecha_local(act.get("unlock_at")),
-                "Fecha_Vencimiento": _fecha_local(act.get("due_at")),
-                "Fecha_Bloqueo":     _fecha_local(act.get("lock_at")),
-                "Tipo_Submission":   ", ".join(act.get("submission_types", [])),
-                "Publicada":         "Sí" if act.get("published") else "No",
-            })
-
-        datos.cursos.append({
-            **base,
-            "Total_Actividades": len(actividades),
-            # round(2) porque sumar decimales en coma flotante deja ruido
-            # (12.5 + 12.5 + 5.5 = 30.500000000000004) que acabaría en el Excel.
-            "Ponderacion_Total": round(puntos_total, 2),
-            "Estado_Curso":      curso.get("workflow_state", ""),
-            "Tipos_Actividades": ", ".join(f"{k}:{v}" for k, v in tipos.items()),
-        })
-
-    datos.errores = _recorrer_cursos(seleccion, procesar)
     print(Fore.WHITE + f"   {len(datos.cursos)} cursos · {len(datos.actividades)} actividades")
     return datos
 
