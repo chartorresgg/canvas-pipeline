@@ -12,11 +12,14 @@ carga por ruta.
 import importlib.util
 import io
 import os
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 os.environ.setdefault("ACCESS_TOKEN", "token-de-prueba")
+
+import pandas as pd  # noqa: E402
 
 from canvas_toolkit import CanvasAPIError  # noqa: E402
 from canvas_toolkit.terms import PeriodoSeleccionado  # noqa: E402
@@ -176,6 +179,85 @@ class TestFechasLocales(unittest.TestCase):
              "Fecha_Vencimiento": (ahora + timedelta(days=40)).strftime("%Y-%m-%d %H:%M:%S")},
         ]
         self.assertEqual(informe._proximas_a_vencer(filas), [])
+
+
+class TestSumas(unittest.TestCase):
+    """Canvas admite points_possible decimal; truncar hacía que el 'Resumen'
+    contradijera al 'Detalle_Cursos'."""
+
+    def test_total_conserva_los_decimales(self):
+        self.assertEqual(informe._total(pd.Series([12.5, 12.5, 5.5])), 30.5)
+
+    def test_total_limpia_el_ruido_de_coma_flotante(self):
+        # 0.1 + 0.2 da 0.30000000000000004 en float puro, y eso acabaría
+        # escrito tal cual en el Excel.
+        self.assertEqual(informe._total(pd.Series([0.1, 0.2])), 0.3)
+
+    def test_total_sobre_columna_vacia(self):
+        # Una columna sin filas queda con dtype object (ver _a_dataframe).
+        self.assertEqual(informe._total(pd.Series([], dtype=object)), 0.0)
+
+    def test_conteo_devuelve_entero(self):
+        total = informe._conteo(pd.Series([1, 2, 3]))
+        self.assertEqual(total, 6)
+        self.assertIsInstance(total, int)
+
+
+class TestHojasSiemprePresentes(unittest.TestCase):
+    """Las hojas condicionales rompían el consumo automático del Excel: un mes
+    sin errores hacía desaparecer la hoja 'Errores', que es justamente la que
+    avisa de datos incompletos."""
+
+    HOJAS_PONDERACIONES = [
+        "Detalle_Cursos", "Resumen", "Comparativa_Periodos",
+        "Top_20_Actividades", "Top_20_Ponderacion", "Cursos_Sin_Actividades",
+        "Errores",
+    ]
+    HOJAS_FECHAS = [
+        "Actividades_Detalladas", "Resumen_Por_Cursos", "Estadisticas",
+        "Proximas_30_Dias", "Sin_Fechas", "Errores",
+    ]
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._output_original = informe.OUTPUT_DIR
+        informe.OUTPUT_DIR = Path(self._tmp.name)
+
+    def tearDown(self):
+        informe.OUTPUT_DIR = self._output_original
+        self._tmp.cleanup()
+
+    def _recoleccion_vacia(self):
+        """Ni un curso, ni una actividad, ni un error: el peor caso para las
+        hojas condicionales."""
+        return informe.Recoleccion(seleccion=[(PERIODO, [])])
+
+    def _generar(self, funcion, datos):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            return funcion(datos)
+
+    @staticmethod
+    def _hojas(path):
+        # Con `with`: en Windows, un ExcelFile abierto impide borrar el
+        # directorio temporal en tearDown.
+        with pd.ExcelFile(path) as xl:
+            return xl.sheet_names
+
+    def test_ponderaciones_escribe_todas_sus_hojas_sin_datos(self):
+        path = self._generar(informe.generar_informe_ponderaciones, self._recoleccion_vacia())
+        self.assertEqual(self._hojas(path), self.HOJAS_PONDERACIONES)
+
+    def test_fechas_escribe_todas_sus_hojas_sin_datos(self):
+        path = self._generar(informe.generar_informe_fechas, self._recoleccion_vacia())
+        self.assertEqual(self._hojas(path), self.HOJAS_FECHAS)
+
+    def test_las_hojas_vacias_conservan_sus_encabezados(self):
+        path = self._generar(informe.generar_informe_fechas, self._recoleccion_vacia())
+        errores = pd.read_excel(path, "Errores")
+        self.assertEqual(list(errores.columns), informe.COLUMNAS_ERROR)
+        self.assertTrue(errores.empty)
+        self.assertEqual(list(pd.read_excel(path, "Proximas_30_Dias").columns),
+                         informe.COLUMNAS_PROXIMAS)
 
 
 if __name__ == "__main__":

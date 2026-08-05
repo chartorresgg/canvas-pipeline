@@ -2,14 +2,12 @@
 """
 Auditoría de actividades de Canvas LMS por período.
 
-Genera tres tipos de informe Excel:
+Genera dos tipos de informe Excel:
   1. Ponderaciones  — nivel curso: total de actividades y points_possible,
                       comparativa entre los períodos cargados, top-20 y
                       cursos sin actividades.
   2. Fechas         — nivel actividad: unlock_at / due_at / lock_at;
                       hojas "próximas 30 días" y "sin fechas asignadas".
-  3. Bancos         — bancos de preguntas por curso: cantidad, preguntas
-                      totales, promedio por banco, cursos sin bancos, top-20.
 
 Los assignments se descargan UNA vez por juego de períodos y de ahí salen
 tanto el informe 1 (agregado por curso) como el 2 (detalle por actividad):
@@ -24,6 +22,11 @@ permisos o por no existir no, porque insistir solo gastaría cuota. El
 "Resumen" siempre dice cuántos cursos quedaron fuera, para que un informe
 incompleto no se lea como completo.
 
+Cada informe escribe SIEMPRE todas sus hojas, vacías con encabezados si no
+hay filas. Que la hoja "Errores" desapareciera en las corridas sin errores
+rompía cualquier consumo automatico del Excel (Power BI), y justo la hoja
+que avisa de datos incompletos es la que menos debe faltar.
+
 Todas las fechas se muestran en hora de Colombia (UTC-5). Canvas las
 entrega en UTC; los informes anteriores a este cambio están corridos 5
 horas respecto a estos.
@@ -34,8 +37,7 @@ puede pedir el lote de períodos vigentes y futuros de un nivel de estudio,
 uno o varios INGRESO sueltos, o —como escape para períodos que todavía no
 están en el CSV— IDs de término de Canvas.
 
-Consolida la reportería de: actividades_fechasv3.py, fechas_v4.py y las
-métricas de bancos de auditoria_bancos.py.
+Consolida la reportería de: actividades_fechasv3.py y fechas_v4.py.
 Fuente de datos: API Canvas paginada vía canvas_toolkit.
 """
 
@@ -278,6 +280,24 @@ def _a_dataframe(filas: List[dict], columnas: List[str]) -> pd.DataFrame:
     return pd.DataFrame(filas) if filas else pd.DataFrame(columns=columnas)
 
 
+def _total(serie: pd.Series) -> float:
+    """Suma de una columna de ponderaciones, conservando los decimales.
+
+    No se usa int(): Canvas admite points_possible decimal (12.5), y truncar
+    hacía que el 'Resumen' contradijera al 'Detalle_Cursos' — el detalle
+    decía 30.5 y el resumen 30. Sobre cientos de cursos la diferencia se
+    acumula, y los promedios que salían de ese total ya nacían mal.
+
+    El round(2) final es contra el ruido de la suma en coma flotante
+    (12.5 + 12.5 + 5.5 puede dar 30.500000000000004)."""
+    return round(float(serie.sum()), 2)
+
+
+def _conteo(serie: pd.Series) -> int:
+    """Suma de una columna que cuenta cosas enteras (actividades, cursos)."""
+    return int(serie.sum())
+
+
 def _promedio(serie: pd.Series) -> float:
     """Media redondeada; 0 en vez de NaN cuando no hay filas."""
     return round(serie.mean(), 2) if len(serie) else 0.0
@@ -305,6 +325,15 @@ COLUMNAS_ACTIVIDAD = [
     "Periodo", "Periodo_ID", "Nivel", "Curso_ID", "Curso_Nombre", "Curso_Codigo",
     "Actividad_ID", "Actividad_Nombre", "Ponderacion", "Fecha_Inicio",
     "Fecha_Vencimiento", "Fecha_Bloqueo", "Tipo_Submission", "Publicada",
+]
+
+COLUMNAS_PROXIMAS = COLUMNAS_ACTIVIDAD + ["Dias_Restantes"]
+
+# El esquema de la hoja 'Errores' lo produce _fila_error; se declara aquí
+# para poder escribirla vacía (con encabezados) cuando no hubo ningún fallo.
+COLUMNAS_ERROR = [
+    "Periodo", "Periodo_ID", "Nivel", "Curso_ID", "Curso_Nombre", "Error",
+    "Reintentado",
 ]
 
 
@@ -372,7 +401,9 @@ def recolectar_actividades(client: CanvasClient, seleccion: Seleccion) -> Recole
         datos.cursos.append({
             **base,
             "Total_Actividades": len(actividades),
-            "Ponderacion_Total": puntos_total,
+            # round(2) porque sumar decimales en coma flotante deja ruido
+            # (12.5 + 12.5 + 5.5 = 30.500000000000004) que acabaría en el Excel.
+            "Ponderacion_Total": round(puntos_total, 2),
             "Estado_Curso":      curso.get("workflow_state", ""),
             "Tipos_Actividades": ", ".join(f"{k}:{v}" for k, v in tipos.items()),
         })
@@ -416,8 +447,8 @@ def generar_informe_ponderaciones(datos: Recoleccion) -> Path:
             "Valor": [
                 _etiquetas(seleccion),
                 len(df),
-                int(df["Total_Actividades"].sum()),
-                int(df["Ponderacion_Total"].sum()),
+                _conteo(df["Total_Actividades"]),
+                _total(df["Ponderacion_Total"]),
                 _promedio(df["Total_Actividades"]),
                 _promedio(df["Ponderacion_Total"]),
                 int((df["Total_Actividades"] == 0).sum()),
@@ -446,8 +477,8 @@ def generar_informe_ponderaciones(datos: Recoleccion) -> Path:
             ["Periodo", "Curso_Nombre", "Curso_Codigo", "Estado_Curso"]
         ].to_excel(writer, sheet_name="Cursos_Sin_Actividades", index=False)
 
-        if errores:
-            pd.DataFrame(errores).to_excel(writer, sheet_name="Errores", index=False)
+        _a_dataframe(errores, COLUMNAS_ERROR).to_excel(
+            writer, sheet_name="Errores", index=False)
 
     print(Fore.GREEN + f"\n✅ Reporte: {path}")
     _imprimir_resumen_ponderaciones(df, df_periodos, errores)
@@ -468,8 +499,8 @@ def _comparativa_periodos(df: pd.DataFrame, seleccion: Seleccion,
     for sel, cursos in seleccion:
         df_p = df[df["Periodo_ID"] == sel.term_id]
         procesados = len(df_p)
-        actividades = int(df_p["Total_Actividades"].sum())
-        ponderacion = int(df_p["Ponderacion_Total"].sum())
+        actividades = _conteo(df_p["Total_Actividades"])
+        ponderacion = _total(df_p["Ponderacion_Total"])
         filas.append({
             **_campos_periodo(sel),
             "Nombre_Termino":         sel.nombre,
@@ -488,8 +519,8 @@ def _comparativa_periodos(df: pd.DataFrame, seleccion: Seleccion,
 def _imprimir_resumen_ponderaciones(df: pd.DataFrame, df_periodos: pd.DataFrame,
                                      errores: List[dict]) -> None:
     print(Fore.WHITE + f"   Cursos procesados:      {len(df)}")
-    print(Fore.WHITE + f"   Total actividades:      {int(df['Total_Actividades'].sum())}")
-    print(Fore.WHITE + f"   Ponderación global:     {int(df['Ponderacion_Total'].sum())}")
+    print(Fore.WHITE + f"   Total actividades:      {_conteo(df['Total_Actividades'])}")
+    print(Fore.WHITE + f"   Ponderación global:     {_total(df['Ponderacion_Total'])}")
     sin = int((df["Total_Actividades"] == 0).sum())
     if sin:
         print(Fore.YELLOW + f"   ⚠️  Cursos sin actividades: {sin}")
@@ -575,7 +606,7 @@ def generar_informe_fechas(datos: Recoleccion) -> Path:
             ],
             "Valor": [
                 _etiquetas(seleccion), ZONA_HORARIA, total_cursos, total_act,
-                int(df_res["Ponderacion_Total"].sum()),
+                _total(df_res["Ponderacion_Total"]),
                 sum(1 for r in datos.actividades if r["Fecha_Vencimiento"] != SIN_FECHA),
                 len(sin_fechas),
                 len(proximas),
@@ -583,14 +614,12 @@ def generar_informe_fechas(datos: Recoleccion) -> Path:
             ],
         }).to_excel(writer, sheet_name="Estadisticas", index=False)
 
-        if proximas:
-            pd.DataFrame(proximas).to_excel(
-                writer, sheet_name="Proximas_30_Dias", index=False
-            )
-        if sin_fechas:
-            pd.DataFrame(sin_fechas).to_excel(writer, sheet_name="Sin_Fechas", index=False)
-        if errores:
-            pd.DataFrame(errores).to_excel(writer, sheet_name="Errores", index=False)
+        _a_dataframe(proximas, COLUMNAS_PROXIMAS).to_excel(
+            writer, sheet_name="Proximas_30_Dias", index=False)
+        _a_dataframe(sin_fechas, COLUMNAS_ACTIVIDAD).to_excel(
+            writer, sheet_name="Sin_Fechas", index=False)
+        _a_dataframe(errores, COLUMNAS_ERROR).to_excel(
+            writer, sheet_name="Errores", index=False)
 
     print(Fore.GREEN + f"\n✅ Reporte: {path}")
     print(Fore.WHITE + f"   Total actividades:         {total_act}")
@@ -600,115 +629,6 @@ def generar_informe_fechas(datos: Recoleccion) -> Path:
         print(Fore.YELLOW + f"   ⚠️  Sin ninguna fecha:        {len(sin_fechas)}")
     if errores:
         print(Fore.RED + f"   ❌ Cursos con error:        {len(errores)}")
-    return path
-
-
-# ── Informe 3: Bancos de preguntas ───────────────────────────────────────────
-
-COLUMNAS_BANCOS = [
-    "Periodo", "Periodo_ID", "Nivel", "Curso_ID", "Curso_Nombre", "Curso_Codigo",
-    "SIS_Course_ID", "Total_Bancos", "Total_Preguntas", "Promedio_Preguntas_Banco",
-    "Detalle_Bancos", "Estado_Curso",
-]
-
-
-def _metricas_bancos_curso(client: CanvasClient, course_id: int) -> dict:
-    """Bancos del curso con conteo de preguntas por banco (paginado)."""
-    bancos = list(client.paginate(
-        f"courses/{course_id}/question_banks",
-        params={"per_page": 100},
-        operation=f"Bancos de preguntas del curso {course_id}",
-    ))
-    detalle = []
-    total_preguntas = 0
-    for banco in bancos:
-        cantidad = sum(1 for _ in client.paginate(
-            f"courses/{course_id}/question_banks/{banco['id']}/questions",
-            params={"per_page": 100},
-            operation=f"Preguntas del banco {banco['id']} (curso {course_id})",
-        ))
-        total_preguntas += cantidad
-        detalle.append(f"{banco.get('title', 'Sin nombre')} ({cantidad} preg.)")
-    return {
-        "total_bancos": len(bancos),
-        "total_preguntas": total_preguntas,
-        "promedio_por_banco": round(total_preguntas / len(bancos), 2) if bancos else 0.0,
-        "detalle": " | ".join(detalle) if detalle else "Sin bancos",
-    }
-
-
-def generar_informe_bancos(client: CanvasClient, seleccion: Seleccion) -> Path:
-    """
-    Por cada curso: cantidad de bancos, preguntas totales y promedio por banco.
-    Hojas: Detalle_Cursos, Resumen, Top_20_Bancos, Cursos_Sin_Bancos, Errores.
-    Nota: cuenta las preguntas banco por banco — es el informe más lento.
-    """
-    titulo("🗂️  Generando informe de bancos de preguntas...")
-    filas: list[dict] = []
-
-    def procesar(sel: PeriodoSeleccionado, curso: dict) -> None:
-        metricas = _metricas_bancos_curso(client, curso["id"])
-        filas.append({
-            **_campos_periodo(sel),
-            "Curso_ID":                curso["id"],
-            "Curso_Nombre":            curso.get("name", ""),
-            "Curso_Codigo":            curso.get("course_code", ""),
-            "SIS_Course_ID":           curso.get("sis_course_id", ""),
-            "Total_Bancos":            metricas["total_bancos"],
-            "Total_Preguntas":         metricas["total_preguntas"],
-            "Promedio_Preguntas_Banco": metricas["promedio_por_banco"],
-            "Detalle_Bancos":          metricas["detalle"],
-            "Estado_Curso":            curso.get("workflow_state", ""),
-        })
-
-    errores = _recorrer_cursos(seleccion, procesar)
-
-    df = _a_dataframe(filas, COLUMNAS_BANCOS)
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    path = OUTPUT_DIR / f"informe_bancos_{_slug_periodos(seleccion)}_{generate_timestamp()}.xlsx"
-
-    with pd.ExcelWriter(path, engine="openpyxl") as writer:
-        df.to_excel(writer, sheet_name="Detalle_Cursos", index=False)
-
-        total_bancos = int(df["Total_Bancos"].sum())
-        total_preguntas = int(df["Total_Preguntas"].sum())
-        pd.DataFrame({
-            "Métrica": [
-                "Períodos", "Total Cursos", "Total Bancos", "Total Preguntas",
-                "Promedio Bancos por Curso", "Promedio Preguntas por Curso",
-                "Promedio Preguntas por Banco", "Cursos sin Bancos",
-                "Cursos con Error",
-            ],
-            "Valor": [
-                _etiquetas(seleccion),
-                len(df),
-                total_bancos,
-                total_preguntas,
-                _promedio(df["Total_Bancos"]),
-                _promedio(df["Total_Preguntas"]),
-                round(total_preguntas / total_bancos, 2) if total_bancos else 0,
-                int((df["Total_Bancos"] == 0).sum()),
-                len(errores),
-            ],
-        }).to_excel(writer, sheet_name="Resumen", index=False)
-
-        _mayores(df, 20, "Total_Bancos",
-                 ["Periodo", "Curso_Nombre", "Curso_Codigo", "Total_Bancos",
-                  "Total_Preguntas", "Promedio_Preguntas_Banco", "Detalle_Bancos"]
-                 ).to_excel(writer, sheet_name="Top_20_Bancos", index=False)
-
-        df[df["Total_Bancos"] == 0][
-            ["Periodo", "Curso_Nombre", "Curso_Codigo", "SIS_Course_ID", "Estado_Curso"]
-        ].to_excel(writer, sheet_name="Cursos_Sin_Bancos", index=False)
-
-        if errores:
-            pd.DataFrame(errores).to_excel(writer, sheet_name="Errores", index=False)
-
-    print(Fore.GREEN + f"\n✅ Reporte: {path}")
-    print(Fore.WHITE + f"   Cursos procesados: {len(df)}  ·  Bancos: {total_bancos}"
-                       f"  ·  Preguntas: {total_preguntas}")
-    if errores:
-        print(Fore.RED + f"   ❌ Cursos con error: {len(errores)} (ver hoja Errores)")
     return path
 
 
@@ -838,32 +758,29 @@ def main():
                f"{sesion.total_cursos} cursos · actividades {estado}")
         print(Fore.WHITE + "  1) 📊 Informe de ponderaciones y actividades (nivel curso)")
         print(Fore.WHITE + "  2) 📅 Informe detallado de fechas (nivel actividad)")
-        print(Fore.WHITE + "  3) 🗂️  Informe de bancos de preguntas (lento: cuenta pregunta por banco)")
-        print(Fore.WHITE + "  4) 🔄 Refrescar las actividades desde Canvas")
-        print(Fore.WHITE + "  5) 📆 Cambiar períodos")
-        print(Fore.WHITE + "  6) 🚪 Salir")
+        print(Fore.WHITE + "  3) 🔄 Refrescar las actividades desde Canvas")
+        print(Fore.WHITE + "  4) 📆 Cambiar períodos")
+        print(Fore.WHITE + "  5) 🚪 Salir")
 
-        opcion = input(Fore.YELLOW + "\nElige una opción [1-6]: " + Style.RESET_ALL).strip()
+        opcion = input(Fore.YELLOW + "\nElige una opción [1-5]: " + Style.RESET_ALL).strip()
 
         if opcion == "1":
             _generar(lambda: generar_informe_ponderaciones(sesion.datos()))
         elif opcion == "2":
             _generar(lambda: generar_informe_fechas(sesion.datos()))
         elif opcion == "3":
-            _generar(lambda: generar_informe_bancos(sesion.client, sesion.seleccion))
-        elif opcion == "4":
             sesion.refrescar()
             print(Fore.GREEN + "\n✅ Actividades descartadas: el próximo informe "
                                "las vuelve a descargar de Canvas.")
-        elif opcion == "5":
+        elif opcion == "4":
             nueva = seleccionar_periodos(client, df_terms)
             if nueva:
                 sesion.cambiar_seleccion(nueva)
-        elif opcion == "6":
+        elif opcion == "5":
             print(Fore.YELLOW + "\n👋 Hasta pronto.")
             break
         else:
-            print(Fore.RED + "❌ Opción inválida, elige entre 1 y 6.")
+            print(Fore.RED + "❌ Opción inválida, elige entre 1 y 5.")
 
 
 def _generar(accion: Callable[[], object]) -> None:
