@@ -6,6 +6,7 @@ import atexit
 import threading
 import time
 from typing import Any, Iterator, Optional
+from urllib.parse import quote
 
 import requests
 
@@ -229,6 +230,21 @@ class CanvasClient:
         return self.get(
             f"users/sis_user_id:{sis_user_id}",
             operation=operation or f"Buscar usuario por SIS_ID {sis_user_id}",
+        )
+
+    def get_by_sis_course_id(self, sis_course_id: str, params: Optional[dict] = None,
+                             operation: str = "") -> Optional[Any]:
+        """Busca un curso por su sis_course_id (ID SIS) con el lookup exacto de
+        Canvas (courses/sis_course_id:{id}), hermano de get_by_sis_user_id.
+
+        Evita tener que listar los cientos de cursos de un término y buscar la
+        coincidencia a mano: una sola llamada por curso en vez de un barrido
+        completo. El ID SIS puede traer caracteres que hay que escapar en la
+        URL (los guiones no, pero un ID mal formado sí), así que se codifica."""
+        return self.get(
+            f"courses/sis_course_id:{quote(str(sis_course_id), safe='')}",
+            params=params,
+            operation=operation or f"Buscar curso por SIS_ID {sis_course_id}",
         )
 
     def get(self, endpoint: str, params: Optional[dict] = None, operation: str = "") -> Optional[Any]:
