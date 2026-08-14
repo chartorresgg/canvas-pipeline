@@ -465,6 +465,20 @@ class TestCargaDeAsignaturas(unittest.TestCase):
         path = self._escribir("CODIGO,NOMBRE,ACTIVO\nIPA 51176,Mala,S\nDRE-41527,Buena,S\n")
         self.assertEqual([a.codigo for a in sg.cargar_asignaturas(path)], ["DRE-41527"])
 
+    def test_acepta_punto_y_coma_de_excel_en_espanol(self):
+        path = self._escribir("CODIGO;NOMBRE;ACTIVO\n"
+                              "ECA-48801;HERRAMIENTAS PARA LA PRODUCTIVIDAD;S\n")
+        asignaturas = sg.cargar_asignaturas(path)
+        self.assertEqual([a.codigo for a in asignaturas], ["ECA-48801"])
+        self.assertEqual(asignaturas[0].nombre, "HERRAMIENTAS PARA LA PRODUCTIVIDAD")
+
+    def test_el_separador_se_decide_ignorando_los_comentarios(self):
+        # Un comentario con comas no debe hacer creer que el archivo es CSV
+        # de comas cuando los datos vienen con punto y coma.
+        path = self._escribir("# ojo, aqui, hay, muchas, comas\n"
+                              "CODIGO;NOMBRE;ACTIVO\nECA-48801;Materia;S\n")
+        self.assertEqual([a.codigo for a in sg.cargar_asignaturas(path)], ["ECA-48801"])
+
     def test_falla_si_no_hay_ninguna_activa(self):
         path = self._escribir("CODIGO,NOMBRE,ACTIVO\nIPA-51176,Materia,N\n")
         with self.assertRaises(sg.AsignaturasNoEncontradas):

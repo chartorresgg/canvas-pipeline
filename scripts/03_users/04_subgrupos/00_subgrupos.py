@@ -190,6 +190,22 @@ class AsignaturasNoEncontradas(Exception):
     pass
 
 
+def _separador(path: Path) -> str:
+    """El separador real del CSV: coma o punto y coma.
+
+    Excel en configuración regional española guarda los .csv con punto y coma,
+    así que el archivo cambia de separador según quién lo haya tocado por
+    última vez. Se decide mirando la primera línea con contenido en vez de
+    imponer uno.
+    """
+    with path.open(encoding="utf-8-sig") as f:
+        for linea in f:
+            linea = linea.strip()
+            if linea and not linea.startswith("#"):
+                return ";" if linea.count(";") > linea.count(",") else ","
+    return ","
+
+
 def cargar_asignaturas(path: Path = ASIGNATURAS_CSV) -> List[Asignatura]:
     """Lee el CSV de asignaturas y devuelve las marcadas como activas.
 
@@ -203,7 +219,9 @@ def cargar_asignaturas(path: Path = ASIGNATURAS_CSV) -> List[Asignatura]:
             "Debe tener las columnas CODIGO,NOMBRE,ACTIVO (ver la plantilla del repo)."
         )
 
-    df = pd.read_csv(path, comment="#", encoding="utf-8-sig", dtype=str)
+    df = pd.read_csv(path, comment="#", encoding="utf-8-sig", dtype=str,
+                     sep=_separador(path))
+    df.columns = [str(c).strip().upper() for c in df.columns]
     faltantes = [c for c in ("CODIGO", "NOMBRE", "ACTIVO") if c not in df.columns]
     if faltantes:
         raise AsignaturasNoEncontradas(
