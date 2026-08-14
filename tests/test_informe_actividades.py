@@ -254,6 +254,46 @@ class TestFechasLocales(unittest.TestCase):
         self.assertEqual(informe._proximas_a_vencer(filas), [])
 
 
+class TestDiaDeLaSemana(unittest.TestCase):
+    """El día se calcula sobre la hora de Colombia y con nombres propios, no
+    con strftime('%A'): ese depende del locale del sistema."""
+
+    def test_dia_en_espanol(self):
+        # 2026-08-11 fue un martes.
+        self.assertEqual(informe._dia_local("2026-08-11T15:00:00Z"), "Martes")
+
+    def test_usa_el_dia_local_y_no_el_de_utc(self):
+        # Martes 20:00 en Bogotá es miércoles 01:00 en UTC; el día que
+        # interesa es el primero.
+        self.assertEqual(informe._fecha_local("2026-08-12T01:00:00Z"),
+                         "2026-08-11 20:00:00")
+        self.assertEqual(informe._dia_local("2026-08-12T01:00:00Z"), "Martes")
+
+    def test_sin_fecha(self):
+        self.assertEqual(informe._dia_local(None), informe.SIN_FECHA)
+
+    def test_fecha_ilegible(self):
+        self.assertEqual(informe._dia_local("mañana"), informe.SIN_FECHA)
+
+
+class TestActividadesOmitidas(unittest.TestCase):
+    """Los nombres los teclea cada docente y casi nunca coinciden exactamente
+    con la lista: 'Foro de dudas - Semana 3' es el mismo foro de dudas."""
+
+    def test_omite_con_prefijo_o_sufijo(self):
+        self.assertTrue(informe._se_omite("Foro de dudas - Semana 3"))
+        self.assertTrue(informe._se_omite("Semana 3 - Foros de dudas"))
+        self.assertTrue(informe._se_omite("Validación de módulo 2"))
+
+    def test_ignora_tildes_y_mayusculas(self):
+        self.assertTrue(informe._se_omite("VALIDACION DE MODULO"))
+        self.assertTrue(informe._se_omite("validación de módulo"))
+
+    def test_no_omite_una_actividad_normal(self):
+        self.assertFalse(informe._se_omite("Entrega final"))
+        self.assertFalse(informe._se_omite("Foro de discusión semana 2"))
+
+
 class TestSumas(unittest.TestCase):
     """Canvas admite points_possible decimal; truncar hacía que el 'Resumen'
     contradijera al 'Detalle_Cursos'."""
@@ -274,6 +314,70 @@ class TestSumas(unittest.TestCase):
         total = informe._conteo(pd.Series([1, 2, 3]))
         self.assertEqual(total, 6)
         self.assertIsInstance(total, int)
+
+
+class TestProcesarCurso(unittest.TestCase):
+    """Las filas de curso y de actividad salen de la misma pasada; lo que se
+    filtra o se añade aquí aparece en los DOS informes."""
+
+    ACTIVIDADES = [
+        {"id": 1, "name": "Entrega final", "points_possible": 30,
+         "unlock_at": "2026-08-11T15:00:00Z", "due_at": "2026-08-15T04:55:00Z"},
+        {"id": 2, "name": "Foro de dudas - Semana 1", "points_possible": 5},
+        {"id": 3, "name": "Validación de módulo 2", "points_possible": 10},
+    ]
+
+    def _procesar(self, curso, actividades=None):
+        with patch.object(informe, "_listar_actividades",
+                          return_value=actividades if actividades is not None
+                          else self.ACTIVIDADES):
+            return informe._procesar_curso(None, PERIODO, curso)
+
+    def test_las_omitidas_no_cuentan_en_los_totales(self):
+        fila, filas_act, omitidas = self._procesar({"id": 7, "name": "Curso 7"})
+        self.assertEqual(omitidas, 2)
+        self.assertEqual(len(filas_act), 1)
+        self.assertEqual(fila["Total_Actividades"], 1)
+        # Sin el filtro serían 45: el foro y la validación no deben sumar.
+        self.assertEqual(fila["Ponderacion_Total"], 30)
+
+    def test_sis_id_nulo_no_revienta_y_queda_vacio(self):
+        # Canvas manda sis_course_id: null para los cursos sin SIS; con
+        # .get("sis_course_id", "") esto sería None y no cadena vacía.
+        fila, _, _ = self._procesar({"id": 7, "name": "Curso 7",
+                                     "sis_course_id": None})
+        self.assertEqual(fila["Curso_SIS_ID"], "")
+
+    def test_sis_id_presente(self):
+        fila, filas_act, _ = self._procesar(
+            {"id": 7, "name": "Curso 7", "sis_course_id": "CSC-51088-202630-S2-10963"})
+        self.assertEqual(fila["Curso_SIS_ID"], "CSC-51088-202630-S2-10963")
+        # También viaja a las filas de actividad, que comparten el dict base.
+        self.assertEqual(filas_act[0]["Curso_SIS_ID"], "CSC-51088-202630-S2-10963")
+
+    def test_columnas_de_dia_junto_a_su_fecha(self):
+        _, filas_act, _ = self._procesar({"id": 7, "name": "Curso 7"})
+        fila = filas_act[0]
+        self.assertEqual(fila["dia_inicio"], "Martes")        # 11/08/2026
+        self.assertEqual(fila["dia_fin"], "Viernes")          # 14/08 23:55 local
+        self.assertEqual(fila["Fecha_Vencimiento"], "2026-08-14 23:55:00")
+
+    def test_actividad_sin_fechas(self):
+        _, filas_act, _ = self._procesar(
+            {"id": 7, "name": "Curso 7"},
+            [{"id": 1, "name": "Entrega", "points_possible": 10}])
+        self.assertEqual(filas_act[0]["dia_inicio"], informe.SIN_FECHA)
+        self.assertEqual(filas_act[0]["dia_fin"], informe.SIN_FECHA)
+
+    def test_el_orden_de_las_claves_sigue_a_las_constantes(self):
+        # _a_dataframe solo impone COLUMNAS_ACTIVIDAD cuando NO hay filas; con
+        # filas, el orden del Excel es el de las claves del dict.
+        _, filas_act, _ = self._procesar({"id": 7, "name": "Curso 7"})
+        self.assertEqual(list(filas_act[0]), informe.COLUMNAS_ACTIVIDAD)
+
+    def test_el_orden_de_la_fila_de_curso_sigue_a_su_constante(self):
+        fila, _, _ = self._procesar({"id": 7, "name": "Curso 7"})
+        self.assertEqual(list(fila), informe.COLUMNAS_CURSO)
 
 
 class TestHojasSiemprePresentes(unittest.TestCase):

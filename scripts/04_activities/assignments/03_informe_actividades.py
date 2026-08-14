@@ -34,7 +34,17 @@ que avisa de datos incompletos es la que menos debe faltar.
 
 Todas las fechas se muestran en hora de Colombia (UTC-5). Canvas las
 entrega en UTC; los informes anteriores a este cambio están corridos 5
-horas respecto a estos.
+horas respecto a estos. Cada fecha de actividad va acompañada de su día de
+la semana en español (dia_inicio, dia_fin), que es como se revisa el
+calendario del período: "esto abre un martes" antes que la fecha exacta.
+
+Las actividades de apoyo que no son evaluación real (foros de dudas,
+validaciones de módulo — ver ACTIVIDADES_OMITIDAS) quedan FUERA de los dos
+informes. Se descartan en la recolección, así que tampoco cuentan en
+'Total_Actividades' ni en 'Ponderacion_Total': un curso cuyas únicas
+actividades sean de esas aparecerá en 'Cursos_Sin_Actividades'. Cuántas se
+omitieron se dice en la consola y en el 'Resumen' de cada informe, porque
+un informe que calla lo que descartó se lee como completo sin serlo.
 
 Los períodos se eligen por su INGRESO ("202680-K1") contra
 data/00_terms/terms_power_bi.csv, igual que en 01_fechas_actividades.py: se
@@ -49,6 +59,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -113,6 +124,53 @@ def _fecha_local(fecha_str: str | None) -> str:
         return a_fecha_local(fecha_str).strftime("%Y-%m-%d %H:%M:%S")
     except (ValueError, TypeError, AttributeError):
         return fecha_str
+
+
+# Los nombres van escritos a mano y no con strftime("%A"): ese depende del
+# locale del sistema (en Windows, por defecto, devuelve "Tuesday") y
+# locale.setlocale() es estado global del proceso, nada seguro en un script
+# que descarga con seis hilos a la vez.
+DIAS_SEMANA = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
+
+
+def _dia_local(fecha_str: str | None) -> str:
+    """Timestamp ISO de Canvas (UTC) -> día de la semana en Colombia.
+
+    Va sobre la fecha YA convertida a hora local, no sobre la de Canvas: una
+    actividad que abre el martes a las 20:00 en Bogotá es miércoles en UTC, y
+    el día que se revisa en el calendario del período es el primero."""
+    if not fecha_str:
+        return SIN_FECHA
+    try:
+        return DIAS_SEMANA[a_fecha_local(fecha_str).weekday()]
+    except (ValueError, TypeError, AttributeError, IndexError):
+        return SIN_FECHA
+
+
+# Actividades de apoyo que no son evaluación real y ensucian tanto el detalle
+# de fechas como las ponderaciones. Se comparan normalizadas (sin tildes, en
+# minúsculas) y por CONTENIDO, no por igualdad: en Canvas casi nunca están
+# escritas tal cual, sino como "Foro de dudas - Semana 3" o "Validación de
+# módulo 2". Por eso el plural va aparte del singular: "foro de dudas" no es
+# subcadena de "foros de dudas". Para omitir otra, añade una línea.
+ACTIVIDADES_OMITIDAS = (
+    "foro de dudas",
+    "foros de dudas",
+    "validacion de modulo",
+)
+
+
+def _normalizar(texto: str) -> str:
+    """Minúsculas y sin tildes, para comparar nombres escritos a mano.
+
+    Los nombres los teclea cada docente: "Validación", "validacion" y
+    "VALIDACIÓN de Módulo" son la misma actividad y deben omitirse las tres."""
+    descompuesto = unicodedata.normalize("NFKD", texto)
+    return "".join(c for c in descompuesto if not unicodedata.combining(c)).lower()
+
+
+def _se_omite(nombre: str) -> bool:
+    return any(patron in _normalizar(nombre) for patron in ACTIVIDADES_OMITIDAS)
 
 
 def _listar_cursos(client: CanvasClient, term_id: str) -> list[dict]:
@@ -399,14 +457,14 @@ def _mayores(df: pd.DataFrame, n: int, columna: str, columnas: List[str]) -> pd.
 # ── Recolección: una sola pasada por los assignments ──────────────────────────
 
 COLUMNAS_CURSO = [
-    "Periodo", "Periodo_ID", "Nivel", "Curso_ID", "Curso_Nombre", "Curso_Codigo",
+    "Periodo", "Periodo_ID", "Nivel", "Curso_ID", "Curso_Nombre", "Curso_SIS_ID",
     "Total_Actividades", "Ponderacion_Total", "Estado_Curso", "Tipos_Actividades",
 ]
 
 COLUMNAS_ACTIVIDAD = [
-    "Periodo", "Periodo_ID", "Nivel", "Curso_ID", "Curso_Nombre", "Curso_Codigo",
-    "Actividad_ID", "Actividad_Nombre", "Ponderacion", "Fecha_Inicio",
-    "Fecha_Vencimiento", "Fecha_Bloqueo", "Tipo_Submission", "Publicada",
+    "Periodo", "Periodo_ID", "Nivel", "Curso_ID", "Curso_Nombre", "Curso_SIS_ID",
+    "Actividad_ID", "Actividad_Nombre", "Ponderacion", "Fecha_Inicio", "dia_inicio",
+    "Fecha_Vencimiento", "dia_fin", "Fecha_Bloqueo", "Tipo_Submission", "Publicada",
 ]
 
 COLUMNAS_PROXIMAS = COLUMNAS_ACTIVIDAD + ["Dias_Restantes"]
@@ -432,6 +490,10 @@ class Recoleccion:
     cursos: List[dict] = field(default_factory=list)
     actividades: List[dict] = field(default_factory=list)
     errores: List[dict] = field(default_factory=list)
+    # Cuántas actividades se descartaron por ACTIVIDADES_OMITIDAS. Se lleva la
+    # cuenta para poder decirlo en el informe: los totales están calculados
+    # sobre un subconjunto y quien lo lea tiene que saberlo.
+    omitidas: int = 0
 
     @property
     def df_cursos(self) -> pd.DataFrame:
@@ -443,19 +505,30 @@ class Recoleccion:
 
 
 def _procesar_curso(client: CanvasClient, sel: PeriodoSeleccionado,
-                     curso: dict) -> Tuple[dict, List[dict]]:
+                     curso: dict) -> Tuple[dict, List[dict], int]:
     """Descarga los assignments de un curso y arma sus filas.
 
-    Devuelve (fila de curso, filas de actividad) en vez de acumular en una
-    estructura compartida: así se puede llamar desde varios hilos sin lock y
-    un reintento no puede duplicar nada (ver _recorrer_cursos).
+    Devuelve (fila de curso, filas de actividad, actividades omitidas) en vez
+    de acumular en una estructura compartida: así se puede llamar desde varios
+    hilos sin lock y un reintento no puede duplicar nada (ver
+    _recorrer_cursos).
+
+    Las actividades de ACTIVIDADES_OMITIDAS se descartan aquí, antes de contar
+    nada, para que los dos informes hablen del mismo universo: si el filtro se
+    aplicara solo al escribir el detalle, 'Total_Actividades' diría 12 y la
+    hoja de actividades traería 9 filas.
     """
-    actividades = _listar_actividades(client, curso["id"])
+    descargadas = _listar_actividades(client, curso["id"])
+    actividades = [a for a in descargadas if not _se_omite(a.get("name", ""))]
+    omitidas = len(descargadas) - len(actividades)
     base = {
         **_campos_periodo(sel),
         "Curso_ID":     curso["id"],
         "Curso_Nombre": curso.get("name", ""),
-        "Curso_Codigo": curso.get("course_code", ""),
+        # `or ""` y no un default en .get(): Canvas manda sis_course_id: null
+        # para los cursos sin SIS, y .get(clave, "") solo devuelve el default
+        # cuando la CLAVE falta, no cuando su valor es None.
+        "Curso_SIS_ID": curso.get("sis_course_id") or "",
     }
 
     filas_actividad = []
@@ -473,7 +546,9 @@ def _procesar_curso(client: CanvasClient, sel: PeriodoSeleccionado,
             "Actividad_Nombre":  act.get("name", ""),
             "Ponderacion":       pts,
             "Fecha_Inicio":      _fecha_local(act.get("unlock_at")),
+            "dia_inicio":        _dia_local(act.get("unlock_at")),
             "Fecha_Vencimiento": _fecha_local(act.get("due_at")),
+            "dia_fin":           _dia_local(act.get("due_at")),
             "Fecha_Bloqueo":     _fecha_local(act.get("lock_at")),
             "Tipo_Submission":   ", ".join(act.get("submission_types", [])),
             "Publicada":         "Sí" if act.get("published") else "No",
@@ -488,7 +563,7 @@ def _procesar_curso(client: CanvasClient, sel: PeriodoSeleccionado,
         "Estado_Curso":      curso.get("workflow_state", ""),
         "Tipos_Actividades": ", ".join(f"{k}:{v}" for k, v in tipos.items()),
     }
-    return fila_curso, filas_actividad
+    return fila_curso, filas_actividad, omitidas
 
 
 def recolectar_actividades(client: CanvasClient, seleccion: Seleccion) -> Recoleccion:
@@ -503,11 +578,15 @@ def recolectar_actividades(client: CanvasClient, seleccion: Seleccion) -> Recole
     resultados, datos.errores = _recorrer_cursos(
         seleccion, lambda sel, curso: _procesar_curso(client, sel, curso))
 
-    for fila_curso, filas_actividad in resultados:
+    for fila_curso, filas_actividad, omitidas in resultados:
         datos.cursos.append(fila_curso)
         datos.actividades.extend(filas_actividad)
+        datos.omitidas += omitidas
 
     print(Fore.WHITE + f"   {len(datos.cursos)} cursos · {len(datos.actividades)} actividades")
+    if datos.omitidas:
+        print(Fore.YELLOW + f"   ⏭️  {datos.omitidas} actividad(es) omitidas por nombre "
+                            f"({', '.join(ACTIVIDADES_OMITIDAS)}); no cuentan en ningún total.")
     return datos
 
 
@@ -529,7 +608,7 @@ def generar_informe_ponderaciones(datos: Recoleccion) -> Path:
 
     df = datos.df_cursos
     df_periodos = _comparativa_periodos(df, seleccion, errores)
-    path = OUTPUT_DIR / f"informe_ponderaciones_{_slug_periodos(seleccion)}_{generate_timestamp()}.xlsx"
+    path = OUTPUT_DIR / f"informe_cursos_{generate_timestamp()}.xlsx"
 
     with _excel(path) as writer:
         df.to_excel(writer, sheet_name="Detalle_Cursos", index=False)
@@ -539,6 +618,7 @@ def generar_informe_ponderaciones(datos: Recoleccion) -> Path:
                 "Períodos", "Total Cursos", "Total Actividades",
                 "Ponderación Global", "Promedio Act/Curso",
                 "Promedio Pond/Curso", "Cursos sin Actividades",
+                "Actividades Omitidas", "Nombres Omitidos",
                 "Cursos con Error",
             ],
             "Valor": [
@@ -549,6 +629,8 @@ def generar_informe_ponderaciones(datos: Recoleccion) -> Path:
                 _promedio(df["Total_Actividades"]),
                 _promedio(df["Ponderacion_Total"]),
                 int((df["Total_Actividades"] == 0).sum()),
+                datos.omitidas,
+                ", ".join(ACTIVIDADES_OMITIDAS),
                 len(errores),
             ],
         }).to_excel(writer, sheet_name="Resumen", index=False)
@@ -570,15 +652,18 @@ def generar_informe_ponderaciones(datos: Recoleccion) -> Path:
         _mayores(df, 20, "Ponderacion_Total", top).to_excel(
             writer, sheet_name="Top_20_Ponderacion", index=False)
 
+        # Ojo al leer esta hoja: con el filtro de ACTIVIDADES_OMITIDAS activo,
+        # un curso que solo tuviera foros de dudas cae aquí. "Sin actividades"
+        # significa "sin actividades que cuenten", no "aula vacía".
         df[df["Total_Actividades"] == 0][
-            ["Periodo", "Curso_Nombre", "Curso_Codigo", "Estado_Curso"]
+            ["Periodo", "Curso_Nombre", "Curso_SIS_ID", "Estado_Curso"]
         ].to_excel(writer, sheet_name="Cursos_Sin_Actividades", index=False)
 
         _a_dataframe(errores, COLUMNAS_ERROR).to_excel(
             writer, sheet_name="Errores", index=False)
 
     print(Fore.GREEN + f"\n✅ Reporte: {path}")
-    _imprimir_resumen_ponderaciones(df, df_periodos, errores)
+    _imprimir_resumen_ponderaciones(df, df_periodos, errores, datos.omitidas)
     return path
 
 
@@ -614,10 +699,12 @@ def _comparativa_periodos(df: pd.DataFrame, seleccion: Seleccion,
 
 
 def _imprimir_resumen_ponderaciones(df: pd.DataFrame, df_periodos: pd.DataFrame,
-                                     errores: List[dict]) -> None:
+                                     errores: List[dict], omitidas: int = 0) -> None:
     print(Fore.WHITE + f"   Cursos procesados:      {len(df)}")
     print(Fore.WHITE + f"   Total actividades:      {_conteo(df['Total_Actividades'])}")
     print(Fore.WHITE + f"   Ponderación global:     {_total(df['Ponderacion_Total'])}")
+    if omitidas:
+        print(Fore.WHITE + f"   Actividades omitidas:   {omitidas}")
     sin = int((df["Total_Actividades"] == 0).sum())
     if sin:
         print(Fore.YELLOW + f"   ⚠️  Cursos sin actividades: {sin}")
@@ -668,7 +755,8 @@ def _proximas_a_vencer(actividades: List[dict], dias: int = 30) -> List[dict]:
 def generar_informe_fechas(datos: Recoleccion) -> Path:
     """
     Por cada actividad: unlock_at, due_at, lock_at, ponderación y estado,
-    en hora de Colombia.
+    en hora de Colombia, con el día de la semana de apertura (dia_inicio) y
+    de vencimiento (dia_fin) al lado de su fecha.
     Hojas: Actividades_Detalladas, Resumen_Por_Cursos, Estadisticas,
            Proximas_30_Dias (si las hay), Sin_Fechas (si las hay), Errores.
     """
@@ -685,7 +773,7 @@ def generar_informe_fechas(datos: Recoleccion) -> Path:
 
     df_act = datos.df_actividades
     df_res = datos.df_cursos
-    path = OUTPUT_DIR / f"informe_fechas_{_slug_periodos(seleccion)}_{generate_timestamp()}.xlsx"
+    path = OUTPUT_DIR / f"informe_actividades_{generate_timestamp()}.xlsx"
 
     with _excel(path) as writer:
         df_act.to_excel(writer, sheet_name="Actividades_Detalladas", index=False)
@@ -698,6 +786,7 @@ def generar_informe_fechas(datos: Recoleccion) -> Path:
                 "Períodos", "Zona horaria", "Total Cursos", "Total Actividades",
                 "Ponderación Global", "Con Fecha Vencimiento",
                 "Sin Ninguna Fecha", "Próximas 30 Días",
+                "Actividades Omitidas", "Nombres Omitidos",
                 "Cursos con Error",
             ],
             "Valor": [
@@ -706,6 +795,8 @@ def generar_informe_fechas(datos: Recoleccion) -> Path:
                 sum(1 for r in datos.actividades if r["Fecha_Vencimiento"] != SIN_FECHA),
                 len(sin_fechas),
                 len(proximas),
+                datos.omitidas,
+                ", ".join(ACTIVIDADES_OMITIDAS),
                 len(errores),
             ],
         }).to_excel(writer, sheet_name="Estadisticas", index=False)
@@ -719,6 +810,8 @@ def generar_informe_fechas(datos: Recoleccion) -> Path:
 
     print(Fore.GREEN + f"\n✅ Reporte: {path}")
     print(Fore.WHITE + f"   Total actividades:         {total_act}")
+    if datos.omitidas:
+        print(Fore.WHITE + f"   Actividades omitidas:      {datos.omitidas}")
     if proximas:
         print(Fore.YELLOW + f"   ⏰ Próximas a vencer (30d): {len(proximas)}")
     if sin_fechas:
