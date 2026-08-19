@@ -50,6 +50,13 @@ temp/
 tmp/
 .env
 
+# Warehouse: la base contiene datos personales (nombres, correos, SIS IDs) de
+# toda la institución. Nunca debe salir del equipo local.
+*.duckdb
+*.duckdb.wal
+data/warehouse/
+data/07_warehouse/
+
 # Canvas API tokens and sensitive data
 config.ini
 secrets.json

@@ -10,6 +10,7 @@ Pipeline de automatización en Python para gestionar Canvas LMS mediante su API 
 00_data_pipeline/
 ├── canvas_toolkit/          # Librería central compartida por todos los scripts
 │   ├── client.py            # Cliente HTTP: reintentos, backoff, paginación estricta, CanvasAPIError
+│   ├── warehouse/           # Reports API (extracción masiva) + carga a DuckDB
 │   ├── config.py            # Configuración centralizada (.env)
 │   ├── cache.py             # Caché en memoria thread-safe
 │   ├── logging_setup.py     # Logger con rotación de archivos (escribe en logs/)
@@ -34,6 +35,7 @@ Pipeline de automatización en Python para gestionar Canvas LMS mediante su API 
 │   │   ├── discussions/           # Auditoría y gestión de foros
 │   │   └── quizzes_question_banks/ # Bancos de preguntas y cuestionarios
 │   ├── 06_notas/                  # Notas y calificaciones
+│   ├── 07_warehouse/              # Pipeline ELT: Canvas -> DuckDB (views.sql)
 │   └── local/                     # Utilidades locales (sin API Canvas)
 │       └── planes_de_estudio/     # Gestión de planes de estudio
 ├── data/                    # Salida de reportes (gitignored)
@@ -134,6 +136,9 @@ save_excel(resultados, output_dir / "reporte.xlsx")
 | [docs/arquitectura_v3.md](docs/arquitectura_v3.md)           | Propuesta de arquitectura v3 y estándar de scripts      |
 | [docs/estado_proyecto_2026-07-07.md](docs/estado_proyecto_2026-07-07.md) | Revisión de estado: avance v3, pendientes y decisiones abiertas |
 | [docs/refactor-ampliacion.md](docs/refactor-ampliacion.md)   | Propuesta para fraccionar el monolito `ampliacion_actividades.py` |
+| [docs/warehouse.md](docs/warehouse.md)                       | Pipeline ELT Canvas → DuckDB: arquitectura, modelo de datos y uso |
+| [docs/arquitectura-warehouse-explicada.md](docs/arquitectura-warehouse-explicada.md) | Qué es un pipeline y un warehouse, las cuatro capas y cómo encaja con los scripts existentes |
+| [docs/bitacora-2026-08-18-warehouse.md](docs/bitacora-2026-08-18-warehouse.md) | Bitácora de la sesión: decisiones, hallazgos, problemas corregidos y pendientes |
 
 
 ---

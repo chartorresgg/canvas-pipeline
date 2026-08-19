@@ -23,6 +23,12 @@ def get_logger(name: str, log_dir: str | Path | None = None, max_bytes: int = 5 
 
     logger.setLevel(logging.INFO)
 
+    # Los nombres con punto ("canvas_toolkit.warehouse") son hijos de otro
+    # logger en la jerarquía de logging: sin cortar la propagación, cada
+    # mensaje se emite por los handlers del hijo Y por los del padre, y todo
+    # sale duplicado en consola y en el archivo.
+    logger.propagate = False
+
     if log_dir:
         log_dir = Path(log_dir)
     else:
