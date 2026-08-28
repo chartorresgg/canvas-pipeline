@@ -10,17 +10,18 @@ menús y los mensajes de error.
 """
 
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pandas as pd
 from colorama import Fore, Style
 
-from .client import CanvasClient
+from .asignaturas import Asignatura, filtrar_cursos, nrc_de
+from .client import CanvasAPIError, CanvasClient
 from .config import config
 from .terms import (
     DIAS_RETROSPECTIVA, NIVELES, TERMS_FILENAME, IngresoDeOtroNivel,
-    IngresoNoEncontrado, IngresoSinTermCanvas, Periodo, filtrar_por_nivel,
-    resolver_periodo, seleccionar_periodos_vigentes,
+    IngresoNoEncontrado, IngresoSinTermCanvas, Periodo, PeriodoSeleccionado,
+    filtrar_por_nivel, resolver_periodo, seleccionar_periodos_vigentes,
 )
 
 # Canvas entrega timestamps en UTC; Colombia es UTC-5 todo el año (sin DST).
@@ -319,3 +320,193 @@ def pedir_periodos_vigentes(df_terms: pd.DataFrame, nivel: Optional[str] = None
         print(Fore.YELLOW + "Cancelado.")
         return []
     return periodos
+
+
+# ── Selección de asignaturas y cursos ────────────────────────────────────────
+#
+# El patrón que comparten los procesos que trabajan "por asignatura": elegir
+# periodos → elegir asignaturas → resolver cursos → acotar a unos pocos. El
+# último paso es la red de seguridad: cuando lo que sigue escribe en Canvas y
+# no hay deshacer, conviene poder probar en un curso antes de soltar el lote.
+
+# (periodo, cursos de ese periodo)
+Seleccion = List[Tuple[PeriodoSeleccionado, List[dict]]]
+
+
+def seleccionar_periodos(df_terms: pd.DataFrame) -> List[PeriodoSeleccionado]:
+    """Elige nivel de estudio y periodos. Lista vacía si el usuario sale."""
+    while True:
+        continuar, nivel = menu_nivel(incluir_todos=True)
+        if not continuar:
+            return []
+
+        opcion = elegir_opcion(
+            f"{nivel or 'Todos los niveles'} — ¿en qué periodos vas a trabajar?", [
+                "Periodos vigentes y futuros (lote)",
+                "Uno o varios periodos por INGRESO",
+                "IDs de término de Canvas (periodos que aún no están en el CSV)",
+                "Volver al nivel de estudio",
+            ])
+        if opcion == "4":
+            continue
+        if opcion == "1":
+            periodos = [PeriodoSeleccionado.desde_periodo(p)
+                        for p in pedir_periodos_vigentes(df_terms, nivel)]
+        elif opcion == "2":
+            periodos = [PeriodoSeleccionado.desde_periodo(p)
+                        for p in pedir_periodos(df_terms, nivel)]
+        else:
+            periodos = [PeriodoSeleccionado.desde_term_id(i, df_terms)
+                        for i in pedir_term_ids()]
+        if periodos:
+            return periodos
+
+
+def seleccionar_asignaturas(asignaturas: List[Asignatura],
+                            origen: str = "el catálogo") -> List[Asignatura]:
+    """Todas las asignaturas activas, o un subconjunto elegido a mano."""
+    opcion = elegir_opcion(
+        f"Asignaturas ({len(asignaturas)} activas en {origen})", [
+            "Todas las asignaturas activas",
+            "Elegir asignaturas específicas",
+        ])
+    if opcion == "1":
+        return asignaturas
+
+    print(Fore.CYAN + "\nAsignaturas disponibles:")
+    for numero, asignatura in enumerate(asignaturas, start=1):
+        print(Fore.WHITE + f"  {numero:>3}. {asignatura}")
+    print(Fore.WHITE + "\n  Escribe los números separados por coma (ej. 1,3,7).")
+
+    validos = {str(i) for i in range(1, len(asignaturas) + 1)}
+    while True:
+        respuesta = input(Fore.YELLOW + "\nAsignaturas: " + Style.RESET_ALL).strip()
+        pedidos = [p.strip() for p in respuesta.split(",") if p.strip()]
+        invalidos = [p for p in pedidos if p not in validos]
+        if invalidos:
+            print(Fore.RED + f"❌ Fuera de rango: {', '.join(invalidos)}")
+            continue
+        if not pedidos:
+            print(Fore.RED + "❌ No elegiste ninguna.")
+            continue
+        # dict.fromkeys y no set: conserva el orden en que se tecleó y quita
+        # los repetidos.
+        return [asignaturas[int(p) - 1] for p in dict.fromkeys(pedidos)]
+
+
+def resolver_cursos(client: CanvasClient, periodos: List[PeriodoSeleccionado],
+                    asignaturas: List[Asignatura]) -> Seleccion:
+    """Cursos de cada periodo que pertenecen a las asignaturas elegidas."""
+    titulo("📥 Buscando cursos de las asignaturas seleccionadas")
+    seleccion: Seleccion = []
+    for periodo in periodos:
+        try:
+            cursos = listar_cursos_por_termino(client, periodo.term_id)
+        except CanvasAPIError as e:
+            print(Fore.RED + f"  ❌ {periodo.etiqueta} (término {periodo.term_id}): {e}")
+            continue
+        filtrados = filtrar_cursos(cursos, asignaturas)
+        icono = "✅" if filtrados else "⚠️ "
+        print(Fore.WHITE + f"  {icono} {periodo.etiqueta}: {len(filtrados)} curso(s) "
+                           f"de {len(cursos)} en el periodo")
+        if filtrados:
+            seleccion.append((periodo, filtrados))
+    return seleccion
+
+
+def emparejar_cursos(plano: List[Tuple[PeriodoSeleccionado, dict]],
+                     pedidos: Sequence[str]
+                     ) -> Tuple[List[Tuple[PeriodoSeleccionado, dict]], List[str]]:
+    """Resuelve lo tecleado contra la lista mostrada.
+
+    Cada token puede ser el número de la lista, el ID de Canvas o el NRC:
+    quien opera tiene a mano el NRC (es lo que aparece en el SIS) y el ID de
+    Canvas (es lo que sale en la URL), y obligar a traducir uno al otro solo
+    invita a equivocarse de curso.
+    """
+    elegidos: List[Tuple[PeriodoSeleccionado, dict]] = []
+    sin_encontrar: List[str] = []
+    vistos: set = set()
+    for pedido in pedidos:
+        encontrados = [(periodo, curso)
+                       for indice, (periodo, curso) in enumerate(plano, start=1)
+                       if pedido in (str(indice), str(curso.get("id")), nrc_de(curso))]
+        if not encontrados:
+            sin_encontrar.append(pedido)
+            continue
+        if len(encontrados) > 1:
+            print(Fore.YELLOW + f"  ⚠️  '{pedido}' coincide con {len(encontrados)} cursos; "
+                                "se incluyen todos.")
+        for periodo, curso in encontrados:
+            if curso["id"] not in vistos:
+                vistos.add(curso["id"])
+                elegidos.append((periodo, curso))
+    return elegidos, sin_encontrar
+
+
+def reagrupar_cursos(elegidos: Sequence[Tuple[PeriodoSeleccionado, dict]]) -> Seleccion:
+    """Devuelve los pares (periodo, curso) a la forma agrupada de Seleccion,
+    conservando el orden en que aparecieron los periodos."""
+    por_periodo: Dict[str, Tuple[PeriodoSeleccionado, List[dict]]] = {}
+    for periodo, curso in elegidos:
+        por_periodo.setdefault(periodo.term_id, (periodo, []))[1].append(curso)
+    return list(por_periodo.values())
+
+
+def acotar_cursos(seleccion: Seleccion) -> Seleccion:
+    """Opcionalmente reduce la selección a unos cursos concretos.
+
+    Existe porque los procesos que siguen no siempre tienen deshacer: la
+    primera ejecución real conviene hacerla sobre un curso pequeño y
+    verificarla en Canvas antes de soltar el lote entero.
+    """
+    plano = [(periodo, curso) for periodo, cursos in seleccion for curso in cursos]
+    if len(plano) <= 1:
+        return seleccion
+
+    opcion = elegir_opcion(f"Cursos encontrados ({len(plano)})", [
+        "Trabajar con todos",
+        "Elegir cursos específicos (prueba acotada)",
+    ])
+    if opcion == "1":
+        return seleccion
+
+    print(Fore.CYAN + "\nCursos disponibles:")
+    for numero, (periodo, curso) in enumerate(plano, start=1):
+        print(Fore.WHITE + f"  {numero:>4}. {str(curso.get('id')):<8} "
+                           f"{str(curso.get('sis_course_id') or ''):<34} {periodo.etiqueta}")
+    print(Fore.WHITE + "\n  Escribe números de la lista, IDs de Canvas o NRCs, "
+                       "separados por coma.")
+
+    while True:
+        respuesta = input(Fore.YELLOW + "\nCursos: " + Style.RESET_ALL).strip()
+        pedidos = [p.strip() for p in respuesta.split(",") if p.strip()]
+        if not pedidos:
+            print(Fore.RED + "❌ No elegiste ninguno.")
+            continue
+        elegidos, sin_encontrar = emparejar_cursos(plano, pedidos)
+        if sin_encontrar:
+            print(Fore.RED + f"❌ Sin coincidencia: {', '.join(sin_encontrar)}")
+            continue
+        print(Fore.GREEN + f"\n✅ {len(elegidos)} curso(s) seleccionado(s).")
+        return reagrupar_cursos(elegidos)
+
+
+def seleccionar_cursos(client: CanvasClient, df_terms: pd.DataFrame,
+                       asignaturas: List[Asignatura],
+                       origen: str = "el catálogo") -> Optional[Seleccion]:
+    """El flujo completo: periodos → asignaturas → cursos → acotar.
+
+    None si el usuario decide salir.
+    """
+    while True:
+        periodos = seleccionar_periodos(df_terms)
+        if not periodos:
+            return None
+        elegidas = seleccionar_asignaturas(asignaturas, origen)
+        seleccion = resolver_cursos(client, periodos, elegidas)
+        if seleccion:
+            return acotar_cursos(seleccion)
+        print(Fore.RED + "\n❌ Ningún curso coincide con las asignaturas en esos periodos.")
+        if not confirmar("¿Elegir otros periodos o asignaturas?"):
+            return None

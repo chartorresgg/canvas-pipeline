@@ -1,24 +1,66 @@
-import os
 import sys
 import re
 import requests
 import pandas as pd
 from colorama import Fore, Style, init
-from typing import Dict, List, Optional
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Dict, List, Optional, Tuple
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from datetime import datetime
 from pathlib import Path
 
+# La consola de Windows usa cp1252: sin esto, el primer emoji del banner
+# tumba el script en cuanto la salida se redirige a un archivo.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from canvas_toolkit import config, CanvasClient
-from canvas_toolkit.io_utils import find_project_root
+from canvas_toolkit.io_utils import generate_timestamp
+from canvas_toolkit.terms import PeriodoSeleccionado, cargar_terms
+from canvas_toolkit.asignaturas import (
+    AsignaturasNoEncontradas, cargar_asignaturas,
+)
+from canvas_toolkit.cli import (
+    Seleccion, confirmar, preguntar_modo, seleccionar_cursos,
+)
 
 init(autoreset=True)
 
 IMAGE_URL_TO_CHECK = "https://moodin.mipoli.co/imgmooact/forocolaborativo.jpg"
+
+RAIZ = Path(__file__).resolve().parents[3]
+OUTPUT_DIR = RAIZ / "data" / "04_activities" / "discussions"
+CATALOGO = RAIZ / "data" / "00_asignaturas" / "asignaturas_subgrupos.xlsx"
+CATALOGO_CSV = RAIZ / "data" / "00_asignaturas" / "asignaturas_foros.csv"
+HOJA_ASIGNATURAS = "asignaturas_foros"
+
+# Los foros que este proceso configura. La regla es por título exacto: son
+# foros de plantilla institucional, iguales en todos los cursos, y basta una
+# variación de redacción para que un foro NO deba tocarse. Un comodín tipo
+# "todos los foros grupales" acertaría hoy pero elegiría mal el día que un
+# curso tenga dos.
+ACTIVIDADES_DESEADAS = (
+    "Foro: Desarrollo del trabajo - Escenarios 3, 4 y 5",
+    "Foro: Unidad 2 - Semana 3 y 4",
+)
+
+NOMBRE_CATEGORIA = "SUBGRUPOS"
+
+HILOS_LECTURA = 6   # el pool HTTP de CanvasClient es de 20 conexiones
+
+
+def _catalogo() -> Path:
+    """El archivo de asignaturas a usar: el .xlsx con hojas, o el .csv suelto."""
+    return CATALOGO if CATALOGO.is_file() else CATALOGO_CSV
+
+
+def _hoja() -> Optional[str]:
+    return HOJA_ASIGNATURAS if _catalogo().suffix.lower() == ".xlsx" else None
 
 # ── Paleta de colores ────────────────────────────────────────────────────────
 CLR = {
@@ -39,7 +81,7 @@ BOOL_COLS = {
 }
 
 COL_ORDER = [
-    "course_id", "course_name", "discussion_title",
+    "periodo", "course_id", "course_sis_id", "course_name", "discussion_title",
     "estado_configuracion", "group_category_name",
     "published", "pinned",
     "points_possible", "fecha_inicio", "fecha_fin",
@@ -51,6 +93,8 @@ COL_ORDER = [
 ]
 
 COL_LABELS = {
+    "periodo":                     "Periodo",
+    "course_sis_id":               "SIS del curso",
     "course_id":                   "ID Curso",
     "course_name":                 "Nombre del curso",
     "discussion_title":            "Título del foro",
@@ -76,45 +120,70 @@ COL_LABELS = {
 
 
 class CanvasForumManager:
-    def __init__(self):
+    def __init__(self, dry_run: bool = True):
         if not config.validate():
             sys.exit(1)
 
         self.client = CanvasClient()
         self.API_URL = config.CANVAS_API_URL.rstrip("/")
+        self.dry_run = dry_run
         self.resultados: List[Dict] = []
-        self.df_cursos = None
+        self.seleccion: Seleccion = []
+        self.cursos: List[Tuple[PeriodoSeleccionado, Dict]] = []
         self.course_ids: List[int] = []
+        self.df_terms = cargar_terms()
         # Se activa al primer 403 leyendo rúbricas, para no repetir la
         # llamada (y el error) en cada foro de cada curso.
         self._rubric_read_forbidden = False
 
-        self.actividades_deseadas = [
-            "Foro: Desarrollo del trabajo - Escenarios 3, 4 y 5",
-            "Foro: Unidad 2 - Semana 3 y 4",
-        ]
+        self.actividades_deseadas = list(ACTIVIDADES_DESEADAS)
 
-        self.load_course_data()
+    @property
+    def modo(self) -> str:
+        return "🧪 simulación" if self.dry_run else "🚀 ejecución real"
+
+    def _periodo_de(self, course_id: int) -> str:
+        for periodo, curso in self.cursos:
+            if int(curso["id"]) == int(course_id):
+                return periodo.etiqueta
+        return ""
+
+    def _sis_de(self, course_id: int) -> str:
+        for _, curso in self.cursos:
+            if int(curso["id"]) == int(course_id):
+                return str(curso.get("sis_course_id") or "")
+        return ""
 
     # ── Carga inicial ────────────────────────────────────────────────────────
 
-    def load_course_data(self):
+    def load_course_data(self) -> bool:
+        """Elige periodos y asignaturas, y resuelve los cursos en Canvas.
+
+        Antes esto leía un Excel con IDs de curso escritos a mano, que había
+        que rehacer en cada periodo y que ya no existía en el repo (el script
+        moría aquí antes de mostrar el menú). Ahora los cursos se deducen del
+        periodo y del catálogo de asignaturas, igual que en subgrupos.
+        """
         try:
-            base_path = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-            file_path = os.path.join(base_path, "Ciencias_Basicas.xlsx")
+            asignaturas = cargar_asignaturas(
+                _catalogo(), _hoja(),
+                avisar=lambda m: print(Fore.YELLOW + f"⚠️  {m}"))
+        except AsignaturasNoEncontradas as e:
+            print(Fore.RED + f"\n❌ {e}")
+            return False
 
-            if not os.path.exists(file_path):
-                print(Fore.RED + f"❌ No se encontró el archivo {file_path}")
-                sys.exit(1)
+        print(Fore.WHITE + f"  Asignaturas activas: {len(asignaturas)}")
+        seleccion = seleccionar_cursos(self.client, self.df_terms, asignaturas,
+                                       _catalogo().name)
+        if not seleccion:
+            return False
 
-            self.df_cursos = pd.read_excel(file_path, sheet_name="Foros")
-            self.df_cursos = self.df_cursos.dropna(subset=["canvas_course_id"])
-            self.course_ids = self.df_cursos["canvas_course_id"].astype(int).tolist()
-            print(Fore.GREEN + f"✅ Cargados {len(self.course_ids)} cursos desde el archivo Excel")
-
-        except Exception as e:
-            print(Fore.RED + f"❌ Error al cargar datos: {e}")
-            sys.exit(1)
+        self.seleccion = seleccion
+        self.cursos = [(periodo, curso)
+                       for periodo, cursos in seleccion for curso in cursos]
+        self.course_ids = [int(c["id"]) for _, c in self.cursos]
+        print(Fore.GREEN + f"\n✅ {len(self.course_ids)} curso(s) listos para trabajar")
+        return True
 
     # ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -319,7 +388,20 @@ class CanvasForumManager:
 
     # ── Métodos PUT ──────────────────────────────────────────────────────────
 
+    def _simulado(self, que: str, settings: Dict) -> bool:
+        """En simulación se anuncia el cambio y se devuelve éxito, sin escribir.
+
+        Devolver True es deliberado: quien llama actualiza su copia en memoria
+        y el resumen final muestra el mismo conteo que tendría la corrida real,
+        que es justo lo que se quiere previsualizar.
+        """
+        kv = ", ".join(f"{k}={v}" for k, v in settings.items())
+        print(Fore.CYAN + f"    ↳ [simulado] {que}: {kv}")
+        return True
+
     def update_discussion_settings(self, course_id: int, disc_id: int, settings: Dict) -> bool:
+        if self.dry_run:
+            return self._simulado(f"Foro {disc_id} / Curso {course_id}", settings)
         try:
             r = self.client.request("PUT", f"courses/{course_id}/discussion_topics/{disc_id}",
                                      json=settings)
@@ -334,6 +416,8 @@ class CanvasForumManager:
         return False
 
     def update_assignment_settings(self, course_id: int, asgn_id: int, settings: Dict) -> bool:
+        if self.dry_run:
+            return self._simulado(f"Tarea {asgn_id} / Curso {course_id}", settings)
         try:
             r = self.client.request("PUT", f"courses/{course_id}/assignments/{asgn_id}",
                                      json={"assignment": settings})
@@ -350,72 +434,103 @@ class CanvasForumManager:
     # ── Opción 1 — Leer configuración ───────────────────────────────────────
 
     def read_forum_configuration(self):
+        """Lee los foros de todos los cursos seleccionados, en paralelo.
+
+        Las lecturas van en hilos porque son la parte lenta y no cambian nada:
+        con 57 cursos, cada uno con su listado de foros, sus categorías de
+        grupo y una tarea por foro, hacerlo en serie son varios minutos de
+        espera antes de poder decidir nada.
+        """
         print(Fore.CYAN + "\n" + "=" * 60)
         print(Fore.CYAN + "📖 LEYENDO CONFIGURACIÓN DE FOROS")
         print(Fore.CYAN + "=" * 60)
 
         self.resultados = []
+        errores: List[str] = []
 
-        for course_id in self.course_ids:
-            try:
-                course_name = self.df_cursos.loc[
-                    self.df_cursos["canvas_course_id"] == course_id, "course_name"
-                ].values[0]
+        with ThreadPoolExecutor(max_workers=HILOS_LECTURA) as pool:
+            futuros = {pool.submit(self._leer_curso, periodo, curso): curso
+                       for periodo, curso in self.cursos}
+            for hechos, futuro in enumerate(as_completed(futuros), start=1):
+                curso = futuros[futuro]
+                try:
+                    self.resultados.extend(futuro.result())
+                except Exception as e:
+                    errores.append(f"curso {curso.get('id')}: {e}")
+                print(Fore.WHITE + f"\r  Leídos {hechos}/{len(futuros)} cursos...",
+                      end="", flush=True)
+        print()
 
-                group_cats    = self.get_all_group_categories(course_id)
-                course_config = self.get_course_settings(course_id)
+        for error in errores:
+            print(Fore.RED + f"  ❌ {error}")
 
-                for disc in self.get_discussions(course_id):
-                    title = disc.get("title", "Sin título")
-                    if title not in self.actividades_deseadas:
-                        continue
+        sin_foro = [c["id"] for _, c in self.cursos
+                    if not any(r["course_id"] == int(c["id"]) for r in self.resultados)]
+        if sin_foro:
+            print(Fore.YELLOW + f"  ⚠️  {len(sin_foro)} curso(s) sin ninguno de los foros "
+                                f"buscados: {sin_foro[:10]}")
 
-                    group_cat_id  = disc.get("group_category_id")
-                    assignment_id = disc.get("assignment_id")
+        print(Fore.CYAN + f"\n📊 {len(self.resultados)} foros encontrados en "
+                          f"{len(self.course_ids)} cursos")
 
-                    asgn        = self.get_assignment_details(course_id, assignment_id) if assignment_id else {}
-                    rubric_info = self.check_rubric_association(asgn, course_id, assignment_id)
-                    pdf_info    = self.check_pdf_in_discussion(disc)
-                    has_image   = self.check_image_in_discussion(disc)
+    def _leer_curso(self, periodo: PeriodoSeleccionado, curso: Dict) -> List[Dict]:
+        """Los foros de interés de un curso, ya analizados. Sin efectos."""
+        course_id = int(curso["id"])
+        course_name = curso.get("name", "")
+        filas: List[Dict] = []
 
-                    if group_cat_id:
-                        group_name = group_cats.get(group_cat_id, "Desconocido")
-                        estado = "Correcto" if group_name == "SUBGRUPOS" else f"Asociado a: {group_name}"
-                    else:
-                        group_name = ""
-                        estado = "No es grupal"
+        group_cats    = self.get_all_group_categories(course_id)
+        course_config = self.get_course_settings(course_id)
 
-                    self.resultados.append({
-                        "course_id":               course_id,
-                        "course_name":             course_name,
-                        "discussion_title":        title,
-                        "discussion_id":           disc.get("id"),
-                        "group_category_id":       group_cat_id,
-                        "group_category_name":     group_name,
-                        "estado_configuracion":    estado,
-                        "assignment_id":           assignment_id,
-                        "points_possible":         asgn.get("points_possible"),
-                        "pinned":                  disc.get("pinned", False),
-                        "fecha_inicio":            asgn.get("unlock_at") or disc.get("delayed_post_at"),
-                        "fecha_fin":               asgn.get("lock_at")   or disc.get("lock_at"),
-                        "published":               disc.get("published", None),
-                        "has_rubric":              rubric_info["has_rubric"],
-                        "rubric_association_id":   rubric_info["rubric_association_id"],
-                        "rubric_title":            rubric_info["rubric_title"],
-                        "use_rubric_for_grading":  rubric_info["use_rubric_for_grading"],
-                        "speedgrader_filter_by_group": course_config["filter_speed_grader_by_student_group"],
-                        "has_pdf":                 pdf_info["has_pdf"],
-                        "pdf_source":              pdf_info["pdf_source"],
-                        "pdf_references":          pdf_info["pdf_references"],
-                        "has_imagen_institucional": has_image,
-                    })
+        for disc in self.get_discussions(course_id):
+            title = disc.get("title", "Sin título")
+            if title not in self.actividades_deseadas:
+                continue
 
-                print(Fore.GREEN + f"✅ {course_id} — {course_name}")
+            group_cat_id  = disc.get("group_category_id")
+            assignment_id = disc.get("assignment_id")
 
-            except Exception as e:
-                print(Fore.RED + f"❌ Error procesando curso {course_id}: {e}")
+            asgn        = self.get_assignment_details(course_id, assignment_id) if assignment_id else {}
+            rubric_info = self.check_rubric_association(asgn, course_id, assignment_id)
+            pdf_info    = self.check_pdf_in_discussion(disc)
+            has_image   = self.check_image_in_discussion(disc)
 
-        print(Fore.CYAN + f"\n📊 {len(self.resultados)} foros encontrados en {len(self.course_ids)} cursos")
+            if group_cat_id:
+                group_name = group_cats.get(group_cat_id, "Desconocido")
+                estado = ("Correcto" if group_name.strip().upper() == NOMBRE_CATEGORIA
+                          else f"Asociado a: {group_name}")
+            else:
+                group_name = ""
+                estado = "No es grupal"
+
+            filas.append({
+                "periodo":                 periodo.etiqueta,
+                "course_id":               course_id,
+                "course_sis_id":           str(curso.get("sis_course_id") or ""),
+                "course_name":             course_name,
+                "discussion_title":        title,
+                "discussion_id":           disc.get("id"),
+                "group_category_id":       group_cat_id,
+                "group_category_name":     group_name,
+                "estado_configuracion":    estado,
+                "assignment_id":           assignment_id,
+                "points_possible":         asgn.get("points_possible"),
+                "pinned":                  disc.get("pinned", False),
+                "fecha_inicio":            asgn.get("unlock_at") or disc.get("delayed_post_at"),
+                "fecha_fin":               asgn.get("lock_at")   or disc.get("lock_at"),
+                "published":               disc.get("published", None),
+                "has_rubric":              rubric_info["has_rubric"],
+                "rubric_association_id":   rubric_info["rubric_association_id"],
+                "rubric_title":            rubric_info["rubric_title"],
+                "use_rubric_for_grading":  rubric_info["use_rubric_for_grading"],
+                "speedgrader_filter_by_group": course_config["filter_speed_grader_by_student_group"],
+                "has_pdf":                 pdf_info["has_pdf"],
+                "pdf_source":              pdf_info["pdf_source"],
+                "pdf_references":          pdf_info["pdf_references"],
+                "has_imagen_institucional": has_image,
+            })
+
+        return filas
 
     # ── Opción 2 — Asociar SUBGRUPOS ────────────────────────────────────────
 
@@ -491,13 +606,12 @@ class CanvasForumManager:
         cols = [c for c in COL_ORDER if c in df.columns]
         df   = df[cols].copy()
 
-        ts       = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"reporte_foros_{ts}.xlsx"
+        sufijo = "_simulado" if self.dry_run else ""
+        filename = f"reporte_foros_{generate_timestamp()}{sufijo}.xlsx"
         # Espeja la estructura de scripts/ bajo data/ (como assignments y
         # 00_auditoria); get_output_dir usaría solo "data/discussions".
-        output_dir = find_project_root(Path(__file__)) / "data" / "04_activities" / "discussions"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        ruta = output_dir / filename
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        ruta = OUTPUT_DIR / filename
 
         wb = Workbook()
         self._build_data_sheet(wb, df)
@@ -683,6 +797,13 @@ class CanvasForumManager:
                 self._sync_speedgrader(course_id, True)
                 continue
 
+            if self.dry_run:
+                activados += 1
+                self._simulado(f"Curso {course_id}",
+                               {"filter_speed_grader_by_student_group": True})
+                self._sync_speedgrader(course_id, True)
+                continue
+
             try:
                 r = self.client.request("PUT", f"courses/{course_id}/settings",
                                          json={"filter_speed_grader_by_student_group": True})
@@ -791,6 +912,12 @@ class CanvasForumManager:
             # Campo correcto en el body: "use_for_grading" (≠ "use_rubric_for_grading")
             payload = {"rubric_association": {"use_for_grading": action}}
 
+            if self.dry_run:
+                cambios += 1
+                res["use_rubric_for_grading"] = action
+                self._simulado(f"Asociación {assoc_id}", {"use_for_grading": action})
+                continue
+
             try:
                 r = self.client.request(
                     "PUT", f"courses/{course_id}/rubric_associations/{assoc_id}", json=payload)
@@ -818,9 +945,9 @@ class CanvasForumManager:
         estado = (Fore.GREEN + f"({len(self.resultados)} foros cargados)"
                   if self.resultados else Fore.YELLOW + "(sin datos — ejecuta opción 1)")
         print(Fore.CYAN + Style.BRIGHT + "\n" + "=" * 60)
-        print(Fore.CYAN + Style.BRIGHT + "  🎯 GESTOR DE FOROS CANVAS")
+        print(Fore.CYAN + Style.BRIGHT + f"  🎯 GESTOR DE FOROS CANVAS — {self.modo}")
         print(Fore.CYAN + Style.BRIGHT + "=" * 60)
-        print(f"  Estado: {estado}")
+        print(f"  Cursos: {len(self.course_ids)}   Estado: {estado}")
         print(Fore.CYAN + "-" * 60)
         print(Fore.WHITE + "  1. 📖 Leer configuración de los cursos")
         print(Fore.WHITE + "  2. 👥 Asociar foros a SUBGRUPOS")
@@ -829,31 +956,56 @@ class CanvasForumManager:
         print(Fore.WHITE + "  5. 🎯 Activar SpeedGrader filtrado por grupo")
         print(Fore.WHITE + "  6. 🌐 Publicar / Despublicar foros")
         print(Fore.WHITE + "  7. 📝 Activar / Desactivar rúbrica para calificar")
-        print(Fore.WHITE + "  8. 🚪 Salir")
+        print(Fore.WHITE + "  8. 📆 Cambiar periodos / asignaturas")
+        print(Fore.WHITE + "  9. 🚪 Salir")
         print(Fore.CYAN + "=" * 60)
 
+    def _con_confirmacion(self, accion, etiqueta: str):
+        """Envuelve una acción que escribe en Canvas.
+
+        En ejecución real se avisa sobre cuántos cursos va a caer y se pide
+        confirmación: estas opciones tocan foros de cientos de cursos de una
+        sola tecla y antes no preguntaban nada.
+        """
+        if not self.dry_run:
+            print(Fore.YELLOW + f"\n  ⚠️  {etiqueta} se aplicará EN CANVAS sobre "
+                                f"{len(self.course_ids)} curso(s).")
+            if not confirmar("  ¿Continuar?"):
+                print(Fore.YELLOW + "  Cancelado.")
+                return
+        accion()
+
     def run(self):
-        dispatch = {
+        escriben = {
+            "2": (self.associate_subgroups, "Asociar foros a SUBGRUPOS"),
+            "3": (self.pin_forums, "Fijar foros"),
+            "5": (self.enable_speedgrader_filter, "Activar SpeedGrader por grupo"),
+            "6": (self.toggle_publish_forums, "Publicar / despublicar"),
+            "7": (self.toggle_rubric_for_grading, "Rúbrica para calificar"),
+        }
+        solo_leen = {
             "1": self.read_forum_configuration,
-            "2": self.associate_subgroups,
-            "3": self.pin_forums,
             "4": self.generate_report,
-            "5": self.enable_speedgrader_filter,
-            "6": self.toggle_publish_forums,
-            "7": self.toggle_rubric_for_grading,
         }
 
         while True:
             self.show_menu()
             try:
-                opcion = input(Fore.MAGENTA + "\n🔸 Selecciona (1-8): ").strip()
-                if opcion == "8":
+                opcion = input(Fore.MAGENTA + "\n🔸 Selecciona (1-9): ").strip()
+                if opcion == "9":
                     print(Fore.GREEN + "\n👋 ¡Hasta luego!")
                     break
-                elif opcion in dispatch:
-                    dispatch[opcion]()
+                if opcion == "8":
+                    if self.load_course_data():
+                        self.resultados = []
+                    continue
+                if opcion in solo_leen:
+                    solo_leen[opcion]()
+                elif opcion in escriben:
+                    accion, etiqueta = escriben[opcion]
+                    self._con_confirmacion(accion, etiqueta)
                 else:
-                    print(Fore.RED + "❌ Opción no válida. Elige del 1 al 8.")
+                    print(Fore.RED + "❌ Opción no válida. Elige del 1 al 9.")
 
                 input(Fore.YELLOW + "\n⏸️  Presiona Enter para continuar...")
 
@@ -865,10 +1017,22 @@ class CanvasForumManager:
                 input(Fore.YELLOW + "⏸️  Presiona Enter para continuar...")
 
 
+def main():
+    print(Fore.CYAN + Style.BRIGHT + "\n" + "=" * 60)
+    print(Fore.CYAN + Style.BRIGHT + "  🎯 GESTOR DE FOROS CANVAS")
+    print(Fore.CYAN + Style.BRIGHT + "=" * 60)
+
+    dry_run = preguntar_modo()
+    manager = CanvasForumManager(dry_run=dry_run)
+    if not manager.load_course_data():
+        print(Fore.YELLOW + "\n👋 Hasta pronto.")
+        return
+    manager.run()
+
+
 if __name__ == "__main__":
     try:
-        manager = CanvasForumManager()
-        manager.run()
+        main()
     except Exception as e:
         print(Fore.RED + f"❌ Error al inicializar: {e}")
         input("Presiona Enter para salir...")

@@ -115,9 +115,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from canvas_toolkit import CanvasClient, CanvasAPIError, config
 from canvas_toolkit.io_utils import generate_timestamp
 from canvas_toolkit.terms import PeriodoSeleccionado, cargar_terms
+from canvas_toolkit.asignaturas import (
+    Asignatura, AsignaturasNoEncontradas, cargar_asignaturas, codigo_de,
+)
 from canvas_toolkit.cli import (
-    confirmar, elegir_opcion, menu_nivel, pedir_periodos,
-    pedir_periodos_vigentes, pedir_term_ids, preguntar_modo,
+    Seleccion, confirmar, preguntar_modo, seleccionar_cursos,
 )
 
 init(autoreset=True)
@@ -125,7 +127,9 @@ init(autoreset=True)
 BAR = "─" * 62
 RAIZ = Path(__file__).resolve().parents[3]
 OUTPUT_DIR = RAIZ / "data" / "03_users" / "subgrupos"
-ASIGNATURAS_CSV = RAIZ / "data" / "00_asignaturas" / "asignaturas_subgrupos.csv"
+CATALOGO = RAIZ / "data" / "00_asignaturas" / "asignaturas_subgrupos.xlsx"
+CATALOGO_CSV = RAIZ / "data" / "00_asignaturas" / "asignaturas_subgrupos.csv"
+HOJA_ASIGNATURAS = "asignaturas_subgrupos"
 DIARIO_MATRICULAS = OUTPUT_DIR / "matriculas_pendientes.json"
 
 ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
@@ -163,138 +167,6 @@ def titulo(texto: str) -> None:
     print(Fore.CYAN + Style.BRIGHT + texto)
     print(Fore.CYAN + BAR)
 
-
-# ── Asignaturas ──────────────────────────────────────────────────────────────
-
-# IPA-51176-202680-PL2-10092
-#  └─ código ─┘ └ingreso┘ └NRC
-# El NRC final es lo que distingue un curso real de un aula máster
-# (IPA-51176-000000), que no tiene estudiantes y no debe recibir subgrupos.
-PATRON_SIS_CURSO = re.compile(
-    r"^(?P<codigo>[A-Za-z]+-\d+)-(?P<ingreso>\d{6}-[A-Za-z0-9]+)-(?P<nrc>\d+)$"
-)
-
-PATRON_CODIGO = re.compile(r"^[A-Za-z]+-\d+$")
-
-
-@dataclass(frozen=True)
-class Asignatura:
-    codigo: str
-    nombre: str
-
-    def __str__(self) -> str:
-        return f"{self.codigo} — {self.nombre}" if self.nombre else self.codigo
-
-
-class AsignaturasNoEncontradas(Exception):
-    pass
-
-
-def _codificacion(path: Path) -> str:
-    """La codificación con la que el archivo se deja leer.
-
-    "Guardar como CSV" en Excel produce Windows-1252, no UTF-8, así que una
-    tilde en el nombre de una asignatura bastaba para tumbar la carga con un
-    UnicodeDecodeError que no decía nada útil. cp1252 nunca falla al decodificar
-    (todo byte es un carácter válido), por eso va de último: si el archivo sí
-    era UTF-8, ya se resolvió antes y no se corrompen los acentos.
-    """
-    for codificacion in ("utf-8-sig", "cp1252"):
-        try:
-            path.read_text(encoding=codificacion)
-            return codificacion
-        except UnicodeDecodeError:
-            continue
-    return "cp1252"
-
-
-def _separador(path: Path, codificacion: str) -> str:
-    """El separador real del CSV: coma o punto y coma.
-
-    Excel en configuración regional española guarda los .csv con punto y coma,
-    así que el archivo cambia de separador según quién lo haya tocado por
-    última vez. Se decide mirando la primera línea con contenido en vez de
-    imponer uno.
-    """
-    with path.open(encoding=codificacion) as f:
-        for linea in f:
-            linea = linea.strip()
-            if linea and not linea.startswith("#"):
-                return ";" if linea.count(";") > linea.count(",") else ","
-    return ","
-
-
-def cargar_asignaturas(path: Path = ASIGNATURAS_CSV) -> List[Asignatura]:
-    """Lee el CSV de asignaturas y devuelve las marcadas como activas.
-
-    Los códigos mal formados se descartan con un aviso en vez de tumbar la
-    carga: el archivo lo mantiene una persona a mano y una fila con un dedazo
-    no debe impedir procesar las otras veinte.
-    """
-    if not path.is_file():
-        raise AsignaturasNoEncontradas(
-            f"No se encontró el archivo de asignaturas en {path}.\n"
-            "Debe tener las columnas CODIGO,NOMBRE,ACTIVO (ver la plantilla del repo)."
-        )
-
-    codificacion = _codificacion(path)
-    df = pd.read_csv(path, comment="#", encoding=codificacion, dtype=str,
-                     sep=_separador(path, codificacion))
-    df.columns = [str(c).strip().upper() for c in df.columns]
-    faltantes = [c for c in ("CODIGO", "NOMBRE", "ACTIVO") if c not in df.columns]
-    if faltantes:
-        raise AsignaturasNoEncontradas(
-            f"A {path.name} le faltan columnas: {', '.join(faltantes)}"
-        )
-
-    asignaturas: List[Asignatura] = []
-    vistos: set = set()
-    for _, fila in df.iterrows():
-        codigo = str(fila.get("CODIGO") or "").strip().upper()
-        if not codigo:
-            continue
-        # Ausente o vacío se interpreta como activa: lo natural al agregar una
-        # fila a mano es escribir el código y olvidar la última columna.
-        activo = str(fila.get("ACTIVO") or "S").strip().upper()
-        if activo not in ("S", "SI", "SÍ", "1", "TRUE"):
-            continue
-        if not PATRON_CODIGO.match(codigo):
-            print(Fore.YELLOW + f"⚠️  Código ignorado por formato inválido: '{codigo}' "
-                                "(se espera algo como IPA-51176)")
-            continue
-        if codigo in vistos:
-            print(Fore.YELLOW + f"⚠️  Código repetido, se usa una sola vez: {codigo}")
-            continue
-        vistos.add(codigo)
-        nombre = str(fila.get("NOMBRE") or "").strip()
-        asignaturas.append(Asignatura(codigo=codigo, nombre="" if nombre == "nan" else nombre))
-
-    if not asignaturas:
-        raise AsignaturasNoEncontradas(
-            f"{path.name} no tiene ninguna asignatura activa (columna ACTIVO en 'S')."
-        )
-    return asignaturas
-
-
-def codigo_de(curso: dict) -> Optional[str]:
-    """El código <PROGRAMA>-<MATERIA> de un curso, o None si su sis_course_id
-    no es el de un curso real (aula máster, curso sin SIS, formato raro)."""
-    coincidencia = PATRON_SIS_CURSO.match(str(curso.get("sis_course_id") or "").strip())
-    return coincidencia.group("codigo").upper() if coincidencia else None
-
-
-def filtrar_cursos(cursos: Sequence[dict], asignaturas: Sequence[Asignatura]) -> List[dict]:
-    """Los cursos del periodo que pertenecen a alguna de las asignaturas.
-
-    El emparejamiento es por el código completo del sis_course_id y no por
-    'contiene': con una búsqueda de subcadena, el código IPA-5117 arrastraría
-    también IPA-51176 y IPA-51170.
-    """
-    codigos = {a.codigo for a in asignaturas}
-    return [c for c in cursos if codigo_de(c) in codigos]
-
-
-# ── Reparto (lógica pura, sin Canvas) ────────────────────────────────────────
 
 def repartir(cantidad: int, maximo: int = TAMANO_MAXIMO) -> List[int]:
     """Tamaños de los subgrupos para `cantidad` estudiantes, repartidos parejo.
@@ -1182,7 +1054,6 @@ def generar_informe_estado(estados: List[EstadoCurso]) -> Path:
 
 # ── Recorrido de cursos ──────────────────────────────────────────────────────
 
-Seleccion = List[Tuple[PeriodoSeleccionado, List[dict]]]
 
 
 def _en_paralelo(accion: Callable, tareas: List[Tuple[PeriodoSeleccionado, dict]],
@@ -1317,179 +1188,24 @@ def ejecutar(client: CanvasClient, matriculador: Matriculador,
     return resultados
 
 
-# ── Selección de periodos y asignaturas ──────────────────────────────────────
+# ── Catálogo de asignaturas ──────────────────────────────────────────────────
 
-def _listar_cursos(client: CanvasClient, term_id: str) -> List[dict]:
-    return list(client.paginate(
-        f"accounts/{ACCOUNT_ID}/courses",
-        params={"enrollment_term_id": term_id, "per_page": 100},
-        operation=f"Listar cursos del periodo {term_id}",
-    ))
+def _catalogo() -> Path:
+    """El archivo de asignaturas a usar.
 
-
-def seleccionar_periodos(df_terms: pd.DataFrame) -> List[PeriodoSeleccionado]:
-    """Elige nivel de estudio y periodos. Lista vacía si el usuario sale."""
-    while True:
-        continuar, nivel = menu_nivel(incluir_todos=True)
-        if not continuar:
-            return []
-
-        opcion = elegir_opcion(
-            f"{nivel or 'Todos los niveles'} — ¿en qué periodos vas a trabajar?", [
-                "Periodos vigentes y futuros (lote)",
-                "Uno o varios periodos por INGRESO",
-                "IDs de término de Canvas (periodos que aún no están en el CSV)",
-                "Volver al nivel de estudio",
-            ])
-        if opcion == "4":
-            continue
-        if opcion == "1":
-            periodos = [PeriodoSeleccionado.desde_periodo(p)
-                        for p in pedir_periodos_vigentes(df_terms, nivel)]
-        elif opcion == "2":
-            periodos = [PeriodoSeleccionado.desde_periodo(p)
-                        for p in pedir_periodos(df_terms, nivel)]
-        else:
-            periodos = [PeriodoSeleccionado.desde_term_id(i, df_terms)
-                        for i in pedir_term_ids()]
-        if periodos:
-            return periodos
-
-
-def seleccionar_asignaturas(asignaturas: List[Asignatura]) -> List[Asignatura]:
-    """Todas las asignaturas activas, o un subconjunto elegido a mano."""
-    opcion = elegir_opcion(
-        f"Asignaturas ({len(asignaturas)} activas en {ASIGNATURAS_CSV.name})", [
-            "Todas las asignaturas activas",
-            "Elegir asignaturas específicas",
-        ])
-    if opcion == "1":
-        return asignaturas
-
-    print(Fore.CYAN + "\nAsignaturas disponibles:")
-    for numero, asignatura in enumerate(asignaturas, start=1):
-        print(Fore.WHITE + f"  {numero:>3}. {asignatura}")
-    print(Fore.WHITE + "\n  Escribe los números separados por coma (ej. 1,3,7).")
-
-    validos = {str(i) for i in range(1, len(asignaturas) + 1)}
-    while True:
-        respuesta = input(Fore.YELLOW + "\nAsignaturas: " + Style.RESET_ALL).strip()
-        pedidos = [p.strip() for p in respuesta.split(",") if p.strip()]
-        invalidos = [p for p in pedidos if p not in validos]
-        if invalidos:
-            print(Fore.RED + f"❌ Fuera de rango: {', '.join(invalidos)}")
-            continue
-        if not pedidos:
-            print(Fore.RED + "❌ No elegiste ninguna.")
-            continue
-        # dict.fromkeys y no set: conserva el orden en que se tecleó y quita
-        # los repetidos.
-        return [asignaturas[int(p) - 1] for p in dict.fromkeys(pedidos)]
-
-
-def resolver_cursos(client: CanvasClient, periodos: List[PeriodoSeleccionado],
-                    asignaturas: List[Asignatura]) -> Seleccion:
-    """Cursos de cada periodo que pertenecen a las asignaturas elegidas."""
-    titulo("📥 Buscando cursos de las asignaturas seleccionadas")
-    seleccion: Seleccion = []
-    for periodo in periodos:
-        try:
-            cursos = _listar_cursos(client, periodo.term_id)
-        except CanvasAPIError as e:
-            print(Fore.RED + f"  ❌ {periodo.etiqueta} (término {periodo.term_id}): {e}")
-            continue
-        filtrados = filtrar_cursos(cursos, asignaturas)
-        icono = "✅" if filtrados else "⚠️ "
-        print(Fore.WHITE + f"  {icono} {periodo.etiqueta}: {len(filtrados)} curso(s) "
-                           f"de {len(cursos)} en el periodo")
-        if filtrados:
-            seleccion.append((periodo, filtrados))
-    return seleccion
-
-
-def nrc_de(curso: dict) -> str:
-    """El NRC (último tramo del sis_course_id), o cadena vacía si no lo tiene."""
-    coincidencia = PATRON_SIS_CURSO.match(str(curso.get("sis_course_id") or "").strip())
-    return coincidencia.group("nrc") if coincidencia else ""
-
-
-def _emparejar_cursos(plano: List[Tuple[PeriodoSeleccionado, dict]],
-                      pedidos: Sequence[str]
-                      ) -> Tuple[List[Tuple[PeriodoSeleccionado, dict]], List[str]]:
-    """Resuelve lo tecleado contra la lista mostrada.
-
-    Cada token puede ser el número de la lista, el ID de Canvas o el NRC:
-    quien opera tiene a mano el NRC (es lo que aparece en el SIS) y el ID de
-    Canvas (es lo que sale en la URL), y obligar a traducir uno al otro solo
-    invita a equivocarse de curso.
+    El catálogo pasó de .csv a .xlsx con una hoja por proceso. Se prefiere el
+    .xlsx cuando existe y se cae al .csv en las máquinas donde todavía no se
+    copió, para que actualizar el repo no obligue a migrar el archivo el mismo
+    día.
     """
-    elegidos: List[Tuple[PeriodoSeleccionado, dict]] = []
-    sin_encontrar: List[str] = []
-    vistos: set = set()
-    for pedido in pedidos:
-        encontrados = [(periodo, curso)
-                       for indice, (periodo, curso) in enumerate(plano, start=1)
-                       if pedido in (str(indice), str(curso.get("id")), nrc_de(curso))]
-        if not encontrados:
-            sin_encontrar.append(pedido)
-            continue
-        if len(encontrados) > 1:
-            print(Fore.YELLOW + f"  ⚠️  '{pedido}' coincide con {len(encontrados)} cursos; "
-                                "se incluyen todos.")
-        for periodo, curso in encontrados:
-            if curso["id"] not in vistos:
-                vistos.add(curso["id"])
-                elegidos.append((periodo, curso))
-    return elegidos, sin_encontrar
+    return CATALOGO if CATALOGO.is_file() else CATALOGO_CSV
 
 
-def acotar_cursos(seleccion: Seleccion) -> Seleccion:
-    """Opcionalmente reduce la selección a unos cursos concretos.
-
-    Existe porque no hay deshacer por API: la primera ejecución real conviene
-    hacerla sobre un curso pequeño y verificarla en Canvas antes de soltar el
-    lote entero. Sin esto, la única granularidad era periodo + asignatura, que
-    en la práctica son cientos de cursos y miles de escrituras irreversibles.
-    """
-    plano = [(periodo, curso) for periodo, cursos in seleccion for curso in cursos]
-    if len(plano) <= 1:
-        return seleccion
-
-    opcion = elegir_opcion(f"Cursos encontrados ({len(plano)})", [
-        "Trabajar con todos",
-        "Elegir cursos específicos (prueba acotada)",
-    ])
-    if opcion == "1":
-        return seleccion
-
-    print(Fore.CYAN + "\nCursos disponibles:")
-    for numero, (periodo, curso) in enumerate(plano, start=1):
-        print(Fore.WHITE + f"  {numero:>4}. {str(curso.get('id')):<8} "
-                           f"{str(curso.get('sis_course_id') or ''):<34} {periodo.etiqueta}")
-    print(Fore.WHITE + "\n  Escribe números de la lista, IDs de Canvas o NRCs, "
-                       "separados por coma.")
-
-    while True:
-        respuesta = input(Fore.YELLOW + "\nCursos: " + Style.RESET_ALL).strip()
-        pedidos = [p.strip() for p in respuesta.split(",") if p.strip()]
-        if not pedidos:
-            print(Fore.RED + "❌ No elegiste ninguno.")
-            continue
-        elegidos, sin_encontrar = _emparejar_cursos(plano, pedidos)
-        if sin_encontrar:
-            print(Fore.RED + f"❌ Sin coincidencia: {', '.join(sin_encontrar)}")
-            continue
-        print(Fore.GREEN + f"\n✅ {len(elegidos)} curso(s) seleccionado(s).")
-        return _reagrupar(elegidos)
-
-
-def _reagrupar(elegidos: Sequence[Tuple[PeriodoSeleccionado, dict]]) -> Seleccion:
-    """Devuelve los pares (periodo, curso) a la forma agrupada de Seleccion,
-    conservando el orden en que aparecieron los periodos."""
-    por_periodo: Dict[str, Tuple[PeriodoSeleccionado, List[dict]]] = {}
-    for periodo, curso in elegidos:
-        por_periodo.setdefault(periodo.term_id, (periodo, []))[1].append(curso)
-    return list(por_periodo.values())
+def _cargar_asignaturas() -> List[Asignatura]:
+    path = _catalogo()
+    hoja = HOJA_ASIGNATURAS if path.suffix.lower() == ".xlsx" else None
+    return cargar_asignaturas(path, hoja,
+                              avisar=lambda m: print(Fore.YELLOW + f"⚠️  {m}"))
 
 
 # ── Diagnóstico de permisos ──────────────────────────────────────────────────
@@ -1627,17 +1343,7 @@ def _imprimir_resumen(resultados: List[ResultadoCurso]) -> None:
 def _seleccionar_todo(client: CanvasClient, df_terms: pd.DataFrame,
                       asignaturas: List[Asignatura]) -> Optional[Seleccion]:
     """Periodos + asignaturas + cursos. None si el usuario decide salir."""
-    while True:
-        periodos = seleccionar_periodos(df_terms)
-        if not periodos:
-            return None
-        elegidas = seleccionar_asignaturas(asignaturas)
-        seleccion = resolver_cursos(client, periodos, elegidas)
-        if seleccion:
-            return acotar_cursos(seleccion)
-        print(Fore.RED + "\n❌ Ningún curso coincide con las asignaturas en esos periodos.")
-        if not confirmar("¿Elegir otros periodos o asignaturas?"):
-            return None
+    return seleccionar_cursos(client, df_terms, asignaturas, _catalogo().name)
 
 
 def main():
@@ -1652,7 +1358,7 @@ def main():
         print(Fore.RED + f"\n❌ No se pudo leer el archivo de periodos:\n{e}")
         sys.exit(1)
     try:
-        asignaturas = cargar_asignaturas()
+        asignaturas = _cargar_asignaturas()
     except AsignaturasNoEncontradas as e:
         print(Fore.RED + f"\n❌ {e}")
         sys.exit(1)
