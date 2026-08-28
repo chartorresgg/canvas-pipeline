@@ -1,5 +1,6 @@
 import sys
 import re
+import threading
 import requests
 import pandas as pd
 from colorama import Fore, Style, init
@@ -145,8 +146,10 @@ class CanvasForumManager:
         self.course_ids: List[int] = []
         self.df_terms = cargar_terms()
         # Se activa al primer 403 leyendo rúbricas, para no repetir la
-        # llamada (y el error) en cada foro de cada curso.
+        # llamada (y el error) en cada foro de cada curso. Con lock porque la
+        # lectura va en hilos.
         self._rubric_read_forbidden = False
+        self._rubric_lock = threading.Lock()
 
         self.actividades_deseadas = list(ACTIVIDADES_DESEADAS)
 
@@ -321,10 +324,16 @@ class CanvasForumManager:
             params={"include[]": "associations"},
         )
         if r.status_code == 403:
-            self._rubric_read_forbidden = True
-            print(Fore.YELLOW + "  ⚠️  El token no tiene permiso para leer rúbricas (403): "
-                                "no se podrá resolver rubric_association_id y la Opción 7 "
-                                "no estará disponible con este token.")
+            # Seis hilos leen a la vez: sin el lock, varios entran aquí antes
+            # de que la bandera se propague y el aviso sale repetido encima de
+            # la barra de progreso.
+            with self._rubric_lock:
+                primero = not self._rubric_read_forbidden
+                self._rubric_read_forbidden = True
+            if primero:
+                print(Fore.YELLOW + "\n  ⚠️  Leer rúbricas requiere matrícula en el curso (403). "
+                                    "El informe saldrá sin\n      rubric_association_id; la "
+                                    "Opción 7 lo resuelve al matricularse como Operador.")
             return None
         if r.status_code != 200:
             print(Fore.RED + f"  ❌ Rúbrica {rubric_id} del curso {course_id}: HTTP {r.status_code}")
@@ -1031,11 +1040,19 @@ class CanvasForumManager:
         """Envuelve una acción que escribe en Canvas.
 
         En ejecución real se avisa sobre cuántos cursos va a caer y se pide
-        confirmación: estas opciones tocan foros de cientos de cursos de una
+        confirmación: estas opciones tocan foros de decenas de cursos de una
         sola tecla y antes no preguntaban nada.
+
+        La precondición se comprueba ANTES de preguntar. Al revés, quien
+        todavía no había leído la configuración confirmaba un cambio masivo
+        y solo entonces se le decía que no había nada cargado: una
+        confirmación que no confirma nada enseña a decir que sí sin leer.
         """
+        if not self._require_results():
+            return
         if not self.dry_run:
             print(Fore.YELLOW + f"\n  ⚠️  {etiqueta} se aplicará EN CANVAS sobre "
+                                f"{len(self.resultados)} foro(s) de "
                                 f"{len(self.course_ids)} curso(s).")
             if not confirmar("  ¿Continuar?"):
                 print(Fore.YELLOW + "  Cancelado.")
