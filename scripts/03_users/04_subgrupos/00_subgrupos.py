@@ -47,19 +47,24 @@ Lo comprobado contra la API con el token actual (curso 96855, sin matrícula):
     POST group_categories                   200   CREA sin matrícula
     PUT  group_categories/{id}              200   renombra sin matrícula
     POST group_categories/{id}/groups       200   crea subgrupos sin matrícula
-    DELETE group_categories/{id}            403   NI SIQUIERA como Operador
-    DELETE groups/{id}                      403   NI SIQUIERA como Operador
+    DELETE group_categories/{id}            403   sin matrícula
+    DELETE groups/{id}                      403   sin matrícula
 
 O sea: el token ya puede crear todo lo que este script necesita sin
-matricularse, y en cambio NO puede borrar nada ni con el rol Operador puesto.
+matricularse, pero no puede borrar. El permiso que falta es
+manage_groups_delete, y CON UNA MATRÍCULA ACTIVA DE OPERADOR sí lo tiene
+(comprobado consultando courses/{id}/permissions en cursos donde el usuario
+ya es Operador: manage_groups_delete pasa a true). La primera medición dijo
+lo contrario porque se hizo en un curso donde la matrícula quedó en estado
+'invited', y una invitación sin aceptar no concede permisos.
+
 Se mantiene el ciclo de matriculación porque así se pidió y porque no estorba
-(está verificado de punta a punta: alta con role_id 35, operación, baja con
+(verificado de punta a punta: alta con role_id 35, operación, baja con
 task=delete). Para desactivarlo basta poner MATRICULAR_OPERADOR = False.
 
-Consecuencia que sí cambia cómo hay que usar el script: NO HAY DESHACER. Una
-pestaña o un subgrupo creados por error solo se borran a mano desde la
-interfaz de Canvas. Por eso la simulación no es un adorno: es la única
-oportunidad de ver el reparto antes de que sea permanente.
+Consecuencia práctica: este script NO borra nada, así que una pestaña o un
+subgrupo creados por error hay que quitarlos aparte. Por eso la simulación no
+es un adorno: es la única oportunidad de ver el reparto antes de aplicarlo.
 
 Cada curso se procesa así:
 
@@ -90,11 +95,9 @@ lleva su propia pestaña con su propia numeración desde 1. Las aulas máster
 Cada corrida escribe un Excel consolidado en data/03_users/subgrupos/.
 """
 
-import json
 import random
 import re
 import sys
-import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -121,6 +124,10 @@ from canvas_toolkit.asignaturas import (
 from canvas_toolkit.cli import (
     Seleccion, confirmar, preguntar_modo, seleccionar_cursos,
 )
+from canvas_toolkit.operador import (
+    DiarioMatriculas, Matriculador,
+    limpiar_matriculas_pendientes as _limpiar,
+)
 
 init(autoreset=True)
 
@@ -133,13 +140,6 @@ HOJA_ASIGNATURAS = "asignaturas_subgrupos"
 DIARIO_MATRICULAS = OUTPUT_DIR / "matriculas_pendientes.json"
 
 ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
-
-# Rol con permisos para gestionar grupos dentro de un curso. Verificado
-# contra la API: es un rol personalizado de la cuenta, derivado de
-# TeacherEnrollment. El token no puede leer accounts/{id}/roles (403), así
-# que el id va fijo aquí en vez de resolverse por nombre en caliente.
-ROLE_OPERADOR_ID = 35
-ROLE_OPERADOR_NOMBRE = "Operador"
 
 # Interruptor del ciclo matricular -> escribir -> retirar. Está en True porque
 # es lo pedido mientras Ilumno no amplíe los permisos de la cuenta, aunque el
@@ -498,209 +498,12 @@ def planificar_nuevos(estado: EstadoCurso) -> PlanCurso:
 
 # ── Matrícula temporal como Operador ─────────────────────────────────────────
 
-class DiarioMatriculas:
-    """Registro en disco de las matrículas de Operador creadas por el script.
-
-    Se escribe ANTES de llamar a la API (con enrollment_id en null) y se
-    completa con el id al volver. Ese orden es el que hace útil el diario: si
-    el proceso muere entre el POST y la respuesta, la entrada ya existe y la
-    limpieza puede ir a buscar la matrícula al curso.
-
-    El archivo se reescribe entero en cada cambio (son decenas de entradas,
-    no miles) y de forma atómica, para que un corte no lo deje truncado.
-    """
-
-    def __init__(self, path: Path = DIARIO_MATRICULAS):
-        self.path = path
-        self._lock = threading.Lock()
-        self.pendientes: List[dict] = self._leer()
-
-    def _leer(self) -> List[dict]:
-        if not self.path.is_file():
-            return []
-        try:
-            datos = json.loads(self.path.read_text(encoding="utf-8"))
-            return list(datos.get("pendientes", []))
-        except (json.JSONDecodeError, OSError, AttributeError):
-            print(Fore.YELLOW + f"⚠️  El diario de matrículas ({self.path.name}) está ilegible; "
-                                "se empieza uno nuevo.")
-            return []
-
-    def _guardar(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        parcial = self.path.with_suffix(".json.parcial")
-        parcial.write_text(
-            json.dumps({"actualizado": datetime.now().isoformat(timespec="seconds"),
-                        "pendientes": self.pendientes}, indent=2, ensure_ascii=False),
-            encoding="utf-8")
-        parcial.replace(self.path)
-
-    def anotar(self, course_id: int, sis: str) -> dict:
-        entrada = {"course_id": int(course_id), "sis": sis, "enrollment_id": None,
-                   "creado": datetime.now().isoformat(timespec="seconds")}
-        with self._lock:
-            self.pendientes.append(entrada)
-            self._guardar()
-        return entrada
-
-    def confirmar_id(self, entrada: dict, enrollment_id: Optional[int]) -> None:
-        with self._lock:
-            entrada["enrollment_id"] = enrollment_id
-            self._guardar()
-
-    def cerrar(self, entrada: dict) -> None:
-        with self._lock:
-            if entrada in self.pendientes:
-                self.pendientes.remove(entrada)
-            self._guardar()
-
-
-class Matriculador:
-    """Alta y baja del rol Operador en un curso, con diario y sin efectos
-    colaterales sobre matrículas ajenas al script."""
-
-    def __init__(self, client: CanvasClient, user_id: int, diario: DiarioMatriculas,
-                 dry_run: bool = False):
-        self.client = client
-        self.user_id = user_id
-        self.diario = diario
-        self.dry_run = dry_run
-
-    def matricula_previa(self, course_id: int) -> Optional[dict]:
-        """La matrícula que el usuario YA tenía en el curso, si la hay.
-
-        Es la comprobación que impide que el script retire al final algo que
-        no creó: el usuario tiene más de cien matrículas activas, alguna como
-        Operador, y desmatricularlo de un curso donde trabaja de verdad sería
-        un daño silencioso."""
-        matriculas = self.client.get(
-            f"courses/{course_id}/enrollments",
-            params={"user_id": self.user_id, "state[]": "active"},
-            operation=f"Consultar matrícula propia en el curso {course_id}",
-        ) or []
-        return matriculas[0] if matriculas else None
-
-    def entrar(self, course_id: int, sis: str = "") -> Tuple[Optional[dict], str]:
-        """Matricula como Operador si hace falta.
-
-        Devuelve (entrada del diario, motivo). La entrada es None cuando no se
-        creó nada — porque ya estaba matriculado o porque es simulación — y en
-        ese caso `salir` no tiene nada que retirar.
-        """
-        if not MATRICULAR_OPERADOR:
-            return None, "matrícula desactivada (MATRICULAR_OPERADOR = False)"
-
-        previa = self.matricula_previa(course_id)
-        if previa is not None:
-            return None, f"ya estaba matriculado (rol {previa.get('role', '?')}), no se toca"
-
-        if self.dry_run:
-            return None, "simulación: no se matricula"
-
-        entrada = self.diario.anotar(course_id, sis)
-        respuesta = self.client.post(
-            f"courses/{course_id}/enrollments",
-            data={
-                "enrollment[user_id]": self.user_id,
-                "enrollment[role_id]": ROLE_OPERADOR_ID,
-                "enrollment[enrollment_state]": "active",
-                # Sin esto Canvas manda un correo de "te han añadido a un
-                # curso" por cada curso del lote.
-                "enrollment[notify]": "false",
-            },
-            operation=f"Matricular Operador en el curso {course_id}",
-        )
-        if not respuesta or not respuesta.get("id"):
-            self.diario.cerrar(entrada)
-            raise CanvasAPIError(endpoint=f"courses/{course_id}/enrollments",
-                                 operation="Matricular Operador",
-                                 body="Canvas no devolvió la matrícula creada")
-
-        self.diario.confirmar_id(entrada, int(respuesta["id"]))
-        return entrada, f"matriculado como {ROLE_OPERADOR_NOMBRE} (id {respuesta['id']})"
-
-    def salir(self, course_id: int, entrada: Optional[dict]) -> str:
-        """Retira la matrícula creada por `entrar`. Nunca toca otra cosa.
-
-        Se usa task=delete y no task=conclude: una matrícula técnica de un
-        robot no debe dejar un rastro "concluido" en la lista de Personas del
-        curso, y no hay calificaciones que preservar.
-        """
-        if entrada is None:
-            return ""
-        enrollment_id = entrada.get("enrollment_id")
-        if enrollment_id is None:
-            return "no se pudo retirar: la matrícula quedó sin id (revisa el diario)"
-
-        respuesta = self.client.delete(
-            f"courses/{course_id}/enrollments/{enrollment_id}",
-            params={"task": "delete"},
-            operation=f"Retirar Operador del curso {course_id}",
-        )
-        if respuesta and respuesta.get("success"):
-            self.diario.cerrar(entrada)
-            return "matrícula retirada"
-        return (f"⚠️ NO se pudo retirar la matrícula {enrollment_id}; "
-                "queda anotada en el diario para limpiarla luego")
-
-
 def limpiar_matriculas_pendientes(client: CanvasClient, user_id: int,
-                                   diario: DiarioMatriculas) -> None:
-    """Retira las matrículas que quedaron abiertas por una corrida anterior.
-
-    Las entradas sin enrollment_id (el proceso murió entre el POST y la
-    respuesta) se resuelven preguntándole al curso qué matrícula de Operador
-    tiene ese usuario, en vez de darlas por perdidas.
-    """
+                                  diario: DiarioMatriculas) -> None:
+    """Retira las matrículas que quedaron abiertas por una corrida anterior."""
     titulo("🧹 Matrículas de Operador pendientes")
-    if not diario.pendientes:
-        print(Fore.GREEN + "  ✅ No hay ninguna pendiente: no quedaste matriculado en ningún "
-                           "curso por este script.")
-        return
-
-    print(Fore.YELLOW + f"  Hay {len(diario.pendientes)} matrícula(s) sin retirar:")
-    for entrada in diario.pendientes:
-        print(Fore.WHITE + f"    curso {entrada['course_id']} ({entrada.get('sis') or 's/ SIS'}) "
-                           f"· matrícula {entrada.get('enrollment_id') or 'sin id'} "
-                           f"· desde {entrada.get('creado', '?')}")
-
-    if not confirmar("\n¿Retirarlas todas ahora?"):
-        print(Fore.YELLOW + "  Se dejan como están.")
-        return
-
-    retiradas, fallidas = 0, 0
-    for entrada in list(diario.pendientes):
-        course_id = entrada["course_id"]
-        enrollment_id = entrada.get("enrollment_id")
-
-        if enrollment_id is None:
-            matriculas = client.get(
-                f"courses/{course_id}/enrollments",
-                params={"user_id": user_id, "state[]": "active"},
-                operation=f"Buscar matrícula huérfana en el curso {course_id}",
-            ) or []
-            propias = [m for m in matriculas if m.get("role_id") == ROLE_OPERADOR_ID]
-            if not propias:
-                print(Fore.WHITE + f"  ℹ️  Curso {course_id}: no hay matrícula de Operador; "
-                                   "la entrada se cierra.")
-                diario.cerrar(entrada)
-                continue
-            enrollment_id = propias[0]["id"]
-
-        respuesta = client.delete(
-            f"courses/{course_id}/enrollments/{enrollment_id}", params={"task": "delete"},
-            operation=f"Retirar Operador del curso {course_id}",
-        )
-        if respuesta and respuesta.get("success"):
-            diario.cerrar(entrada)
-            retiradas += 1
-            print(Fore.GREEN + f"  ✅ Curso {course_id}: matrícula retirada.")
-        else:
-            fallidas += 1
-            print(Fore.RED + f"  ❌ Curso {course_id}: no se pudo retirar la matrícula "
-                             f"{enrollment_id}.")
-
-    print(Fore.WHITE + f"\n  {retiradas} retirada(s), {fallidas} con error.")
+    _limpiar(client, user_id, diario, confirmar_con=confirmar,
+             imprimir=lambda m: print(Fore.WHITE + m))
 
 
 # ── Ejecución de un plan ─────────────────────────────────────────────────────
@@ -1372,14 +1175,16 @@ def main():
                        f"· id {yo.get('id')}")
     print(Fore.WHITE + f"  Asignaturas activas: {len(asignaturas)}")
 
-    diario = DiarioMatriculas()
+    diario = DiarioMatriculas(DIARIO_MATRICULAS,
+                              avisar=lambda m: print(Fore.YELLOW + f"⚠️  {m}"))
     if diario.pendientes:
         print(Fore.YELLOW + f"\n  ⚠️  Hay {len(diario.pendientes)} matrícula(s) de Operador sin "
                             "retirar de una corrida anterior.")
         limpiar_matriculas_pendientes(client, int(yo["id"]), diario)
 
     dry_run = preguntar_modo()
-    matriculador = Matriculador(client, int(yo["id"]), diario, dry_run=dry_run)
+    matriculador = Matriculador(client, int(yo["id"]), diario, dry_run=dry_run,
+                                activo=MATRICULAR_OPERADOR)
 
     seleccion = _seleccionar_todo(client, df_terms, asignaturas)
     if not seleccion:

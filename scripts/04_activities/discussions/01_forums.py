@@ -28,6 +28,9 @@ from canvas_toolkit.asignaturas import (
 from canvas_toolkit.cli import (
     Seleccion, confirmar, preguntar_modo, seleccionar_cursos,
 )
+from canvas_toolkit.operador import (
+    DiarioMatriculas, Matriculador, limpiar_matriculas_pendientes,
+)
 
 init(autoreset=True)
 
@@ -52,6 +55,15 @@ ACTIVIDADES_DESEADAS = (
 NOMBRE_CATEGORIA = "SUBGRUPOS"
 
 HILOS_LECTURA = 6   # el pool HTTP de CanvasClient es de 20 conexiones
+
+DIARIO_MATRICULAS = OUTPUT_DIR / "matriculas_pendientes.json"
+
+# Las rúbricas son lo único que el token no puede tocar por su cuenta:
+# read_rubrics y manage_rubrics están en false a nivel de cuenta y solo se
+# abren con una matrícula ACTIVA de Operador en el curso (comprobado contra
+# la API; una invitación sin aceptar no basta). Por eso la opción 7 abre y
+# cierra una matrícula por curso, y las demás opciones no la necesitan.
+MATRICULAR_OPERADOR = True
 
 
 def _catalogo() -> Path:
@@ -137,6 +149,23 @@ class CanvasForumManager:
         self._rubric_read_forbidden = False
 
         self.actividades_deseadas = list(ACTIVIDADES_DESEADAS)
+
+        yo = self.client.get("users/self", operation="Identificar al usuario del token")
+        if not yo:
+            print(Fore.RED + "❌ No se pudo identificar al usuario del token.")
+            sys.exit(1)
+        self.user_id = int(yo["id"])
+        print(Fore.WHITE + f"  Usuario del token: {yo.get('name')} "
+                           f"({yo.get('login_id')}) · id {self.user_id}")
+
+        self.diario = DiarioMatriculas(
+            DIARIO_MATRICULAS, avisar=lambda m: print(Fore.YELLOW + f"⚠️  {m}"))
+        self.matriculador = Matriculador(self.client, self.user_id, self.diario,
+                                         dry_run=dry_run, activo=MATRICULAR_OPERADOR)
+        if self.diario.pendientes:
+            print(Fore.YELLOW + f"\n  ⚠️  Hay {len(self.diario.pendientes)} matrícula(s) de "
+                                "Operador sin retirar de una corrida anterior "
+                                "(opción 9 del menú).")
 
     @property
     def modo(self) -> str:
@@ -520,6 +549,7 @@ class CanvasForumManager:
                 "fecha_fin":               asgn.get("lock_at")   or disc.get("lock_at"),
                 "published":               disc.get("published", None),
                 "has_rubric":              rubric_info["has_rubric"],
+                "rubric_id":               rubric_info.get("rubric_id"),
                 "rubric_association_id":   rubric_info["rubric_association_id"],
                 "rubric_title":            rubric_info["rubric_title"],
                 "use_rubric_for_grading":  rubric_info["use_rubric_for_grading"],
@@ -868,6 +898,18 @@ class CanvasForumManager:
     # ── Opción 7 — Rúbrica para calificar ───────────────────────────────────
 
     def toggle_rubric_for_grading(self):
+        """Activa o desactiva "usar rúbrica para calificar" en cada foro.
+
+        Es la única opción que necesita la matrícula temporal de Operador: las
+        rúbricas están cerradas al token a nivel de cuenta (read_rubrics y
+        manage_rubrics en false) y se abren solo con una matrícula activa en
+        el curso. Por eso aquí, y no en las demás opciones, cada curso se
+        envuelve en un ciclo matricular → operar → retirar.
+
+        El rubric_association_id también se resuelve dentro de ese ciclo: leer
+        la rúbrica es justo lo que devolvía 403 en la Opción 1, así que
+        intentarlo antes de matricularse no serviría de nada.
+        """
         if not self._require_results():
             return
         print(Fore.CYAN + "\n" + "=" * 60)
@@ -892,52 +934,68 @@ class CanvasForumManager:
 
             course_id = res["course_id"]
 
-            # rubric_association_id se resuelve en la Opción 1 vía
-            # resolve_rubric_association_id(); es el objeto que controla
-            # use_for_grading.
-            assoc_id = res.get("rubric_association_id")
-            if not assoc_id:
-                errores += 1
-                print(Fore.RED + f"  ❌ Sin rubric_association_id en memoria — "
-                                 f"curso {course_id}. Vuelve a ejecutar Opción 1.")
-                continue
-
             if res.get("use_rubric_for_grading") == action:
                 omitidos += 1
                 continue
 
             print(Fore.WHITE + f"  {course_id} — {res['discussion_title'][:55]}")
 
-            # Endpoint correcto: PUT /rubric_associations/:assoc_id
-            # Campo correcto en el body: "use_for_grading" (≠ "use_rubric_for_grading")
-            payload = {"rubric_association": {"use_for_grading": action}}
+            with self.matriculador.sesion(course_id, res.get("course_sis_id", "")) as ses:
+                if ses.nota:
+                    print(Fore.WHITE + f"    ↳ {ses.nota}")
 
-            if self.dry_run:
-                cambios += 1
-                res["use_rubric_for_grading"] = action
-                self._simulado(f"Asociación {assoc_id}", {"use_for_grading": action})
-                continue
+                # Ya matriculado: ahora sí se puede leer la rúbrica. Se
+                # reintenta aunque un 403 anterior hubiera apagado la lectura.
+                assoc_id = res.get("rubric_association_id")
+                if not assoc_id and not self.dry_run:
+                    self._rubric_read_forbidden = False
+                    assoc_id = self.resolve_rubric_association_id(
+                        course_id, res.get("rubric_id"), res.get("assignment_id"))
+                    res["rubric_association_id"] = assoc_id
 
-            try:
-                r = self.client.request(
-                    "PUT", f"courses/{course_id}/rubric_associations/{assoc_id}", json=payload)
-                if 200 <= r.status_code < 300:
-                    cambios += 1
-                    res["use_rubric_for_grading"] = action
-                    print(Fore.YELLOW + f"    ↳ Asociación {assoc_id}: use_for_grading={action}")
-                else:
-                    errores += 1
-                    try:
-                        err_detail = r.json()
-                    except Exception:
-                        err_detail = r.text[:300]
-                    print(Fore.RED + f"    ↳ HTTP {r.status_code} — {err_detail}")
-            except requests.exceptions.RequestException as e:
-                errores += 1
-                print(Fore.RED + f"    ↳ Error de conexión: {e}")
+                if not assoc_id:
+                    if self.dry_run:
+                        omitidos += 1
+                        print(Fore.CYAN + "    ↳ [simulado] se resolvería la asociación "
+                                          "de rúbrica tras matricularse")
+                    else:
+                        errores += 1
+                        print(Fore.RED + "    ↳ no se pudo resolver la asociación de rúbrica")
+                    continue
+
+                cambios, errores = self._aplicar_rubrica(
+                    course_id, assoc_id, action, res, cambios, errores)
 
         print(Fore.GREEN + f"\n✅ Rúbrica {label} en {cambios} foros | "
                            f"Omitidos: {omitidos} | Errores: {errores}")
+
+    def _aplicar_rubrica(self, course_id: int, assoc_id: int, action: bool,
+                         res: Dict, cambios: int, errores: int):
+        """El PUT de una asociación de rúbrica. Devuelve (cambios, errores)."""
+        # Endpoint correcto: PUT /rubric_associations/:assoc_id
+        # Campo correcto en el body: "use_for_grading" (≠ "use_rubric_for_grading")
+        payload = {"rubric_association": {"use_for_grading": action}}
+
+        if self.dry_run:
+            res["use_rubric_for_grading"] = action
+            self._simulado(f"Asociación {assoc_id}", {"use_for_grading": action})
+            return cambios + 1, errores
+
+        try:
+            r = self.client.request(
+                "PUT", f"courses/{course_id}/rubric_associations/{assoc_id}", json=payload)
+            if 200 <= r.status_code < 300:
+                res["use_rubric_for_grading"] = action
+                print(Fore.YELLOW + f"    ↳ Asociación {assoc_id}: use_for_grading={action}")
+                return cambios + 1, errores
+            try:
+                err_detail = r.json()
+            except Exception:
+                err_detail = r.text[:300]
+            print(Fore.RED + f"    ↳ HTTP {r.status_code} — {err_detail}")
+        except requests.exceptions.RequestException as e:
+            print(Fore.RED + f"    ↳ Error de conexión: {e}")
+        return cambios, errores + 1
 
     # ── Menú ─────────────────────────────────────────────────────────────────
 
@@ -957,8 +1015,17 @@ class CanvasForumManager:
         print(Fore.WHITE + "  6. 🌐 Publicar / Despublicar foros")
         print(Fore.WHITE + "  7. 📝 Activar / Desactivar rúbrica para calificar")
         print(Fore.WHITE + "  8. 📆 Cambiar periodos / asignaturas")
-        print(Fore.WHITE + "  9. 🚪 Salir")
+        print(Fore.WHITE + "  9. 🧹 Limpiar matrículas de Operador pendientes")
+        print(Fore.WHITE + " 10. 🚪 Salir")
         print(Fore.CYAN + "=" * 60)
+
+    def limpiar_matriculas(self):
+        print(Fore.CYAN + "\n" + "=" * 60)
+        print(Fore.CYAN + "🧹 MATRÍCULAS DE OPERADOR PENDIENTES")
+        print(Fore.CYAN + "=" * 60)
+        limpiar_matriculas_pendientes(
+            self.client, self.user_id, self.diario,
+            confirmar_con=confirmar, imprimir=lambda m: print(Fore.WHITE + m))
 
     def _con_confirmacion(self, accion, etiqueta: str):
         """Envuelve una acción que escribe en Canvas.
@@ -991,21 +1058,29 @@ class CanvasForumManager:
         while True:
             self.show_menu()
             try:
-                opcion = input(Fore.MAGENTA + "\n🔸 Selecciona (1-9): ").strip()
-                if opcion == "9":
+                opcion = input(Fore.MAGENTA + "\n🔸 Selecciona (1-10): ").strip()
+                if opcion == "10":
+                    if self.diario.pendientes:
+                        print(Fore.RED + f"\n⚠️  Quedan {len(self.diario.pendientes)} "
+                                         "matrícula(s) de Operador sin retirar. "
+                                         "Usa la opción 9 antes de salir.")
+                        if not confirmar("¿Salir de todas formas?"):
+                            continue
                     print(Fore.GREEN + "\n👋 ¡Hasta luego!")
                     break
                 if opcion == "8":
                     if self.load_course_data():
                         self.resultados = []
                     continue
-                if opcion in solo_leen:
+                if opcion == "9":
+                    self.limpiar_matriculas()
+                elif opcion in solo_leen:
                     solo_leen[opcion]()
                 elif opcion in escriben:
                     accion, etiqueta = escriben[opcion]
                     self._con_confirmacion(accion, etiqueta)
                 else:
-                    print(Fore.RED + "❌ Opción no válida. Elige del 1 al 9.")
+                    print(Fore.RED + "❌ Opción no válida. Elige del 1 al 10.")
 
                 input(Fore.YELLOW + "\n⏸️  Presiona Enter para continuar...")
 
