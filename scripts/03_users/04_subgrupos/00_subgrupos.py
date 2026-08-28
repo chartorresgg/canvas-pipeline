@@ -190,7 +190,25 @@ class AsignaturasNoEncontradas(Exception):
     pass
 
 
-def _separador(path: Path) -> str:
+def _codificacion(path: Path) -> str:
+    """La codificación con la que el archivo se deja leer.
+
+    "Guardar como CSV" en Excel produce Windows-1252, no UTF-8, así que una
+    tilde en el nombre de una asignatura bastaba para tumbar la carga con un
+    UnicodeDecodeError que no decía nada útil. cp1252 nunca falla al decodificar
+    (todo byte es un carácter válido), por eso va de último: si el archivo sí
+    era UTF-8, ya se resolvió antes y no se corrompen los acentos.
+    """
+    for codificacion in ("utf-8-sig", "cp1252"):
+        try:
+            path.read_text(encoding=codificacion)
+            return codificacion
+        except UnicodeDecodeError:
+            continue
+    return "cp1252"
+
+
+def _separador(path: Path, codificacion: str) -> str:
     """El separador real del CSV: coma o punto y coma.
 
     Excel en configuración regional española guarda los .csv con punto y coma,
@@ -198,7 +216,7 @@ def _separador(path: Path) -> str:
     última vez. Se decide mirando la primera línea con contenido en vez de
     imponer uno.
     """
-    with path.open(encoding="utf-8-sig") as f:
+    with path.open(encoding=codificacion) as f:
         for linea in f:
             linea = linea.strip()
             if linea and not linea.startswith("#"):
@@ -219,8 +237,9 @@ def cargar_asignaturas(path: Path = ASIGNATURAS_CSV) -> List[Asignatura]:
             "Debe tener las columnas CODIGO,NOMBRE,ACTIVO (ver la plantilla del repo)."
         )
 
-    df = pd.read_csv(path, comment="#", encoding="utf-8-sig", dtype=str,
-                     sep=_separador(path))
+    codificacion = _codificacion(path)
+    df = pd.read_csv(path, comment="#", encoding=codificacion, dtype=str,
+                     sep=_separador(path, codificacion))
     df.columns = [str(c).strip().upper() for c in df.columns]
     faltantes = [c for c in ("CODIGO", "NOMBRE", "ACTIVO") if c not in df.columns]
     if faltantes:
@@ -1388,6 +1407,91 @@ def resolver_cursos(client: CanvasClient, periodos: List[PeriodoSeleccionado],
     return seleccion
 
 
+def nrc_de(curso: dict) -> str:
+    """El NRC (último tramo del sis_course_id), o cadena vacía si no lo tiene."""
+    coincidencia = PATRON_SIS_CURSO.match(str(curso.get("sis_course_id") or "").strip())
+    return coincidencia.group("nrc") if coincidencia else ""
+
+
+def _emparejar_cursos(plano: List[Tuple[PeriodoSeleccionado, dict]],
+                      pedidos: Sequence[str]
+                      ) -> Tuple[List[Tuple[PeriodoSeleccionado, dict]], List[str]]:
+    """Resuelve lo tecleado contra la lista mostrada.
+
+    Cada token puede ser el número de la lista, el ID de Canvas o el NRC:
+    quien opera tiene a mano el NRC (es lo que aparece en el SIS) y el ID de
+    Canvas (es lo que sale en la URL), y obligar a traducir uno al otro solo
+    invita a equivocarse de curso.
+    """
+    elegidos: List[Tuple[PeriodoSeleccionado, dict]] = []
+    sin_encontrar: List[str] = []
+    vistos: set = set()
+    for pedido in pedidos:
+        encontrados = [(periodo, curso)
+                       for indice, (periodo, curso) in enumerate(plano, start=1)
+                       if pedido in (str(indice), str(curso.get("id")), nrc_de(curso))]
+        if not encontrados:
+            sin_encontrar.append(pedido)
+            continue
+        if len(encontrados) > 1:
+            print(Fore.YELLOW + f"  ⚠️  '{pedido}' coincide con {len(encontrados)} cursos; "
+                                "se incluyen todos.")
+        for periodo, curso in encontrados:
+            if curso["id"] not in vistos:
+                vistos.add(curso["id"])
+                elegidos.append((periodo, curso))
+    return elegidos, sin_encontrar
+
+
+def acotar_cursos(seleccion: Seleccion) -> Seleccion:
+    """Opcionalmente reduce la selección a unos cursos concretos.
+
+    Existe porque no hay deshacer por API: la primera ejecución real conviene
+    hacerla sobre un curso pequeño y verificarla en Canvas antes de soltar el
+    lote entero. Sin esto, la única granularidad era periodo + asignatura, que
+    en la práctica son cientos de cursos y miles de escrituras irreversibles.
+    """
+    plano = [(periodo, curso) for periodo, cursos in seleccion for curso in cursos]
+    if len(plano) <= 1:
+        return seleccion
+
+    opcion = elegir_opcion(f"Cursos encontrados ({len(plano)})", [
+        "Trabajar con todos",
+        "Elegir cursos específicos (prueba acotada)",
+    ])
+    if opcion == "1":
+        return seleccion
+
+    print(Fore.CYAN + "\nCursos disponibles:")
+    for numero, (periodo, curso) in enumerate(plano, start=1):
+        print(Fore.WHITE + f"  {numero:>4}. {str(curso.get('id')):<8} "
+                           f"{str(curso.get('sis_course_id') or ''):<34} {periodo.etiqueta}")
+    print(Fore.WHITE + "\n  Escribe números de la lista, IDs de Canvas o NRCs, "
+                       "separados por coma.")
+
+    while True:
+        respuesta = input(Fore.YELLOW + "\nCursos: " + Style.RESET_ALL).strip()
+        pedidos = [p.strip() for p in respuesta.split(",") if p.strip()]
+        if not pedidos:
+            print(Fore.RED + "❌ No elegiste ninguno.")
+            continue
+        elegidos, sin_encontrar = _emparejar_cursos(plano, pedidos)
+        if sin_encontrar:
+            print(Fore.RED + f"❌ Sin coincidencia: {', '.join(sin_encontrar)}")
+            continue
+        print(Fore.GREEN + f"\n✅ {len(elegidos)} curso(s) seleccionado(s).")
+        return _reagrupar(elegidos)
+
+
+def _reagrupar(elegidos: Sequence[Tuple[PeriodoSeleccionado, dict]]) -> Seleccion:
+    """Devuelve los pares (periodo, curso) a la forma agrupada de Seleccion,
+    conservando el orden en que aparecieron los periodos."""
+    por_periodo: Dict[str, Tuple[PeriodoSeleccionado, List[dict]]] = {}
+    for periodo, curso in elegidos:
+        por_periodo.setdefault(periodo.term_id, (periodo, []))[1].append(curso)
+    return list(por_periodo.values())
+
+
 # ── Diagnóstico de permisos ──────────────────────────────────────────────────
 
 # Permisos de Canvas que gobiernan lo que este script hace. El nombre
@@ -1530,7 +1634,7 @@ def _seleccionar_todo(client: CanvasClient, df_terms: pd.DataFrame,
         elegidas = seleccionar_asignaturas(asignaturas)
         seleccion = resolver_cursos(client, periodos, elegidas)
         if seleccion:
-            return seleccion
+            return acotar_cursos(seleccion)
         print(Fore.RED + "\n❌ Ningún curso coincide con las asignaturas en esos periodos.")
         if not confirmar("¿Elegir otros periodos o asignaturas?"):
             return None

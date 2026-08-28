@@ -181,6 +181,53 @@ class TestNumeracion(unittest.TestCase):
         self.assertIsNone(sg.numero_de_grupo("SUBGRUPOS 1 bis"))
 
 
+class TestAcotarCursos(unittest.TestCase):
+    """La selección fina de cursos: la red de seguridad antes de escribir."""
+
+    def setUp(self):
+        self.p1 = sg.PeriodoSeleccionado(term_id="1327", etiqueta="202660-B1")
+        self.p2 = sg.PeriodoSeleccionado(term_id="1341", etiqueta="202680-FD2")
+        self.plano = [
+            (self.p1, {"id": 97270, "sis_course_id": "MYE-41220-202660-B1-10810"}),
+            (self.p1, {"id": 101965, "sis_course_id": "MYE-41229-202660-B1-14930"}),
+            (self.p2, {"id": 101996, "sis_course_id": "ECA-51094-202680-FD2-10873"}),
+        ]
+
+    def test_empareja_por_numero_de_lista(self):
+        elegidos, faltan = sg._emparejar_cursos(self.plano, ["2"])
+        self.assertEqual([c["id"] for _, c in elegidos], [101965])
+        self.assertEqual(faltan, [])
+
+    def test_empareja_por_id_de_canvas(self):
+        elegidos, _ = sg._emparejar_cursos(self.plano, ["101996"])
+        self.assertEqual([c["id"] for _, c in elegidos], [101996])
+
+    def test_empareja_por_nrc(self):
+        elegidos, _ = sg._emparejar_cursos(self.plano, ["14930"])
+        self.assertEqual([c["id"] for _, c in elegidos], [101965])
+
+    def test_reporta_lo_que_no_encuentra_sin_elegir_de_mas(self):
+        elegidos, faltan = sg._emparejar_cursos(self.plano, ["97270", "99999"])
+        self.assertEqual(faltan, ["99999"])
+        self.assertEqual([c["id"] for _, c in elegidos], [97270])
+
+    def test_no_repite_un_curso_pedido_dos_veces(self):
+        # El mismo curso por su numero de lista y por su NRC: una sola vez.
+        elegidos, _ = sg._emparejar_cursos(self.plano, ["1", "10810"])
+        self.assertEqual([c["id"] for _, c in elegidos], [97270])
+
+    def test_reagrupa_respetando_el_periodo_de_cada_curso(self):
+        elegidos, _ = sg._emparejar_cursos(self.plano, ["101996", "97270"])
+        seleccion = sg._reagrupar(elegidos)
+        self.assertEqual([(p.term_id, [c["id"] for c in cs]) for p, cs in seleccion],
+                         [("1341", [101996]), ("1327", [97270])])
+
+    def test_nrc_de_ignora_los_sis_que_no_son_de_un_curso(self):
+        self.assertEqual(sg.nrc_de({"sis_course_id": "MYE-41220-202660-B1-10810"}), "10810")
+        self.assertEqual(sg.nrc_de({"sis_course_id": "AULA-MASTER-MYE-41220"}), "")
+        self.assertEqual(sg.nrc_de({}), "")
+
+
 class TestFiltradoDeCursos(unittest.TestCase):
     """El filtro por código: prefijo completo, nunca subcadena."""
 
@@ -477,6 +524,29 @@ class TestCargaDeAsignaturas(unittest.TestCase):
         # de comas cuando los datos vienen con punto y coma.
         path = self._escribir("# ojo, aqui, hay, muchas, comas\n"
                               "CODIGO;NOMBRE;ACTIVO\nECA-48801;Materia;S\n")
+        self.assertEqual([a.codigo for a in sg.cargar_asignaturas(path)], ["ECA-48801"])
+
+    def test_acepta_windows_1252_de_excel(self):
+        # "Guardar como CSV" en Excel no produce UTF-8: una tilde bastaba para
+        # tumbar la carga con un UnicodeDecodeError.
+        path = Path(self.tmp.name) / "latin.csv"
+        path.write_bytes("CODIGO;NOMBRE;ACTIVO\nMYE-41229;MÉTODOS NUMÉRICOS;1\n"
+                         .encode("cp1252"))
+        asignaturas = sg.cargar_asignaturas(path)
+        self.assertEqual([a.codigo for a in asignaturas], ["MYE-41229"])
+        self.assertEqual(asignaturas[0].nombre, "MÉTODOS NUMÉRICOS")
+
+    def test_utf8_con_acentos_no_se_corrompe(self):
+        # El respaldo a cp1252 no debe activarse cuando el archivo sí es UTF-8:
+        # cp1252 decodifica cualquier byte, así que leería "Ã‰" en vez de "É".
+        path = Path(self.tmp.name) / "utf8.csv"
+        path.write_bytes("CODIGO,NOMBRE,ACTIVO\nMYE-41229,MÉTODOS NUMÉRICOS,S\n"
+                         .encode("utf-8"))
+        self.assertEqual(sg.cargar_asignaturas(path)[0].nombre, "MÉTODOS NUMÉRICOS")
+
+    def test_activo_admite_1_ademas_de_s(self):
+        path = self._escribir("CODIGO;NOMBRE;ACTIVO\nECA-48801;Materia;1\n"
+                              "DRE-41527;Otra;0\n")
         self.assertEqual([a.codigo for a in sg.cargar_asignaturas(path)], ["ECA-48801"])
 
     def test_falla_si_no_hay_ninguna_activa(self):
