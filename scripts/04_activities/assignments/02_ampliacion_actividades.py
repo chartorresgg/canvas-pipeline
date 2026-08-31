@@ -1,6 +1,10 @@
 import csv
-import sys
+import difflib
 import os
+import shutil
+import sys
+import tempfile
+import unicodedata
 import pandas as pd
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -1374,6 +1378,424 @@ def flujo_ampliacion_estudiantes_tardios():
     limpiar_cache()
 
 
+# ==================== FEATURE: AMPLIACIÓN DESDE LA BASE DE EXCEL (OPCIÓN 6) ====================
+#
+# Varias personas del área diligencian una base compartida con las solicitudes
+# de ampliación. Una fila nueva trae a quién, en qué curso y qué actividad;
+# las columnas unlock_at/lock_at NO son la entrada sino el RESULTADO: quedan
+# vacías hasta que alguien atiende la solicitud y anota las fechas que aplicó.
+#
+# De ahí sale el criterio de "pendiente": fila del día cuyas dos columnas de
+# fecha están vacías. Una fila con fechas ya se atendió, y una con texto en
+# unlock_at es un rechazo del analista ("revisar nombre de la actividad", "no
+# se encuentra estudiante en el curso"); ninguna de las dos se vuelve a tocar.
+#
+# Las fechas a aplicar salen de los mismos presets de la opción 4, elegidos una
+# vez por corrida.
+
+HOJA_AMPLIACIONES = "Ampliaciones"
+
+# La base vive en OneDrive y no se puede mover. Se puede apuntar a otra copia
+# con la variable de entorno AMPLIACIONES_FILE (mismo patrón que
+# FECHAS_SOURCE_DIR en 01_fechas_actividades.py). El default se arma desde
+# Path.home() y no con una ruta de usuario escrita a mano, para que funcione
+# en la máquina de quien opere.
+BASE_AMPLIACIONES_DEFAULT = (
+    Path.home() / "OneDrive - Politécnico Grancolombiano" / "Repositorio"
+    / "Ambientes de Aprendizaje" / "2 - Procesos del área"
+    / "17 - Asignación de Casos" / "Ampliación de Fechas.xlsx"
+)
+
+COLUMNAS_BASE = ("username", "sis_course_id", "nombre_examen",
+                 "unlock_at", "lock_at", "Fecha de solicitud")
+
+
+def ruta_base_ampliaciones():
+    return Path(os.getenv("AMPLIACIONES_FILE", str(BASE_AMPLIACIONES_DEFAULT)))
+
+
+def _celda_vacia(valor):
+    """True si la celda no trae nada utilizable.
+
+    No basta con pd.isna: Excel deja cadenas de espacios que a la vista están
+    vacías pero cuentan como valor, y una de esas haría que una solicitud
+    pendiente pareciera ya atendida."""
+    if valor is None:
+        return True
+    try:
+        if pd.isna(valor):
+            return True
+    except (TypeError, ValueError):
+        pass
+    return str(valor).strip() == ""
+
+
+def _texto(valor):
+    """Celda a texto limpio, con la vacía como cadena vacía.
+
+    No se puede usar `str(valor or "")`: una celda vacía de Excel llega como
+    NaN, que es un float TRUTHY, así que ese atajo la convierte en el texto
+    "nan" — un nombre de actividad que no existe y una fila que se cuela como
+    válida hasta fallar contra Canvas."""
+    return "" if _celda_vacia(valor) else str(valor).strip()
+
+
+def _a_fecha(valor):
+    """Convierte una celda a date, o None si no se puede.
+
+    dayfirst=True no es un detalle: la columna trae las fechas como texto
+    DD/MM/YYYY y sin esto '06/07/2026' se leería como 7 de junio en vez del 6
+    de julio. En este archivo hay 139 fechas donde ambos números son <= 12, o
+    sea 139 formas de equivocarse de mes en silencio."""
+    if _celda_vacia(valor):
+        return None
+    fecha = pd.to_datetime(valor, errors="coerce", dayfirst=True)
+    return None if pd.isna(fecha) else fecha.date()
+
+
+def _clave_actividad(nombre):
+    """Clave para emparejar el nombre del examen con el de Canvas.
+
+    Ignora mayúsculas, espacios de más y TILDES. Lo último importa: en la base
+    se escribe 'Evaluacion final' y en Canvas puede estar 'Evaluación final'.
+    'revisar nombre de la actividad, debe coincidir' es el rechazo más repetido
+    del archivo, y una parte es solo eso."""
+    texto = unicodedata.normalize("NFKD", str(nombre or ""))
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    return " ".join(texto.lower().split())
+
+
+def _copiar_base(ruta):
+    """Copia la base a un temporal y devuelve la ruta de la copia.
+
+    La base la tienen abierta en Excel varias personas a la vez, y abrirla en
+    directo falla con PermissionError. Se trabaja siempre sobre una copia: el
+    archivo original no se toca, no se mueve y no se bloquea."""
+    destino = Path(tempfile.gettempdir()) / f"base_ampliaciones_{os.getpid()}.xlsx"
+    shutil.copy2(ruta, destino)
+    return destino
+
+
+def leer_base_ampliaciones(ruta, fecha_objetivo):
+    """Lee la base y separa las solicitudes pendientes de la fecha indicada.
+
+    Devuelve (pendientes, descartadas, error). Solo se reportan como
+    descartadas las filas de ESA fecha que no se pueden procesar: las de otros
+    días no son un problema, son simplemente otro día, y listarlas ahogaría el
+    informe con cientos de líneas.
+    """
+    copia = None
+    try:
+        copia = _copiar_base(ruta)
+        df = pd.read_excel(copia, sheet_name=HOJA_AMPLIACIONES)
+    except FileNotFoundError:
+        return [], [], f"No se encontró la base en {ruta}"
+    except ValueError as e:
+        return [], [], f"La base no tiene una hoja '{HOJA_AMPLIACIONES}': {e}"
+    except Exception as e:
+        return [], [], f"No se pudo leer la base: {e}"
+    finally:
+        if copia is not None:
+            try:
+                copia.unlink()
+            except OSError:
+                pass
+
+    faltantes = [c for c in COLUMNAS_BASE if c not in df.columns]
+    if faltantes:
+        return [], [], (f"A la hoja '{HOJA_AMPLIACIONES}' le faltan columnas: "
+                        f"{', '.join(faltantes)}")
+
+    pendientes, descartadas, vistos = [], [], set()
+
+    for posicion, fila in df.iterrows():
+        # +2: la fila 1 del Excel son los encabezados y iterrows arranca en 0.
+        num_fila = posicion + 2
+
+        if _a_fecha(fila.get("Fecha de solicitud")) != fecha_objetivo:
+            continue
+
+        correo = _texto(fila.get("username"))
+        sis    = _texto(fila.get("sis_course_id"))
+        examen = _texto(fila.get("nombre_examen"))
+
+        if not _celda_vacia(fila.get("unlock_at")) or not _celda_vacia(fila.get("lock_at")):
+            descartadas.append({
+                "fila": num_fila, "username": correo, "sis_course_id": sis,
+                "nombre_examen": examen,
+                "motivo": "ya tiene fechas registradas (atendida o rechazada)"})
+            continue
+
+        vacios = [c for c, v in (("username", correo), ("sis_course_id", sis),
+                                 ("nombre_examen", examen)) if not v]
+        if vacios:
+            descartadas.append({
+                "fila": num_fila, "username": correo, "sis_course_id": sis,
+                "nombre_examen": examen,
+                "motivo": f"faltan datos: {', '.join(vacios)}"})
+            continue
+
+        clave = (correo.lower(), sis.lower(), _clave_actividad(examen))
+        if clave in vistos:
+            descartadas.append({
+                "fila": num_fila, "username": correo, "sis_course_id": sis,
+                "nombre_examen": examen,
+                "motivo": "duplicada en la misma corrida"})
+            continue
+        vistos.add(clave)
+
+        pendientes.append({"fila": num_fila, "username": correo,
+                           "sis_course_id": sis, "nombre_examen": examen})
+
+    return pendientes, descartadas, None
+
+
+def _pedir_fecha_objetivo():
+    """Fecha de solicitud a procesar. ENTER = hoy. None si se cancela."""
+    hoy = datetime.now().date()
+    entrada = input(
+        f"\n📅 Fecha de solicitud a procesar [DD/MM/YYYY, ENTER = hoy {hoy.strftime('%d/%m/%Y')}]: "
+    ).strip()
+    if not entrada:
+        return hoy
+    try:
+        return datetime.strptime(entrada, "%d/%m/%Y").date()
+    except ValueError:
+        print("❌ Formato inválido. Use DD/MM/YYYY.")
+        return None
+
+
+def _resolver_fila(registro, cache_actividades):
+    """Resuelve estudiante, curso y actividad de una fila.
+
+    Devuelve (datos, motivo_de_descarte). Cada corte tiene su motivo explícito
+    porque es lo que el analista termina escribiendo en la base cuando la
+    solicitud no se puede atender."""
+    correo = registro["username"]
+    sis    = registro["sis_course_id"]
+
+    estudiante = client.get_by_sis_login_id(correo)
+    if not estudiante:
+        return None, f"estudiante no encontrado en Canvas ({correo})"
+
+    curso = client.get_by_sis_course_id(sis)
+    if not curso:
+        return None, f"curso no encontrado en Canvas ({sis})"
+
+    course_id = curso["id"]
+
+    matriculas = client.get(
+        f"courses/{course_id}/enrollments",
+        params={"user_id": estudiante["id"], "state[]": "active", "per_page": 10},
+        operation=f"Verificar matrícula en el curso {course_id}",
+    ) or []
+    if not matriculas:
+        return None, "el estudiante no está matriculado en el curso"
+
+    llave = (course_id, estudiante["id"])
+    if llave not in cache_actividades:
+        cache_actividades[llave] = obtener_actividades_con_datos_completos(
+            course_id, estudiante["id"])
+    actividades = cache_actividades[llave]
+
+    if not actividades:
+        return None, "el curso no tiene actividades tipo quiz"
+
+    buscada = _clave_actividad(registro["nombre_examen"])
+    coincidencias = [a for a in actividades if _clave_actividad(a["name"]) == buscada]
+    if not coincidencias:
+        # La sugerencia es la mitad del trabajo de corregir la base: sin ella
+        # el analista solo sabe que "no coincide", no contra qué.
+        parecidos = difflib.get_close_matches(
+            buscada, [_clave_actividad(a["name"]) for a in actividades], n=1, cutoff=0.6)
+        pista = ""
+        if parecidos:
+            real = next(a["name"] for a in actividades
+                        if _clave_actividad(a["name"]) == parecidos[0])
+            pista = f" — ¿querías '{real}'?"
+        return None, f"la actividad no existe en el curso{pista}"
+
+    return {"estudiante": estudiante, "curso": curso,
+            "actividad": coincidencias[0]}, None
+
+
+def flujo_ampliacion_desde_base():
+    """[Opción 6] Ampliación por lote desde la base de Excel compartida."""
+    print("\n" + "=" * 62)
+    print("  📊 AMPLIACIÓN DESDE LA BASE DE SOLICITUDES")
+    print("=" * 62)
+
+    limpiar_cache()
+
+    ruta = ruta_base_ampliaciones()
+    print(f"\n📄 Base: {ruta}")
+    if not ruta.is_file():
+        print(f"❌ No se encontró el archivo.")
+        print("   Defina AMPLIACIONES_FILE si la base está en otra ruta.")
+        return
+
+    fecha_objetivo = _pedir_fecha_objetivo()
+    if fecha_objetivo is None:
+        return
+
+    pendientes, descartadas, error = leer_base_ampliaciones(ruta, fecha_objetivo)
+    if error:
+        print(f"❌ {error}")
+        return
+
+    print(f"\n🔎 Solicitudes del {fecha_objetivo.strftime('%d/%m/%Y')}: "
+          f"{len(pendientes)} pendiente(s), {len(descartadas)} descartada(s)")
+
+    if descartadas:
+        print(f"\n  ⚠️  Filas descartadas:")
+        for d in descartadas[:15]:
+            print(f"     • Fila {d['fila']}: {d['motivo']}")
+        if len(descartadas) > 15:
+            print(f"     … y {len(descartadas) - 15} más")
+
+    if not pendientes:
+        print("\n📭 No hay solicitudes pendientes para esa fecha.")
+        print("   Una solicitud está pendiente si sus columnas unlock_at y "
+              "lock_at están vacías.")
+        return
+
+    print(f"\n{'═'*62}")
+    print(f"  📋 SOLICITUDES A RESOLVER ({len(pendientes)})")
+    print(f"{'═'*62}")
+    for p in pendientes:
+        print(f"  Fila {p['fila']:>4}  {p['username']:<34} {p['sis_course_id']}")
+        print(f"             {p['nombre_examen']}")
+
+    # ── Fechas: los mismos presets de la opción 4 ──────────────────────────
+    fecha_inicio, fecha_fin, _ = solicitar_fechas_extension(None)
+    if not fecha_inicio or not fecha_fin:
+        print("❌ Sin fechas: operación cancelada.")
+        return
+
+    fecha_inicio_iso = fecha_inicio.isoformat()
+    fecha_fin_iso    = fecha_fin.isoformat()
+    fecha_inicio_str = fecha_inicio.strftime("%d/%m/%Y %H:%M")
+    fecha_fin_str    = fecha_fin.strftime("%d/%m/%Y %H:%M")
+
+    print(f"\n  🟢 {fecha_inicio_str}   →   🔴 {fecha_fin_str}")
+    print(f"  Se aplicarán a {len(pendientes)} solicitud(es).")
+
+    if input("\n❓ ¿Confirma la ampliación? (s/n): ").strip().lower() not in (
+            's', 'si', 'sí', 'y', 'yes'):
+        print("❌ Operación cancelada.")
+        return
+
+    # ── Ejecución ──────────────────────────────────────────────────────────
+    print(f"\n{'═'*62}")
+    print("  🔄 APLICANDO…")
+    print(f"{'═'*62}")
+
+    resultados, cache_actividades = [], {}
+    ok = fallidas = omitidas = 0
+
+    for indice, registro in enumerate(pendientes, 1):
+        print(f"\n  [{indice}/{len(pendientes)}] Fila {registro['fila']} · "
+              f"{registro['username']}")
+        print(f"      {registro['sis_course_id']} · {registro['nombre_examen']}")
+
+        fila_reporte = {
+            "fila_excel":     registro["fila"],
+            "username":       registro["username"],
+            "sis_course_id":  registro["sis_course_id"],
+            "nombre_examen":  registro["nombre_examen"],
+            "estudiante":     "",
+            "course_id":      "",
+            "actividad_canvas": "",
+            "unlock_at_aplicado": "",
+            "lock_at_aplicado":   "",
+            "resultado":      "",
+            "detalle":        "",
+        }
+
+        try:
+            datos, motivo = _resolver_fila(registro, cache_actividades)
+        except CanvasAPIError as e:
+            datos, motivo = None, f"error de la API: {e}"
+
+        if motivo:
+            print(f"      ⏭️  {motivo}")
+            fila_reporte.update(resultado="omitida", detalle=motivo)
+            resultados.append(fila_reporte)
+            omitidas += 1
+            continue
+
+        estudiante, curso, actividad = datos["estudiante"], datos["curso"], datos["actividad"]
+        fila_reporte.update(estudiante=estudiante["name"], course_id=curso["id"],
+                            actividad_canvas=actividad["name"])
+        print(f"      👤 {estudiante['name']}  ·  📘 curso {curso['id']}")
+
+        # El aviso de fechas fuera del rango del curso NO detiene el lote: la
+        # solicitud es explícita y el override se crea igual. Pero queda en el
+        # reporte, porque un curso ya cerrado explica que el estudiante siga
+        # sin poder entrar aunque la ampliación figure como exitosa.
+        fechas_curso = obtener_fechas_curso(curso["id"])
+        aviso = ""
+        if fechas_curso:
+            validacion = validar_fechas_actividad(fecha_inicio, fecha_fin, fechas_curso)
+            if not validacion["valido"]:
+                aviso = validacion["mensaje"].strip()
+                print(f"      ⚠️  {aviso}")
+
+        if extender_actividad_estudiante(
+                curso["id"], actividad["id"], estudiante["id"],
+                fecha_inicio_iso, fecha_fin_iso, actividad["name"], estudiante):
+            fila_reporte.update(resultado="aplicada", detalle=aviso,
+                                unlock_at_aplicado=fecha_inicio_str,
+                                lock_at_aplicado=fecha_fin_str)
+            ok += 1
+        else:
+            fila_reporte.update(resultado="fallida",
+                                detalle=(aviso + " | " if aviso else "") + "no se pudo crear el override")
+            fallidas += 1
+
+        resultados.append(fila_reporte)
+
+    # ── Resumen ────────────────────────────────────────────────────────────
+    print(f"\n{'═'*62}")
+    print("  📊 RESULTADO — AMPLIACIÓN DESDE LA BASE")
+    print(f"{'═'*62}")
+    print(f"  📅 Solicitudes del {fecha_objetivo.strftime('%d/%m/%Y')}")
+    print(f"  🟢 {fecha_inicio_str}  →  🔴 {fecha_fin_str}\n")
+    print(f"  ✅ Aplicadas: {ok}   ⏭️  Omitidas: {omitidas}   ❌ Fallidas: {fallidas}")
+
+    reporte = _guardar_reporte_base(resultados, descartadas, fecha_objetivo)
+    if reporte:
+        print(f"\n  📤 Reporte: {reporte}")
+        print("     La hoja 'Solicitudes' trae las columnas unlock_at_aplicado y")
+        print("     lock_at_aplicado listas para pegar en la base.")
+
+    limpiar_cache()
+
+
+def _guardar_reporte_base(resultados, descartadas, fecha_objetivo):
+    """Excel con el resultado de cada solicitud.
+
+    El script no escribe en la base compartida a propósito: la tienen abierta
+    varias personas y una escritura concurrente es la forma más rápida de
+    corromperla. En su lugar, el reporte trae las fechas aplicadas en dos
+    columnas para copiarlas a mano."""
+    if not resultados and not descartadas:
+        return None
+
+    salida = Path(__file__).resolve().parents[3] / "data" / "04_activities" / "assignments"
+    salida.mkdir(parents=True, exist_ok=True)
+    ruta = salida / (f"ampliaciones_base_{fecha_objetivo.strftime('%Y%m%d')}"
+                     f"_{datetime.now().strftime('%H%M%S')}"
+                     f"{'_simulado' if MODO_SIMULACION else ''}.xlsx")
+
+    with pd.ExcelWriter(ruta, engine="openpyxl") as writer:
+        if resultados:
+            pd.DataFrame(resultados).to_excel(writer, sheet_name="Solicitudes", index=False)
+        if descartadas:
+            pd.DataFrame(descartadas).to_excel(writer, sheet_name="Descartadas", index=False)
+    return ruta
+
+
 # ==================== FLUJO PRINCIPAL (OPCIÓN 4) ====================
 
 def flujo_ampliacion_estudiante_individual():
@@ -1750,7 +2172,7 @@ def menu():
     print("  ✅ 3 presets de fecha automáticos")
     print("  ✅ Estado de fechas: 🔴 Vencida / 🟡 Próxima / 🟢 Activa")
     print("  ✅ Reversión de extensiones")
-    print("  🆕 Ampliación de estudiantes tardíos (lote por CSV)")
+    print("  🆕 Ampliación por lote desde la base de solicitudes (Excel)")
     print("═" * 62)
 
     preguntar_modo()
@@ -1762,11 +2184,12 @@ def menu():
         print("  2️⃣   Ampliación por IDs de periodos (masiva)")
         print("  3️⃣   Ampliación con formato específico (general)")
         print("  4️⃣   Ampliación para un estudiante individual")
-        print("  5️⃣   Ampliación de estudiantes tardíos  🆕")
-        print("  6️⃣   Ver estado de actividades")
-        print("  7️⃣   Revertir / eliminar extensión")
-        print("  8️⃣   Generar informe de operaciones")
-        print("  9️⃣   Salir")
+        print("  5️⃣   Ampliación de estudiantes tardíos")
+        print("  6️⃣   Ampliación desde la base de solicitudes (Excel)  🆕")
+        print("  7️⃣   Ver estado de actividades")
+        print("  8️⃣   Revertir / eliminar extensión")
+        print("  9️⃣   Generar informe de operaciones")
+        print("  0️⃣   Salir")
 
         opcion = input("\n  Seleccione una opción: ").strip()
 
@@ -1774,7 +2197,7 @@ def menu():
             _despachar_opcion(opcion)
         except CanvasAPIError as e:
             print(f"\n❌ Error de la API de Canvas — la operación se detuvo sin completarse: {e}")
-        if opcion == "9":
+        if opcion == "0":
             break
 
     if log_ampliaciones:
@@ -1803,12 +2226,14 @@ def _despachar_opcion(opcion):
         elif opcion == "5":
             flujo_ampliacion_estudiantes_tardios()
         elif opcion == "6":
-            flujo_ver_estado_actividades()
+            flujo_ampliacion_desde_base()
         elif opcion == "7":
-            flujo_revertir_extension_estudiante()
+            flujo_ver_estado_actividades()
         elif opcion == "8":
-            generar_informe_detallado()
+            flujo_revertir_extension_estudiante()
         elif opcion == "9":
+            generar_informe_detallado()
+        elif opcion == "0":
             print("👋 ¡Hasta luego!")
         else:
             print("  ❌ Opción no válida.")

@@ -232,6 +232,23 @@ class CanvasClient:
             operation=operation or f"Buscar usuario por SIS_ID {sis_user_id}",
         )
 
+    def get_by_sis_login_id(self, login_id: str, operation: str = "") -> Optional[Any]:
+        """Busca un usuario por su login (el correo institucional) con el
+        lookup exacto de Canvas (users/sis_login_id:{login}).
+
+        Hermano de get_by_sis_user_id, para las fuentes que traen el correo y
+        no el PIDM. La alternativa —accounts/{id}/users?search_term=correo—
+        hace coincidencia parcial: para 'smorenol@poligran.edu.co' devuelve
+        también a 'desmorenol@poligran.edu.co', y quedarse con el primero de
+        la lista es aplicarle la ampliación a otra persona.
+
+        El login puede traer caracteres que hay que escapar en la URL (la @ no,
+        pero un correo mal escrito sí), así que se codifica."""
+        return self.get(
+            f"users/sis_login_id:{quote(str(login_id), safe='')}",
+            operation=operation or f"Buscar usuario por login {login_id}",
+        )
+
     def get_by_sis_course_id(self, sis_course_id: str, params: Optional[dict] = None,
                              operation: str = "") -> Optional[Any]:
         """Busca un curso por su sis_course_id (ID SIS) con el lookup exacto de
