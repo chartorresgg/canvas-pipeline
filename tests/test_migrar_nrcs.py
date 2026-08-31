@@ -350,6 +350,55 @@ class TestAlcanceDelInventario(unittest.TestCase):
         self.assertEqual(capturado.get("per_page"), mg.PER_PAGE_CARPETAS)
 
 
+class TestEsperaDeMigracion(unittest.TestCase):
+    """Medido en producción: una copia que borra y recopia 1.622 archivos tarda
+    28,6 min. Un tope corto la da por fallida aunque el servidor la termine, y
+    de paso se salta la restauración de fechas."""
+
+    class ClienteConEstados(ClienteFalso):
+        def __init__(self, estados):
+            super().__init__({})
+            self.estados = list(estados)
+            self.consultas = 0
+
+        def get(self, endpoint, params=None, operation=""):
+            self.consultas += 1
+            return {"workflow_state": self.estados.pop(0) if self.estados else "running"}
+
+    def test_el_tope_cubre_una_migracion_real_medida(self):
+        self.assertGreaterEqual(mg.MAX_ESPERA, 29 * 60)
+
+    def setUp(self):
+        # Sin esto el sondeo duerme de verdad y la suite tarda 15s por test.
+        self._intervalo = mg.INTERVALO_SONDEO
+        mg.INTERVALO_SONDEO = 0
+
+    def tearDown(self):
+        mg.INTERVALO_SONDEO = self._intervalo
+
+    def test_devuelve_completed_y_el_tiempo_esperado(self):
+        cliente = self.ClienteConEstados(["running", "completed"])
+        estado, _, minutos = mg.esperar_migracion(cliente, 999, 1)
+        self.assertEqual(estado, "completed")
+        self.assertEqual(cliente.consultas, 2)
+        self.assertGreaterEqual(minutos, 0)
+
+    def test_una_migracion_fallida_no_se_confunde_con_una_lenta(self):
+        cliente = self.ClienteConEstados(["failed"])
+        estado, _, _ = mg.esperar_migracion(cliente, 999, 1)
+        self.assertEqual(estado, "failed")
+
+    def test_al_agotarse_el_tope_devuelve_timeout(self):
+        cliente = self.ClienteConEstados([])
+        original = mg.MAX_ESPERA
+        try:
+            mg.MAX_ESPERA = 0
+            estado, _, _ = mg.esperar_migracion(cliente, 999, 1)
+        finally:
+            mg.MAX_ESPERA = original
+        self.assertEqual(estado, "timeout")
+
+
 class TestCatalogo(unittest.TestCase):
 
     def test_las_categorias_no_borrables_nunca_generan_borrado(self):

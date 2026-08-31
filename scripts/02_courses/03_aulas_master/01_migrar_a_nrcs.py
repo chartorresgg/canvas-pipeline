@@ -93,9 +93,14 @@ DIARIO_MATRICULAS = OUTPUT_DIR / "matriculas_pendientes.json"
 # el del máster ("MYE-42734-000000") o el de un NRC ("MYE-42734-202660-B1-10829").
 PATRON_CODIGO_MATERIA = re.compile(r"^(?P<codigo>[A-Za-z]+-\d+)(?:-|$)")
 
-# Espera de la migración: Canvas tarda minutos con 1.600 archivos.
-INTERVALO_SONDEO = 10
-MAX_ESPERA = 900
+# Espera de la migración. El tope no es a ojo: medido sobre esta materia, una
+# copia a un curso vacío tardó 5,4 min y una que primero borró y recopió 1.622
+# archivos tardó 28,6 min. Con el tope anterior (15 min) esa segunda se daba
+# por fallida aunque el servidor la terminara bien, y de paso se saltaba la
+# restauración de fechas, que va después de la espera. Una hora deja margen
+# para un curso más pesado o para Canvas con cola.
+INTERVALO_SONDEO = 15
+MAX_ESPERA = 3600
 
 # El timeout por defecto del cliente (10s) se queda corto aquí: listar las
 # ~240 carpetas de un curso de esta materia supera ese margen a menudo, y cada
@@ -831,15 +836,22 @@ def lanzar_migracion(client: CanvasClient, master: AulaMaster, course_id: int,
     return migration_id, arbol
 
 
-def esperar_migracion(client: CanvasClient, course_id: int,
-                      migration_id: int) -> Tuple[str, List[dict]]:
-    """Sondea hasta que la migración termine. Devuelve (estado, incidencias).
+def esperar_migracion(client: CanvasClient, course_id: int, migration_id: int,
+                      avisar=None) -> Tuple[str, List[dict], float]:
+    """Sondea hasta que la migración termine. Devuelve (estado, incidencias,
+    minutos esperados).
 
-    El tiempo máximo no es un adorno: con 1.600 archivos Canvas tarda varios
-    minutos, y sin tope una migración atascada dejaría el script colgado
-    indefinidamente con el resto de NRC sin procesar."""
-    limite = time.time() + MAX_ESPERA
+    El tiempo máximo no es un adorno: con 1.600 archivos Canvas tarda media
+    hora, y sin tope una migración atascada dejaría el script colgado
+    indefinidamente con el resto de NRC sin procesar.
+
+    `avisar` recibe el progreso cada minuto. En una corrida de varios NRC son
+    horas de espera, y sin señal de vida no hay forma de distinguir una copia
+    trabajando de un script colgado."""
+    inicio = time.time()
+    limite = inicio + MAX_ESPERA
     estado = "unknown"
+    ultimo_aviso = inicio
 
     while time.time() < limite:
         migracion = client.get(f"courses/{course_id}/content_migrations/{migration_id}",
@@ -847,13 +859,17 @@ def esperar_migracion(client: CanvasClient, course_id: int,
         estado = (migracion or {}).get("workflow_state", "unknown")
         if estado in ("completed", "failed"):
             break
+        if avisar and time.time() - ultimo_aviso >= 60:
+            ultimo_aviso = time.time()
+            avisar(f"     … migración {migration_id} en '{estado}' "
+                   f"({(time.time() - inicio) / 60:.0f} min)")
         time.sleep(INTERVALO_SONDEO)
     else:
         estado = "timeout"
 
     incidencias, _ = _listar(client, course_id,
                              f"content_migrations/{migration_id}/migration_issues")
-    return estado, incidencias
+    return estado, incidencias, (time.time() - inicio) / 60
 
 
 # ── Restauración de fechas ───────────────────────────────────────────────
@@ -958,7 +974,14 @@ def procesar_nrc(client: CanvasClient, matriculador: Matriculador, master: AulaM
 
 def _procesar_nrc(client: CanvasClient, matriculador: Matriculador, master: AulaMaster,
                   plan: PlanNRC, propiedades: List[str]) -> ResultadoNRC:
+    # tqdm.write y no print: en una corrida de horas la barra de progreso sigue
+    # abajo en vez de quedar partida entre los mensajes.
+    avisar = tqdm.write
     borrados: List[dict] = []
+
+    avisar(Fore.CYAN + f"\n  ▶ {plan.etiqueta} ({plan.curso.get('sis_course_id')}) · "
+                       f"{plan.total_a_borrar} objetos a borrar")
+
     with matriculador.sesion(plan.course_id, str(plan.curso.get("sis_course_id") or "")) as sesion:
         for propiedad in ORDEN_BORRADO:
             objetos = plan.a_borrar.get(propiedad)
@@ -967,6 +990,10 @@ def _procesar_nrc(client: CanvasClient, matriculador: Matriculador, master: Aula
         if "copy[all_assignments]" in plan.a_borrar:
             borrados += borrar_grupos_vacios(client, plan.course_id)
 
+        fallidos = [b for b in borrados if not b["borrado"]]
+        avisar(Fore.WHITE + f"     borrados {len(borrados) - len(fallidos)}/{len(borrados)}"
+                          + (f" · {len(fallidos)} sin borrar" if fallidos else ""))
+
         lanzada = lanzar_migracion(client, master, plan.course_id, propiedades)
         if lanzada is None:
             return ResultadoNRC(plan=plan, estado="error", borrados=borrados,
@@ -974,14 +1001,30 @@ def _procesar_nrc(client: CanvasClient, matriculador: Matriculador, master: Aula
                                 nota_matricula=sesion.nota)
 
         migration_id, _ = lanzada
-        estado, incidencias = esperar_migracion(client, plan.course_id, migration_id)
+        avisar(Fore.WHITE + f"     migración {migration_id} lanzada; esperando "
+                            f"(hasta {MAX_ESPERA // 60} min)")
+
+        estado, incidencias, minutos = esperar_migracion(
+            client, plan.course_id, migration_id, avisar=lambda m: avisar(Fore.WHITE + m))
+
         if estado != "completed":
+            detalle = f"la migración terminó en '{estado}' tras {minutos:.0f} min"
+            if estado == "timeout":
+                # Un timeout no significa que Canvas la haya abandonado: sigue
+                # su curso en el servidor. Lo que se pierde es la restauración
+                # de fechas, y eso hay que decirlo, no dejarlo en un "error".
+                detalle += (f"; sigue corriendo en Canvas — revísala y, si hay "
+                            "fechas que restaurar, vuelve a correr este NRC")
+            avisar(Fore.RED + f"     ❌ {detalle}")
             return ResultadoNRC(plan=plan, estado="error", borrados=borrados,
-                                detalle=f"la migración terminó en '{estado}'",
-                                incidencias=incidencias, migration_id=migration_id,
-                                nota_matricula=sesion.nota)
+                                detalle=detalle, incidencias=incidencias,
+                                migration_id=migration_id, nota_matricula=sesion.nota)
 
         fechas = restaurar_fechas(client, plan.course_id, plan.fechas)
+        restauradas = sum(1 for f in fechas if f.get("restaurada"))
+        avisar(Fore.GREEN + f"     ✅ migrado en {minutos:.0f} min"
+                          + (f" · {restauradas}/{len(fechas)} fechas restauradas"
+                             if fechas else ""))
 
     return ResultadoNRC(plan=plan, estado="ok", borrados=borrados, fechas=fechas,
                         incidencias=incidencias, migration_id=migration_id,
