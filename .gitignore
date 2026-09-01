@@ -50,6 +50,13 @@ temp/
 tmp/
 .env
 
+# Informes generados en data/: los cuerpos de correo llevan nombres de
+# estudiantes, igual que los .xlsx de al lado, y no deben versionarse.
+data/**/*_correo.html
+# Diarios de matrículas de Operador: estado local de una corrida, no del
+# proyecto.
+data/**/matriculas_pendientes.json
+
 # Warehouse: la base contiene datos personales (nombres, correos, SIS IDs) de
 # toda la institución. Nunca debe salir del equipo local.
 *.duckdb

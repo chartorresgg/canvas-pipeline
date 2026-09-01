@@ -10,7 +10,8 @@ de Canvas, y los subgrupos que viven dentro son groups:
               │     └── memberships: user_id, user_id, ...
               └── group "SUBGRUPOS 2"
 
-El script trabaja en dos fases, que son dos opciones distintas del menú:
+El script trabaja en dos fases, que son dos opciones distintas del menú (la
+opción 4 no toca nada: solo informa de quién falta, para los coordinadores):
 
   1. CREAR      Crea la pestaña SUBGRUPOS y reparte a TODOS los estudiantes
                 matriculados en ese momento. Solo actúa si la pestaña no
@@ -18,6 +19,18 @@ El script trabaja en dos fases, que son dos opciones distintas del menú:
                 duplicarla.
   2. DISTRIBUIR Toma a los estudiantes que se matricularon DESPUÉS y los
                 acomoda sin mover a nadie de su subgrupo actual.
+
+El reparto lo ejecutan los coordinadores de facultad, no este equipo, así que
+la opción 4 exporta el pendiente en el formato que ellos reciben: URL del
+curso, NRC, código de materia, facultad y nombre del estudiante, con una hoja
+por facultad para reenviarlo sin filtrar a mano. La facultad sale de la
+columna FACULTAD del catálogo de asignaturas.
+
+La opción 5 arma el cuerpo del correo con el que se les envía ese informe: el
+texto es fijo y solo cambian el ingreso y la tabla de conteos. Se deja en un
+.html junto al Excel para abrirlo, copiarlo y pegarlo en Outlook con la tabla
+intacta. El script no envía correos: el "nuevo Outlook" no admite
+automatización, y el envío queda en manos de quien revisa el mensaje.
 
 Reglas de reparto (ver `repartir` y `planificar_distribucion`):
 
@@ -86,7 +99,8 @@ Dos salvaguardas que no son opcionales:
 
 Los cursos se eligen por PERIODO (contra data/00_terms/terms_power_bi.csv,
 igual que 03_informe_actividades.py) y por ASIGNATURA (contra
-data/00_asignaturas/asignaturas_subgrupos.csv). Un código de asignatura como
+data/00_asignaturas/asignaturas_subgrupos.xlsx, hoja 'asignaturas_subgrupos';
+se admite el .csv heredado). Un código de asignatura como
 IPA-51176 selecciona todos los cursos del periodo cuyo sis_course_id sea
 IPA-51176-<INGRESO>-<NRC>: cada NRC es un curso independiente en Canvas y
 lleva su propia pestaña con su propia numeración desde 1. Las aulas máster
@@ -120,6 +134,7 @@ from canvas_toolkit.io_utils import generate_timestamp
 from canvas_toolkit.terms import PeriodoSeleccionado, cargar_terms
 from canvas_toolkit.asignaturas import (
     Asignatura, AsignaturasNoEncontradas, cargar_asignaturas, codigo_de,
+    nrc_de,
 )
 from canvas_toolkit.cli import (
     Seleccion, confirmar, preguntar_modo, seleccionar_cursos,
@@ -855,6 +870,173 @@ def generar_informe_estado(estados: List[EstadoCurso]) -> Path:
     return path
 
 
+
+# Etiqueta para los cursos cuyo codigo no esta en el catalogo (por ejemplo,
+# una materia que se dejo de ofertar). No es lo mismo que una FACULTAD vacia
+# en el archivo, que el arranque ya avisa.
+SIN_FACULTAD = "SIN FACULTAD"
+
+
+def _url_curso(course_id: int) -> str:
+    """URL web del curso a partir de la de la API.
+
+    config solo trae CANVAS_API_URL (.../api/v1/); el enlace que abre un
+    coordinador es el del host sin ese sufijo. Se recorta en vez de guardar
+    una segunda constante para que un cambio de dominio siga teniendo un
+    único lugar donde tocar.
+    """
+    base = str(config.CANVAS_API_URL).split("/api/")[0].rstrip("/")
+    return f"{base}/courses/{course_id}"
+
+
+def generar_informe_pendientes(estados: List[EstadoCurso],
+                               facultades: Dict[str, str]) -> Optional[Path]:
+    """Informe para los coordinadores: quién falta por asignar a un subgrupo.
+
+    Es el insumo que se les envía por correo, así que lleva solo lo que ellos
+    necesitan para actuar: el enlace del curso, como identificarlo (NRC,
+    código de materia, facultad) y el nombre del estudiante. Nada de IDs
+    internos de Canvas ni de conteos del proceso, que viven en la opción 3.
+
+    Un curso SIN pestaña SUBGRUPOS tiene a todos sus estudiantes sin asignar,
+    y así aparece: para el coordinador es el mismo trabajo pendiente.
+
+    Devuelve None si no hay nadie pendiente; un Excel vacío envíado por correo
+    se lee como un error del proceso y no como una buena noticia.
+    """
+    filas = []
+    for estado in estados:
+        pendientes = estado.sin_asignar
+        if not pendientes:
+            continue
+        codigo = codigo_de(estado.curso) or ""
+        base = {
+            "URL_Curso": _url_curso(estado.course_id),
+            "NRC": nrc_de(estado.curso),
+            "ID_Materia": codigo,
+            "Facultad": facultades.get(codigo) or SIN_FACULTAD,
+            "Periodo": estado.periodo.etiqueta,
+            "Curso": estado.nombre,
+            "Tiene_Pestana": "Sí" if estado.categoria else "No",
+        }
+        for estudiante in pendientes:
+            filas.append({**base, "Estudiante": estudiante.get("name") or ""})
+
+    if not filas:
+        print(Fore.GREEN + "\n✅ No hay estudiantes pendientes por asignar.")
+        return None
+
+    columnas = ["URL_Curso", "NRC", "ID_Materia", "Facultad", "Periodo",
+                "Curso", "Tiene_Pestana", "Estudiante"]
+    df = _a_dataframe(filas, columnas)
+
+    path = OUTPUT_DIR / f"subgrupos_pendientes_{generate_timestamp()}.xlsx"
+    with _excel(path) as writer:
+        df.to_excel(writer, sheet_name="Pendientes", index=False)
+        # Una hoja por facultad además del consolidado: el informe se reparte
+        # por facultad y así no hay que filtrar a mano antes de reenvíarlo.
+        for facultad, grupo in df.groupby("Facultad", dropna=False):
+            grupo.to_excel(writer, sheet_name=str(facultad)[:31], index=False)
+
+    cursos = df["URL_Curso"].nunique()
+    print(Fore.GREEN + f"\n✅ Informe: {path}")
+    print(Fore.WHITE + f"   {len(df)} estudiante(s) pendiente(s) en {cursos} curso(s).")
+    for facultad, grupo in df.groupby("Facultad", dropna=False):
+        print(Fore.WHITE + f"     • {facultad}: {len(grupo)} en "
+                           f"{grupo['URL_Curso'].nunique()} curso(s)")
+    return path
+
+
+
+# El correo a los coordinadores es el mismo texto todas las semanas; lo único
+# que cambia es el periodo y la tabla de conteos. Por eso el script no envía
+# nada (el Outlook nuevo no admite automatización): deja el mensaje armado en
+# un .html que se abre en el navegador y se copia con Ctrl+A, Ctrl+C. Pegado
+# en Outlook, la tabla conserva su formato — que es justo lo que se pierde si
+# el mensaje se deja en la consola o en un .md.
+PLANTILLA_CORREO = """<div style="font-family:Calibri,sans-serif;font-size:11pt;color:#000">
+<p>Buenos días para todos, cordial saludo.</p>
+
+<p>Pregrado Virtual: Les envío un nuevo informe de estudiantes sin subgrupo,
+que han sido matriculados hasta la fecha en el Ingreso <b>{periodo}</b>, y que
+aún no cuentan con un subgrupo de trabajo asignado:</p>
+
+{tabla}
+
+<p><b>Nota:</b> Debido a la dinámica de matriculación de estudiantes, es
+posible que alguno de los estudiantes anteriormente citados ya se encuentre en
+un subgrupo de trabajo.</p>
+
+<p>En cuanto a los Foros, a la fecha no se ha reportado ninguna novedad al
+respecto por lo que el proceso se ha ejecutado de manera correcta. Un saludo
+para todos.</p>
+</div>"""
+
+
+def _periodo_legible(estados: List[EstadoCurso]) -> str:
+    """El ingreso como se escribe en el correo: '202610-B2' -> '202610 – B2'.
+
+    Con varios periodos en la misma corrida se listan todos separados por
+    coma; el texto del correo los nombra en singular, pero es preferible que
+    diga la verdad a que oculte que el informe cubre dos ingresos.
+    """
+    etiquetas = sorted({e.periodo.etiqueta for e in estados})
+    return ", ".join(t.replace("-", " – ", 1) for t in etiquetas)
+
+
+def _tabla_html(df: pd.DataFrame) -> str:
+    """La tabla FACULTAD / NÚMERO DE ESTUDIANTES, con su total.
+
+    Los estilos van en línea (no en una hoja de estilos) porque el destino es
+    el portapapeles: Outlook descarta las reglas CSS externas al pegar, y la
+    tabla llegaría sin bordes ni relleno.
+    """
+    borde = "1px solid #7f7f7f"
+    celda = f"border:{borde};padding:5px 14px"
+    filas = []
+    for facultad, grupo in df.groupby("Facultad", dropna=False):
+        filas.append(
+            f'<tr><td style="{celda}">{facultad}</td>'
+            f'<td style="{celda};text-align:center">{len(grupo)}</td></tr>')
+
+    return (
+        f'<table style="border-collapse:collapse;font-family:Calibri,sans-serif;'
+        f'font-size:11pt">\n'
+        f'<tr style="background:#d9d9d9;font-weight:bold">'
+        f'<td style="{celda}">FACULTAD</td>'
+        f'<td style="{celda};text-align:center">NÚMERO DE ESTUDIANTES</td></tr>\n'
+        + "\n".join(filas)
+        + f'\n<tr style="font-weight:bold">'
+        f'<td style="{celda}">TOTAL</td>'
+        f'<td style="{celda};text-align:center">{len(df)}</td></tr>\n'
+        f'</table>')
+
+
+def generar_cuerpo_correo(estados: List[EstadoCurso],
+                          facultades: Dict[str, str]) -> Optional[Path]:
+    """Genera el informe y, junto a él, el cuerpo del correo listo para copiar.
+
+    Devuelve la ruta del .html, o None si no hay pendientes que reportar.
+    """
+    path_informe = generar_informe_pendientes(estados, facultades)
+    if path_informe is None:
+        # Sin pendientes no hay correo que enviar, y el informe ya lo dijo.
+        return None
+
+    df = pd.read_excel(path_informe, sheet_name="Pendientes")
+    html = PLANTILLA_CORREO.format(periodo=_periodo_legible(estados),
+                                   tabla=_tabla_html(df))
+
+    path = path_informe.with_name(path_informe.stem + "_correo.html")
+    path.write_text(html, encoding="utf-8")
+
+    print(Fore.GREEN + f"\n✅ Cuerpo del correo: {path}")
+    print(Fore.WHITE + "   Ábrelo en el navegador, selecciona todo (Ctrl+A), copia")
+    print(Fore.WHITE + "   (Ctrl+C) y pega en Outlook: la tabla conserva el formato.")
+    print(Fore.WHITE + f"   Adjunta el informe: {path_informe.name}")
+    return path
+
+
 # ── Recorrido de cursos ──────────────────────────────────────────────────────
 
 
@@ -1174,6 +1356,16 @@ def main():
     print(Fore.WHITE + f"\n  Usuario del token: {yo.get('name')} ({yo.get('login_id')}) "
                        f"· id {yo.get('id')}")
     print(Fore.WHITE + f"  Asignaturas activas: {len(asignaturas)}")
+    # El informe de pendientes necesita la facultad de cada codigo. Se arma
+    # aqui, con el catalogo ya cargado, y no dentro del informe: asi una fila
+    # sin FACULTAD se nota al arrancar y no al enviar el correo.
+    facultades = {a.codigo: a.facultad for a in asignaturas}
+    sin_facultad = [c for c, f in facultades.items() if not f]
+    if sin_facultad:
+        print(Fore.YELLOW + f"  ⚠️  {len(sin_facultad)} asignatura(s) sin FACULTAD en el "
+                            f"catálogo: {', '.join(sin_facultad[:5])}"
+                            + (" …" if len(sin_facultad) > 5 else ""))
+        print(Fore.YELLOW + "      Saldrán en la hoja 'SIN FACULTAD' del informe.")
 
     diario = DiarioMatriculas(DIARIO_MATRICULAS,
                               avisar=lambda m: print(Fore.YELLOW + f"⚠️  {m}"))
@@ -1198,13 +1390,15 @@ def main():
         print(Fore.WHITE + "  1) 🆕 Crear la pestaña SUBGRUPOS y distribuir a los matriculados")
         print(Fore.WHITE + "  2) ➕ Distribuir a los estudiantes nuevos (sin mover a nadie)")
         print(Fore.WHITE + "  3) 📋 Informe del estado actual (solo lectura)")
-        print(Fore.WHITE + "  4) 🔄 Releer los cursos desde Canvas")
-        print(Fore.WHITE + "  5) 📆 Cambiar periodos / asignaturas")
-        print(Fore.WHITE + "  6) 🧹 Limpiar matrículas de Operador pendientes")
-        print(Fore.WHITE + "  7) 🔬 Diagnóstico de permisos de escritura")
-        print(Fore.WHITE + "  8) 🚪 Salir")
+        print(Fore.WHITE + "  4) 📤 Informe de pendientes por asignar (para coordinadores)")
+        print(Fore.WHITE + "  5) 📧 Cuerpo del correo para los coordinadores (listo para copiar)")
+        print(Fore.WHITE + "  6) 🔄 Releer los cursos desde Canvas")
+        print(Fore.WHITE + "  7) 📆 Cambiar periodos / asignaturas")
+        print(Fore.WHITE + "  8) 🧹 Limpiar matrículas de Operador pendientes")
+        print(Fore.WHITE + "  9) 🔬 Diagnóstico de permisos de escritura")
+        print(Fore.WHITE + " 10) 🚪 Salir")
 
-        opcion = input(Fore.YELLOW + "\nElige una opción [1-8]: " + Style.RESET_ALL).strip()
+        opcion = input(Fore.YELLOW + "\nElige una opción [1-10]: " + Style.RESET_ALL).strip()
 
         if opcion == "1":
             _protegido(lambda: _operacion(sesion, matriculador, planificar_creacion, "creacion"))
@@ -1213,26 +1407,32 @@ def main():
         elif opcion == "3":
             _protegido(lambda: generar_informe_estado(sesion.estados()[0]))
         elif opcion == "4":
+            _protegido(lambda: generar_informe_pendientes(
+                sesion.estados()[0], facultades))
+        elif opcion == "5":
+            _protegido(lambda: generar_cuerpo_correo(
+                sesion.estados()[0], facultades))
+        elif opcion == "6":
             sesion.refrescar()
             print(Fore.GREEN + "\n✅ Datos descartados: la próxima acción vuelve a leer de Canvas.")
-        elif opcion == "5":
+        elif opcion == "7":
             nueva = _seleccionar_todo(client, df_terms, asignaturas)
             if nueva:
                 sesion = Sesion(client, nueva)
-        elif opcion == "6":
-            _protegido(lambda: limpiar_matriculas_pendientes(client, int(yo["id"]), diario))
-        elif opcion == "7":
-            _protegido(lambda: diagnosticar_permisos(client, matriculador))
         elif opcion == "8":
+            _protegido(lambda: limpiar_matriculas_pendientes(client, int(yo["id"]), diario))
+        elif opcion == "9":
+            _protegido(lambda: diagnosticar_permisos(client, matriculador))
+        elif opcion == "10":
             if diario.pendientes:
                 print(Fore.RED + f"\n⚠️  Quedan {len(diario.pendientes)} matrícula(s) de Operador "
-                                 "sin retirar. Usa la opción 6 antes de salir.")
+                                 "sin retirar. Usa la opción 8 antes de salir.")
                 if not confirmar("¿Salir de todas formas?"):
                     continue
             print(Fore.YELLOW + "\n👋 Hasta pronto.")
             break
         else:
-            print(Fore.RED + "❌ Opción inválida, elige entre 1 y 8.")
+            print(Fore.RED + "❌ Opción inválida, elige entre 1 y 10.")
 
 
 def _protegido(accion: Callable[[], object]) -> None:

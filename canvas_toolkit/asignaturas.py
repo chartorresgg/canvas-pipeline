@@ -33,6 +33,11 @@ PATRON_CODIGO = re.compile(r"^[A-Za-z]+-\d+$")
 
 COLUMNAS = ("CODIGO", "NOMBRE", "ACTIVO")
 
+# FACULTAD no entra en COLUMNAS a proposito: la hoja de subgrupos ya la trae,
+# pero la de foros no, y exigirla romperia ese proceso. Cuando falta, la
+# asignatura queda con facultad vacia y quien informa decide como mostrarlo.
+COLUMNA_FACULTAD = "FACULTAD"
+
 # Lo que cuenta como "sí" en la columna ACTIVO. El archivo lo llenan personas
 # distintas y unas escriben S y otras 1.
 VALORES_ACTIVOS = ("S", "SI", "SÍ", "1", "TRUE", "X")
@@ -42,6 +47,8 @@ VALORES_ACTIVOS = ("S", "SI", "SÍ", "1", "TRUE", "X")
 class Asignatura:
     codigo: str
     nombre: str
+    # Vacia cuando el archivo no trae la columna (ver COLUMNA_FACULTAD).
+    facultad: str = ""
 
     def __str__(self) -> str:
         return f"{self.codigo} — {self.nombre}" if self.nombre else self.codigo
@@ -154,8 +161,11 @@ def cargar_asignaturas(path: Path, hoja: Optional[str] = None,
             continue
         vistos.add(codigo)
         nombre = str(fila.get("NOMBRE") or "").strip()
-        asignaturas.append(Asignatura(codigo=codigo,
-                                      nombre="" if nombre.upper() == "NAN" else nombre))
+        facultad = str(fila.get(COLUMNA_FACULTAD) or "").strip().upper()
+        asignaturas.append(Asignatura(
+            codigo=codigo,
+            nombre="" if nombre.upper() == "NAN" else nombre,
+            facultad="" if facultad == "NAN" else facultad))
 
     if not asignaturas:
         donde = f"{path.name}" + (f" (hoja '{hoja}')" if hoja else "")
