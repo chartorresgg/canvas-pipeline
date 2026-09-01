@@ -7,7 +7,7 @@ import tempfile
 import unicodedata
 import pandas as pd
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from collections import defaultdict
 
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
@@ -1395,23 +1395,62 @@ def flujo_ampliacion_estudiantes_tardios():
 
 HOJA_AMPLIACIONES = "Ampliaciones"
 
-# La base vive en OneDrive y no se puede mover. Se puede apuntar a otra copia
-# con la variable de entorno AMPLIACIONES_FILE (mismo patrón que
-# FECHAS_SOURCE_DIR en 01_fechas_actividades.py). El default se arma desde
+# La base vive en OneDrive y no se puede mover. El default se arma desde
 # Path.home() y no con una ruta de usuario escrita a mano, para que funcione
-# en la máquina de quien opere.
-BASE_AMPLIACIONES_DEFAULT = (
-    Path.home() / "OneDrive - Politécnico Grancolombiano" / "Repositorio"
-    / "Ambientes de Aprendizaje" / "2 - Procesos del área"
+# en la máquina de quien opere. Se puede apuntar a otra copia con la variable
+# de entorno AMPLIACIONES_FILE (mismo patrón que FECHAS_SOURCE_DIR en
+# 01_fechas_actividades.py).
+#
+# Un mismo usuario puede tener la carpeta con distinto nombre en cada equipo:
+# cuando OneDrive vuelve a sincronizar la cuenta sobre un perfil que ya tenía
+# la carpeta, crea "OneDrive - Politécnico Grancolombiano (1)" y deja la
+# original vacía. Por eso no se fija una sola ruta: se buscan todas las
+# carpetas del tenant y gana la primera donde el archivo exista de verdad.
+RUTA_RELATIVA_BASE = (
+    Path("Repositorio") / "Ambientes de Aprendizaje" / "2 - Procesos del área"
     / "17 - Asignación de Casos" / "Ampliación de Fechas.xlsx"
 )
+CARPETA_ONEDRIVE = "OneDrive - Politécnico Grancolombiano"
+
+
+def _candidatas_base_ampliaciones():
+    """Rutas donde puede estar la base, en orden de preferencia.
+
+    Se ordenan para que la carpeta sin sufijo vaya primero (el caso normal) y
+    las variantes "(1)", "(2)"... después, sin duplicados."""
+    home = Path.home()
+    carpetas = [home / CARPETA_ONEDRIVE]
+    try:
+        carpetas += sorted(
+            d for d in home.glob(CARPETA_ONEDRIVE + " (*)") if d.is_dir()
+        )
+    except OSError:
+        # Un home en red que no responde no debe tumbar la opción entera.
+        pass
+    return [c / RUTA_RELATIVA_BASE for c in carpetas]
+
+
+BASE_AMPLIACIONES_DEFAULT = _candidatas_base_ampliaciones()[0]
 
 COLUMNAS_BASE = ("username", "sis_course_id", "nombre_examen",
                  "unlock_at", "lock_at", "Fecha de solicitud")
 
 
 def ruta_base_ampliaciones():
-    return Path(os.getenv("AMPLIACIONES_FILE", str(BASE_AMPLIACIONES_DEFAULT)))
+    """Ruta de la base a usar.
+
+    AMPLIACIONES_FILE manda si está definida (aunque no exista: así el aviso
+    de "no se encontró" señala la ruta que el operador pidió y no otra). Sin
+    ella se devuelve la primera candidata que exista; si ninguna existe, la
+    preferida, para que el mensaje de error muestre la ruta esperada."""
+    override = os.getenv("AMPLIACIONES_FILE")
+    if override:
+        return Path(override)
+    candidatas = _candidatas_base_ampliaciones()
+    for ruta in candidatas:
+        if ruta.is_file():
+            return ruta
+    return candidatas[0]
 
 
 def _celda_vacia(valor):
@@ -1476,14 +1515,26 @@ def _copiar_base(ruta):
     return destino
 
 
-def leer_base_ampliaciones(ruta, fecha_objetivo):
-    """Lee la base y separa las solicitudes pendientes de la fecha indicada.
+def leer_base_ampliaciones(ruta, fechas_objetivo):
+    """Lee la base y separa las solicitudes pendientes de las fechas indicadas.
+
+    `fechas_objetivo` es un conjunto de dates: la opción procesa por defecto
+    hoy y ayer, porque una solicitud que entra al final del día se registra
+    con la fecha de ayer y con un solo día se quedaba sin atender.
 
     Devuelve (pendientes, descartadas, error). Solo se reportan como
-    descartadas las filas de ESA fecha que no se pueden procesar: las de otros
-    días no son un problema, son simplemente otro día, y listarlas ahogaría el
-    informe con cientos de líneas.
+    descartadas las filas de ESAS fechas que no se pueden procesar: las de
+    otros días no son un problema, son simplemente otro día, y listarlas
+    ahogaría el informe con cientos de líneas.
     """
+    # Se acepta tambien una sola date: la firma cambio a un conjunto cuando la
+    # opcion paso a cubrir varios dias, y quien llame con una fecha suelta
+    # (los tests, o un flujo futuro) no tiene por que envolverla.
+    if isinstance(fechas_objetivo, date):
+        fechas_objetivo = {fechas_objetivo}
+    else:
+        fechas_objetivo = set(fechas_objetivo)
+
     copia = None
     try:
         copia = _copiar_base(ruta)
@@ -1512,7 +1563,8 @@ def leer_base_ampliaciones(ruta, fecha_objetivo):
         # +2: la fila 1 del Excel son los encabezados y iterrows arranca en 0.
         num_fila = posicion + 2
 
-        if _a_fecha(fila.get("Fecha de solicitud")) != fecha_objetivo:
+        fecha_fila = _a_fecha(fila.get("Fecha de solicitud"))
+        if fecha_fila not in fechas_objetivo:
             continue
 
         correo = _texto(fila.get("username"))
@@ -1522,7 +1574,7 @@ def leer_base_ampliaciones(ruta, fecha_objetivo):
         if not _celda_vacia(fila.get("unlock_at")) or not _celda_vacia(fila.get("lock_at")):
             descartadas.append({
                 "fila": num_fila, "username": correo, "sis_course_id": sis,
-                "nombre_examen": examen,
+                "nombre_examen": examen, "fecha_solicitud": fecha_fila,
                 "motivo": "ya tiene fechas registradas (atendida o rechazada)"})
             continue
 
@@ -1531,7 +1583,7 @@ def leer_base_ampliaciones(ruta, fecha_objetivo):
         if vacios:
             descartadas.append({
                 "fila": num_fila, "username": correo, "sis_course_id": sis,
-                "nombre_examen": examen,
+                "nombre_examen": examen, "fecha_solicitud": fecha_fila,
                 "motivo": f"faltan datos: {', '.join(vacios)}"})
             continue
 
@@ -1539,31 +1591,68 @@ def leer_base_ampliaciones(ruta, fecha_objetivo):
         if clave in vistos:
             descartadas.append({
                 "fila": num_fila, "username": correo, "sis_course_id": sis,
-                "nombre_examen": examen,
+                "nombre_examen": examen, "fecha_solicitud": fecha_fila,
                 "motivo": "duplicada en la misma corrida"})
             continue
         vistos.add(clave)
 
         pendientes.append({"fila": num_fila, "username": correo,
-                           "sis_course_id": sis, "nombre_examen": examen})
+                           "sis_course_id": sis, "nombre_examen": examen,
+                           "fecha_solicitud": fecha_fila})
 
     return pendientes, descartadas, None
 
 
-def _pedir_fecha_objetivo():
-    """Fecha de solicitud a procesar. ENTER = hoy. None si se cancela."""
+DIAS_VENTANA_DEFECTO = 2
+
+
+def _etiqueta_fechas(fechas):
+    """Texto corto para un conjunto de fechas, en orden cronológico."""
+    return ", ".join(f.strftime("%d/%m/%Y") for f in sorted(fechas))
+
+
+def _pedir_fechas_objetivo():
+    """Fechas de solicitud a procesar. None si se cancela.
+
+    Devuelve un conjunto de dates. Por defecto hoy y ayer: una solicitud que
+    entra al cierre del día queda registrada con la fecha anterior, y con un
+    solo día se quedaba sin atender hasta que alguien la notara a mano.
+
+    Se acepta también un día suelto (DD/MM/YYYY) o un rango explícito
+    (DD/MM/YYYY-DD/MM/YYYY) para reprocesar días viejos."""
     hoy = datetime.now().date()
+    defecto = {hoy - timedelta(days=d) for d in range(DIAS_VENTANA_DEFECTO)}
+
     entrada = input(
-        f"\n📅 Fecha de solicitud a procesar [DD/MM/YYYY, ENTER = hoy {hoy.strftime('%d/%m/%Y')}]: "
+        f"\n📅 Fecha(s) de solicitud a procesar"
+        f"\n   [ENTER = ultimos {DIAS_VENTANA_DEFECTO} días ({_etiqueta_fechas(defecto)}),"
+        f" o DD/MM/YYYY, o DD/MM/YYYY-DD/MM/YYYY]: "
     ).strip()
+
     if not entrada:
-        return hoy
+        return defecto
+
+    partes = [p.strip() for p in entrada.split("-") if p.strip()]
     try:
-        return datetime.strptime(entrada, "%d/%m/%Y").date()
+        fechas = [datetime.strptime(p, "%d/%m/%Y").date() for p in partes]
     except ValueError:
-        print("❌ Formato inválido. Use DD/MM/YYYY.")
+        print("❌ Formato inválido. Use DD/MM/YYYY o DD/MM/YYYY-DD/MM/YYYY.")
         return None
 
+    if len(fechas) == 1:
+        return {fechas[0]}
+    if len(fechas) != 2:
+        print("❌ Un rango son dos fechas: DD/MM/YYYY-DD/MM/YYYY.")
+        return None
+
+    inicio, fin = min(fechas), max(fechas)
+    dias = (fin - inicio).days + 1
+    # Un rango largo se paga en llamadas a Canvas por cada fila, así que se
+    # rechaza antes de arrancar en vez de descubrirlo a mitad de corrida.
+    if dias > 31:
+        print(f"❌ El rango cubre {dias} días; máximo 31 por corrida.")
+        return None
+    return {inicio + timedelta(days=d) for d in range(dias)}
 
 def _resolver_fila(registro, cache_actividades):
     """Resuelve estudiante, curso y actividad de una fila.
@@ -1630,20 +1719,24 @@ def flujo_ampliacion_desde_base():
     ruta = ruta_base_ampliaciones()
     print(f"\n📄 Base: {ruta}")
     if not ruta.is_file():
-        print(f"❌ No se encontró el archivo.")
+        print("❌ No se encontró el archivo.")
+        if not os.getenv("AMPLIACIONES_FILE"):
+            otras = [c for c in _candidatas_base_ampliaciones() if c != ruta]
+            for otra in otras:
+                print(f"   Tampoco en: {otra}")
         print("   Defina AMPLIACIONES_FILE si la base está en otra ruta.")
         return
 
-    fecha_objetivo = _pedir_fecha_objetivo()
-    if fecha_objetivo is None:
+    fechas_objetivo = _pedir_fechas_objetivo()
+    if fechas_objetivo is None:
         return
 
-    pendientes, descartadas, error = leer_base_ampliaciones(ruta, fecha_objetivo)
+    pendientes, descartadas, error = leer_base_ampliaciones(ruta, fechas_objetivo)
     if error:
         print(f"❌ {error}")
         return
 
-    print(f"\n🔎 Solicitudes del {fecha_objetivo.strftime('%d/%m/%Y')}: "
+    print(f"\n🔎 Solicitudes del {_etiqueta_fechas(fechas_objetivo)}: "
           f"{len(pendientes)} pendiente(s), {len(descartadas)} descartada(s)")
 
     if descartadas:
@@ -1663,8 +1756,9 @@ def flujo_ampliacion_desde_base():
     print(f"  📋 SOLICITUDES A RESOLVER ({len(pendientes)})")
     print(f"{'═'*62}")
     for p in pendientes:
-        print(f"  Fila {p['fila']:>4}  {p['username']:<34} {p['sis_course_id']}")
-        print(f"             {p['nombre_examen']}")
+        dia = p["fecha_solicitud"].strftime("%d/%m") if p.get("fecha_solicitud") else "  -  "
+        print(f"  Fila {p['fila']:>4}  [{dia}]  {p['username']:<34} {p['sis_course_id']}")
+        print(f"                     {p['nombre_examen']}")
 
     # ── Fechas: los mismos presets de la opción 4 ──────────────────────────
     fecha_inicio, fecha_fin, _ = solicitar_fechas_extension(None)
@@ -1759,11 +1853,11 @@ def flujo_ampliacion_desde_base():
     print(f"\n{'═'*62}")
     print("  📊 RESULTADO — AMPLIACIÓN DESDE LA BASE")
     print(f"{'═'*62}")
-    print(f"  📅 Solicitudes del {fecha_objetivo.strftime('%d/%m/%Y')}")
+    print(f"  📅 Solicitudes del {_etiqueta_fechas(fechas_objetivo)}")
     print(f"  🟢 {fecha_inicio_str}  →  🔴 {fecha_fin_str}\n")
     print(f"  ✅ Aplicadas: {ok}   ⏭️  Omitidas: {omitidas}   ❌ Fallidas: {fallidas}")
 
-    reporte = _guardar_reporte_base(resultados, descartadas, fecha_objetivo)
+    reporte = _guardar_reporte_base(resultados, descartadas, fechas_objetivo)
     if reporte:
         print(f"\n  📤 Reporte: {reporte}")
         print("     La hoja 'Solicitudes' trae las columnas unlock_at_aplicado y")
@@ -1772,7 +1866,7 @@ def flujo_ampliacion_desde_base():
     limpiar_cache()
 
 
-def _guardar_reporte_base(resultados, descartadas, fecha_objetivo):
+def _guardar_reporte_base(resultados, descartadas, fechas_objetivo):
     """Excel con el resultado de cada solicitud.
 
     El script no escribe en la base compartida a propósito: la tienen abierta
@@ -1784,7 +1878,13 @@ def _guardar_reporte_base(resultados, descartadas, fecha_objetivo):
 
     salida = Path(__file__).resolve().parents[3] / "data" / "04_activities" / "assignments"
     salida.mkdir(parents=True, exist_ok=True)
-    ruta = salida / (f"ampliaciones_base_{fecha_objetivo.strftime('%Y%m%d')}"
+    # Con varias fechas el nombre lleva el rango cubierto, no un solo dia,
+    # para que dos corridas del mismo dia no parezcan el mismo reporte.
+    fechas_orden = sorted(fechas_objetivo)
+    marca = fechas_orden[0].strftime('%Y%m%d')
+    if len(fechas_orden) > 1:
+        marca += f"-{fechas_orden[-1].strftime('%Y%m%d')}"
+    ruta = salida / (f"ampliaciones_base_{marca}"
                      f"_{datetime.now().strftime('%H%M%S')}"
                      f"{'_simulado' if MODO_SIMULACION else ''}.xlsx")
 
