@@ -12,7 +12,18 @@ dependencies = [
     "requests",
     "openpyxl",
     "python-dotenv",
+    # Faltaban: el toolkit las importa, así que una instalación limpia fallaba
+    # al importar. colorama colorea la salida de consola, tqdm dibuja las
+    # barras de progreso y duckdb es el motor del warehouse.
+    "colorama",
+    "tqdm",
+    "duckdb",
 ]
 
-[tool.setuptools]
-packages = ["canvas_toolkit"]
+[tool.setuptools.packages.find]
+# find en vez de una lista explícita: con `packages = ["canvas_toolkit"]`,
+# setuptools NO incluye los subpaquetes, así que canvas_toolkit.warehouse
+# quedaba fuera de un `pip install .` (no se notaba porque el entorno de
+# desarrollo lo tiene instalado en modo editable, que apunta al código
+# fuente). Así, un subpaquete nuevo entra solo.
+include = ["canvas_toolkit*"]

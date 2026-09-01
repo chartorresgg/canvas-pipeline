@@ -11,6 +11,7 @@ la suite seguía diciendo "passed" con 225 de 264.
 
 import ast
 import py_compile
+import re
 import unittest
 from pathlib import Path
 
@@ -72,6 +73,36 @@ class TestScriptsCompilan(unittest.TestCase):
             "esto aborta la recolección de pytest y silencia toda su suite:\n"
             + "\n".join(faltantes))
 
+
+
+class TestConfiguracionDocumentada(unittest.TestCase):
+    """Toda variable de entorno que el código lee debe estar en .env.example.
+
+    Son opcionales por diseño, pero son lo primero que hace falta ajustar al
+    usar el repositorio en otro equipo. Sin documentar, solo se descubren
+    leyendo el código, que es como se perdieron cinco de ellas.
+    """
+
+    PATRON = re.compile(r'getenv\(\s*["\']([A-Z_][A-Z0-9_]*)["\']')
+
+    def test_las_variables_de_entorno_estan_en_env_example(self):
+        usadas = set()
+        for carpeta in (SCRIPTS_DIR, RAIZ / "canvas_toolkit"):
+            for archivo in carpeta.rglob("*.py"):
+                if "__pycache__" in archivo.parts:
+                    continue
+                usadas |= set(self.PATRON.findall(
+                    archivo.read_text(encoding="utf-8", errors="replace")))
+
+        ejemplo = (RAIZ / ".env.example").read_text(encoding="utf-8")
+        # Las opcionales van comentadas, así que el '#' inicial es opcional.
+        documentadas = set(re.findall(r"^#?\s*([A-Z_][A-Z0-9_]*)=", ejemplo, re.M))
+
+        faltan = sorted(usadas - documentadas)
+        self.assertEqual(
+            faltan, [],
+            "variables de entorno que el código lee y .env.example no explica:\n  "
+            + "\n  ".join(faltan))
 
 if __name__ == "__main__":
     unittest.main()
