@@ -16,6 +16,7 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from canvas_toolkit import CanvasClient, CanvasAPIError, config
+from canvas_toolkit.io_utils import candidatas_onedrive
 
 client     = CanvasClient()
 ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
@@ -1410,24 +1411,14 @@ RUTA_RELATIVA_BASE = (
     Path("Repositorio") / "Ambientes de Aprendizaje" / "2 - Procesos del área"
     / "17 - Asignación de Casos" / "Ampliación de Fechas.xlsx"
 )
-CARPETA_ONEDRIVE = "OneDrive - Politécnico Grancolombiano"
 
 
 def _candidatas_base_ampliaciones():
     """Rutas donde puede estar la base, en orden de preferencia.
 
-    Se ordenan para que la carpeta sin sufijo vaya primero (el caso normal) y
-    las variantes "(1)", "(2)"... después, sin duplicados."""
-    home = Path.home()
-    carpetas = [home / CARPETA_ONEDRIVE]
-    try:
-        carpetas += sorted(
-            d for d in home.glob(CARPETA_ONEDRIVE + " (*)") if d.is_dir()
-        )
-    except OSError:
-        # Un home en red que no responde no debe tumbar la opción entera.
-        pass
-    return [c / RUTA_RELATIVA_BASE for c in carpetas]
+    La resolución vive en canvas_toolkit.io_utils porque el mismo problema de
+    la carpeta duplicada afecta a otros procesos que leen de OneDrive."""
+    return candidatas_onedrive(RUTA_RELATIVA_BASE)
 
 
 BASE_AMPLIACIONES_DEFAULT = _candidatas_base_ampliaciones()[0]

@@ -3,9 +3,15 @@
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Union
+from typing import List, Optional, Union
 
 import pandas as pd
+
+# Nombre de la carpeta de OneDrive del tenant institucional. Cuando OneDrive
+# vuelve a sincronizar la cuenta sobre un perfil que ya tenía la carpeta, crea
+# una variante "OneDrive - ... (1)" y deja la original vacía, así que el mismo
+# usuario puede tenerla con distinto nombre en cada equipo.
+CARPETA_ONEDRIVE = "OneDrive - Politécnico Grancolombiano"
 
 
 def load_excel(file_path: Union[str, Path], sheet_name: str | None = None) -> pd.DataFrame:
@@ -77,3 +83,40 @@ def backup_file(file_path: Union[str, Path]) -> Path | None:
     backup_path = path.parent / f"{path.stem}_backup_{generate_timestamp()}{path.suffix}"
     shutil.copy2(path, backup_path)
     return backup_path
+
+
+def carpetas_onedrive() -> List[Path]:
+    """Las carpetas de OneDrive del tenant en este equipo, la preferida primero.
+
+    Devuelve la carpeta sin sufijo (el caso normal) y después las variantes
+    "(1)", "(2)"... Existan o no: quien llame decide, porque para un mensaje de
+    error hace falta saber cuál se esperaba aunque no esté.
+    """
+    home = Path.home()
+    carpetas = [home / CARPETA_ONEDRIVE]
+    try:
+        carpetas += sorted(d for d in home.glob(CARPETA_ONEDRIVE + " (*)") if d.is_dir())
+    except OSError:
+        # Un home en red que no responde no debe tumbar al script entero.
+        pass
+    return carpetas
+
+
+def resolver_en_onedrive(*tramos: Union[str, Path]) -> Optional[Path]:
+    """La primera ruta que exista al colgar `tramos` de una carpeta de OneDrive.
+
+    None si no está en ninguna. Para el mensaje de error, `candidatas_onedrive`
+    da la lista completa de dónde se buscó.
+
+        >>> resolver_en_onedrive("Repositorio", "base.xlsx")
+        WindowsPath('C:/.../OneDrive - ... (1)/Repositorio/base.xlsx')
+    """
+    for candidata in candidatas_onedrive(*tramos):
+        if candidata.exists():
+            return candidata
+    return None
+
+
+def candidatas_onedrive(*tramos: Union[str, Path]) -> List[Path]:
+    """Todas las rutas donde podría estar `tramos`, en orden de preferencia."""
+    return [carpeta.joinpath(*tramos) for carpeta in carpetas_onedrive()]

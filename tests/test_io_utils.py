@@ -2,14 +2,17 @@
 validación de DataFrames."""
 
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("ACCESS_TOKEN", "token-de-prueba")
 
 import pandas as pd  # noqa: E402
 
+from canvas_toolkit import io_utils  # noqa: E402
 from canvas_toolkit.io_utils import (  # noqa: E402
     find_project_root, get_output_dir, validate_columns,
     clean_dataframe, generate_timestamp,
@@ -66,3 +69,60 @@ class TestDataFrames(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOneDrive(unittest.TestCase):
+    """Resolución de rutas en OneDrive.
+
+    El caso que motivó esto: cuando OneDrive resincroniza la cuenta sobre un
+    perfil que ya tenía la carpeta, crea una variante "(1)" y deja la original
+    vacía. Un script con la ruta fija al nombre sin sufijo deja de encontrar
+    sus archivos en ese equipo, y con la ruta fija a "(1)" deja de funcionar
+    en el otro.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.home = Path(self.tmp)
+        self._patch = mock.patch.object(Path, "home", staticmethod(lambda: self.home))
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _crear(self, nombre):
+        carpeta = self.home / nombre
+        carpeta.mkdir(parents=True, exist_ok=True)
+        return carpeta
+
+    def test_la_carpeta_sin_sufijo_va_primero(self):
+        self._crear(io_utils.CARPETA_ONEDRIVE + " (1)")
+        self._crear(io_utils.CARPETA_ONEDRIVE)
+        nombres = [c.name for c in io_utils.carpetas_onedrive()]
+        self.assertEqual(nombres[0], io_utils.CARPETA_ONEDRIVE)
+
+    def test_encuentra_el_archivo_en_la_variante_numerada(self):
+        carpeta = self._crear(io_utils.CARPETA_ONEDRIVE + " (1)")
+        self._crear(io_utils.CARPETA_ONEDRIVE)          # existe pero vacía
+        (carpeta / "base.xlsx").write_text("x", encoding="utf-8")
+        self.assertEqual(io_utils.resolver_en_onedrive("base.xlsx"),
+                         carpeta / "base.xlsx")
+
+    def test_gana_la_sin_sufijo_cuando_el_archivo_esta_en_ambas(self):
+        sin = self._crear(io_utils.CARPETA_ONEDRIVE)
+        con = self._crear(io_utils.CARPETA_ONEDRIVE + " (1)")
+        for carpeta in (sin, con):
+            (carpeta / "base.xlsx").write_text("x", encoding="utf-8")
+        self.assertEqual(io_utils.resolver_en_onedrive("base.xlsx"),
+                         sin / "base.xlsx")
+
+    def test_devuelve_none_si_no_esta_en_ninguna(self):
+        self._crear(io_utils.CARPETA_ONEDRIVE)
+        self.assertIsNone(io_utils.resolver_en_onedrive("no_existe.xlsx"))
+
+    def test_las_candidatas_se_listan_aunque_no_existan(self):
+        # El mensaje de error necesita decir dónde se buscó, incluso si la
+        # carpeta preferida no está en este equipo.
+        self._crear(io_utils.CARPETA_ONEDRIVE + " (1)")
+        candidatas = io_utils.candidatas_onedrive("sub", "base.xlsx")
+        self.assertEqual(len(candidatas), 2)
+        self.assertTrue(all(str(c).endswith("base.xlsx") for c in candidatas))
