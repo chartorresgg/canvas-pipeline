@@ -1,5 +1,5 @@
-"""Pruebas de 01_migrar_a_nrcs.py: qué se borra, qué se preserva y qué no se
-toca nunca.
+"""Pruebas de contents_migration.py: qué se borra, qué se preserva y qué no
+se toca nunca.
 
 Este script borra contenido en cursos de producción sin deshacer, así que lo
 que se protege aquí es justamente lo que un Excel posterior ya no permitiría
@@ -13,8 +13,8 @@ arreglar:
 - Que el snapshot de fechas cubra solo lo que se va a recopiar, y separe los
   quizzes de las tareas (se restauran por endpoints distintos).
 
-El script no se puede importar por nombre (empieza por dígito), así que se
-carga por ruta.
+El script se carga por ruta y no por nombre de módulo: vive fuera de un
+paquete importable, y así el test sigue al archivo si vuelve a renombrarse.
 """
 
 import importlib.util
@@ -25,11 +25,15 @@ from pathlib import Path
 os.environ.setdefault("ACCESS_TOKEN", "token-de-prueba")
 
 RAIZ = Path(__file__).resolve().parent.parent
-SCRIPT = RAIZ / "scripts" / "02_courses" / "03_aulas_master" / "01_migrar_a_nrcs.py"
+SCRIPT = RAIZ / "scripts" / "02_courses" / "03_aulas_master" / "contents_migration.py"
 
 
 def cargar_script():
-    spec = importlib.util.spec_from_file_location("migrar_nrcs", SCRIPT)
+    if not SCRIPT.is_file():
+        raise unittest.SkipTest(
+            f"No se encontró {SCRIPT.name} en {SCRIPT.parent}. Si el script se "
+            "renombró, actualiza SCRIPT en este archivo.")
+    spec = importlib.util.spec_from_file_location("contents_migration", SCRIPT)
     modulo = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(modulo)
     return modulo

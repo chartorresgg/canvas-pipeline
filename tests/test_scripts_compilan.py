@@ -1,12 +1,22 @@
 """Smoke test: todos los scripts del pipeline deben compilar (sintaxis
-válida). No los importa (muchos ejecutan lógica a nivel de módulo)."""
+válida). No los importa (muchos ejecutan lógica a nivel de módulo).
 
+También comprueba que las rutas de script que los demás tests cargan por
+ruta sigan existiendo. Eso no es teórico: al renombrar 01_migrar_a_nrcs.py a
+contents_migration.py, su test quedó apuntando a un archivo inexistente y
+falló al IMPORTARSE, no al ejecutarse. pytest aborta la recolección entera
+cuando eso pasa, así que dejaron de correr 39 pruebas sin que nada avisara —
+la suite seguía diciendo "passed" con 225 de 264.
+"""
+
+import ast
 import py_compile
 import unittest
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = RAIZ / "scripts"
+TESTS_DIR = Path(__file__).resolve().parent
 
 
 class TestScriptsCompilan(unittest.TestCase):
@@ -28,6 +38,39 @@ class TestScriptsCompilan(unittest.TestCase):
     def test_canvas_toolkit_compila(self):
         for archivo in sorted((RAIZ / "canvas_toolkit").glob("*.py")):
             py_compile.compile(str(archivo), doraise=True)
+
+    def test_las_rutas_de_script_de_los_tests_existen(self):
+        """Ningún test debe apuntar a un script que ya no está.
+
+        Se leen los `SCRIPT = RAIZ / "scripts" / ...` de cada test con ast, sin
+        importarlos: importar es justamente lo que revienta cuando la ruta está
+        mal, y este test tiene que sobrevivir a eso para poder informar.
+        """
+        faltantes = []
+        for test in sorted(TESTS_DIR.glob("test_*.py")):
+            arbol = ast.parse(test.read_text(encoding="utf-8"))
+            for nodo in ast.walk(arbol):
+                if not isinstance(nodo, ast.Assign):
+                    continue
+                nombres = [d.id for d in nodo.targets if isinstance(d, ast.Name)]
+                if "SCRIPT" not in nombres:
+                    continue
+                # RAIZ / "scripts" / "02_courses" / ... es una cadena de BinOp
+                # con Constant a la derecha; se recogen de dentro hacia fuera.
+                tramos, actual = [], nodo.value
+                while isinstance(actual, ast.BinOp) and isinstance(actual.right, ast.Constant):
+                    tramos.insert(0, actual.right.value)
+                    actual = actual.left
+                if tramos and (RAIZ.joinpath(*tramos)).is_file():
+                    continue
+                if tramos:
+                    faltantes.append(f"{test.name} -> {'/'.join(tramos)}")
+
+        self.assertEqual(
+            faltantes, [],
+            "tests que apuntan a scripts inexistentes (renombrados o borrados);\n"
+            "esto aborta la recolección de pytest y silencia toda su suite:\n"
+            + "\n".join(faltantes))
 
 
 if __name__ == "__main__":
