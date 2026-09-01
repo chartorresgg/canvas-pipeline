@@ -11,8 +11,10 @@ de llamar a la API.
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 from unittest.mock import MagicMock
 
 os.environ.setdefault("ACCESS_TOKEN", "token-de-prueba")
@@ -160,3 +162,107 @@ class TestSesionOperador(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDiarioEntreProcesos(unittest.TestCase):
+    """Dos corridas del mismo script comparten el archivo del diario.
+
+    Antes, cada una lo leía al arrancar y lo reescribía entera con su copia en
+    memoria: la segunda borraba del diario las matrículas de la primera, que
+    quedaban activas en Canvas sin rastro de en qué cursos. La limpieza ya no
+    podía encontrarlas.
+
+    Aquí se simulan dos procesos con dos objetos DiarioMatriculas sobre el
+    mismo archivo, que es exactamente lo que ocurre en disco.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "matriculas_pendientes.json"
+
+    def _diario(self):
+        return op.DiarioMatriculas(self.path)
+
+    def _en_disco(self):
+        return json.loads(self.path.read_text(encoding="utf-8"))["pendientes"]
+
+    def test_una_corrida_no_borra_las_anotaciones_de_la_otra(self):
+        primera = self._diario()
+        primera.anotar(101, "SIS-101")
+
+        # La segunda arranca después y anota lo suyo.
+        segunda = self._diario()
+        segunda.anotar(202, "SIS-202")
+
+        cursos = {e["course_id"] for e in self._en_disco()}
+        self.assertEqual(cursos, {101, 202})
+
+    def test_cerrar_en_una_corrida_conserva_lo_de_la_otra(self):
+        primera = self._diario()
+        entrada = primera.anotar(101, "SIS-101")
+        segunda = self._diario()
+        segunda.anotar(202, "SIS-202")
+
+        primera.cerrar(entrada)   # la primera termina su curso
+
+        cursos = [e["course_id"] for e in self._en_disco()]
+        self.assertEqual(cursos, [202],
+                         "debe quedar solo lo que la segunda sigue teniendo abierto")
+
+    def test_confirmar_el_id_no_pisa_lo_ajeno(self):
+        primera = self._diario()
+        entrada = primera.anotar(101, "SIS-101")
+        segunda = self._diario()
+        segunda.anotar(202, "SIS-202")
+
+        primera.confirmar_id(entrada, 9001)
+
+        por_curso = {e["course_id"]: e["enrollment_id"] for e in self._en_disco()}
+        self.assertEqual(por_curso, {101: 9001, 202: None})
+
+    def test_dos_corridas_alternando_conservan_todo(self):
+        a, b = self._diario(), self._diario()
+        ea = a.anotar(101, "SIS-101")
+        eb = b.anotar(202, "SIS-202")
+        a.confirmar_id(ea, 9001)
+        b.confirmar_id(eb, 9002)
+        a.anotar(103, "SIS-103")
+
+        por_curso = {e["course_id"]: e["enrollment_id"] for e in self._en_disco()}
+        self.assertEqual(por_curso, {101: 9001, 202: 9002, 103: None})
+
+    def test_el_candado_se_libera_despues_de_escribir(self):
+        """Un .lock huérfano bloquearía a la siguiente corrida hasta agotar la
+        espera."""
+        diario = self._diario()
+        diario.anotar(101, "SIS-101")
+        self.assertFalse(self.path.with_suffix(".json.lock").exists())
+
+    def test_un_candado_huerfano_no_cuelga_el_proceso(self):
+        """Si el proceso que lo tenía murió, se avisa y se continúa: quedarse
+        colgado sin poder anotar es peor que perder la exclusión un momento."""
+        candado = self.path.with_suffix(".json.lock")
+        candado.parent.mkdir(parents=True, exist_ok=True)
+        candado.write_text("", encoding="utf-8")
+
+        avisos = []
+        diario = op.DiarioMatriculas(self.path, avisar=avisos.append)
+        with mock.patch.object(op, "ESPERA_LOCK_MAX", 0.15):
+            diario.anotar(101, "SIS-101")
+
+        self.assertEqual([e["course_id"] for e in self._en_disco()], [101])
+        self.assertTrue(any("candado" in a for a in avisos))
+
+    def test_los_hilos_de_una_misma_corrida_siguen_protegidos(self):
+        """El lock de archivo no debe haber sustituido al de hilos: subgrupos
+        procesa seis cursos en paralelo dentro del mismo proceso."""
+        diario = self._diario()
+        hilos = [threading.Thread(target=diario.anotar, args=(i, f"SIS-{i}"))
+                 for i in range(100, 110)]
+        for h in hilos:
+            h.start()
+        for h in hilos:
+            h.join()
+
+        self.assertEqual(len(self._en_disco()), 10)

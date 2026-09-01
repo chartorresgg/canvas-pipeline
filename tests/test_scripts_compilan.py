@@ -104,5 +104,36 @@ class TestConfiguracionDocumentada(unittest.TestCase):
             "variables de entorno que el código lee y .env.example no explica:\n  "
             + "\n  ".join(faltan))
 
-if __name__ == "__main__":
-    unittest.main()
+
+class TestCatalogoCompleto(unittest.TestCase):
+    """docs/scripts-catalog.md debe tener una ficha por script, y ninguna de más.
+
+    El catálogo es donde se mira "qué hace este script y qué necesita" antes de
+    ejecutarlo. Se desincronizó dos veces: siete scripts sin ficha —entre ellos
+    subgrupos, de los más usados— y cuatro fichas apuntando a nombres previos a
+    renombrados que nunca se reflejaron ahí.
+    """
+
+    CATALOGO = RAIZ / "docs" / "scripts-catalog.md"
+
+    def _fichas_y_scripts(self):
+        texto = self.CATALOGO.read_text(encoding="utf-8")
+        fichas = set(re.findall(r"### `(scripts/[^`]+\.py)`", texto))
+        scripts = {f.relative_to(RAIZ).as_posix()
+                   for f in SCRIPTS_DIR.rglob("*.py")
+                   if "__pycache__" not in f.parts}
+        return fichas, scripts
+
+    def test_todo_script_tiene_su_ficha(self):
+        fichas, scripts = self._fichas_y_scripts()
+        faltan = sorted(scripts - fichas)
+        self.assertEqual(faltan, [],
+                         "scripts sin ficha en docs/scripts-catalog.md: "
+                         + ", ".join(faltan))
+
+    def test_toda_ficha_apunta_a_un_script_existente(self):
+        fichas, scripts = self._fichas_y_scripts()
+        sobran = sorted(fichas - scripts)
+        self.assertEqual(sobran, [],
+                         "fichas del catálogo que apuntan a scripts inexistentes "
+                         "(renombrados o borrados): " + ", ".join(sobran))

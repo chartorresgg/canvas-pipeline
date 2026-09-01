@@ -116,6 +116,42 @@ Matricula docentes en sus cursos resolviendo automáticamente los identificadore
 
 ---
 
+### `scripts/03_users/04_subgrupos/00_subgrupos.py` `canvas_toolkit`
+
+Crea la pestaña SUBGRUPOS de un curso y reparte a los estudiantes en subgrupos de trabajo (máx. 5, mín. 3), o distribuye a los que se matricularon después sin mover a nadie. Incluye el informe de pendientes por asignar y el cuerpo del correo para los coordinadores de facultad.
+
+| | |
+|---|---|
+| **Entrada** | `data/00_asignaturas/asignaturas_subgrupos.xlsx` (hoja `asignaturas_subgrupos`, con la columna `FACULTAD`) + periodos de `data/00_terms/` |
+| **Salida** | `data/03_users/subgrupos/`: distribución aplicada, informe de estado, pendientes por facultad y `<informe>_correo.html` |
+| **Matrícula temporal** | Sí — se matricula como Operador solo durante las escrituras de cada curso, con diario en `matriculas_pendientes.json` |
+| **Nota** | El reparto es aleatorio pero reproducible: la semilla sale del `course_id` |
+
+---
+
+### `scripts/03_users/01_enrollments/01_paresmen/02_enrollment_paresmen.py` `canvas_toolkit`
+
+Reasigna los cursos de un par evaluador (PARESMEN): le retira **todas** sus matrículas actuales y le matricula los cursos de la solicitud como Observer. Las dos fases son una sola unidad — si la limpieza falla, no se matricula nada.
+
+| | |
+|---|---|
+| **Entrada** | `paresmen.xlsx` junto al script, con las hojas `users` y `courses` |
+| **Salida** | Reporte Excel de la reasignación, en la carpeta del script |
+| **Cuidado** | El retiro usa `task=delete`: borra la matrícula y no es reversible. Exige confirmación |
+
+---
+
+### `scripts/03_users/02_profile/00_user_profile.py` `canvas_toolkit`
+
+Consulta el perfil de un usuario por su ID de Canvas (nombre, correo, login, zona horaria). Es la única consulta de perfil del repositorio: el historial de usuario identifica al estudiante, pero no muestra sus datos de cuenta.
+
+| | |
+|---|---|
+| **Entrada** | ID de Canvas del usuario, por consola |
+| **Salida** | Perfil en pantalla; opcionalmente `data/03_users/profile/profile_<id>.xlsx` |
+
+---
+
 ### `scripts/03_users/00_history_user/00_historial_usuario.py` `canvas_toolkit`
 
 Busca un estudiante por SIS_ID o PIDM y genera un reporte Excel completo de su historial en Canvas para los cursos activos de su período.
@@ -157,6 +193,18 @@ Aplica fechas a las actividades de todos los cursos de un período usando **offs
 
 ---
 
+### `scripts/04_activities/ampliacion_tardios/00_ampliacion_por_sis.py` `canvas_toolkit`
+
+Amplía las actividades vencidas de estudiantes concretos, a partir de un Excel de pares (estudiante, curso) identificados por sus códigos SIS. La ampliación se aplica como un override personal: afecta solo a ese estudiante y no toca las fechas que ven sus compañeros.
+
+| | |
+|---|---|
+| **Entrada** | `data.xlsx` junto al script, con las columnas `ID_SIS` y `PIDM` |
+| **Salida** | `data/04_activities/ampliacion_tardios/`: resultado por fila y descartes con su motivo |
+| **Nota** | El periodo viaja dentro del propio `ID_SIS`; un curso que viva en otro término se descarta antes de tocar nada |
+
+---
+
 ### `scripts/04_activities/assignments/03_informe_actividades.py` `canvas_toolkit`
 
 Auditoría de actividades de Canvas LMS para uno o varios períodos. Consolida la reportería de los scripts legacy `actividades_fechasv3.py` y `fechas_v4.py`.
@@ -187,6 +235,19 @@ Auditoría de actividades de Canvas LMS para uno o varios períodos. Consolida l
 
 ---
 
+### `scripts/02_courses/03_aulas_master/contents_migration.py` `canvas_toolkit`
+
+Migra los contenidos de un Aula Máster ya montada en Canvas a sus NRC hijos. **No confundir con `script_cargue_contenidos.py`**, que construye el aula desde el ZIP del proveedor: este parte de un aula que ya existe y la reparte. Ver el `README.md` de la carpeta.
+
+| | |
+|---|---|
+| **Entrada** | ID de Canvas del aula máster + los periodos a procesar |
+| **Salida** | `data/02_courses/03_aulas_master/`: diagnóstico y resultado por NRC |
+| **Matrícula temporal** | Sí — como Operador, con diario en `matriculas_pendientes.json` |
+| **Salvaguardas** | Modo diagnóstico de solo lectura; un NRC cuyas tareas ya tienen entregas se descarta entero |
+
+---
+
 ### `scripts/04_activities/discussions/01_forums.py` `canvas_toolkit`
 
 Audita y gestiona foros de Ciencias Básicas en Canvas: verifica publicación, rúbrica, imagen institucional, grupos SUBGRUPOS y SpeedGrader. Permite corregir la configuración desde el menú.
@@ -213,6 +274,37 @@ Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáti
 
 ---
 
+## 06 — Notas
+
+### `scripts/06_notas/nota_actividad.py` `canvas_toolkit`
+
+Informe de calificaciones por actividad para los cursos que se elijan: nota obtenida frente a la máxima, estadísticas por curso y el detalle de quién quedó sin calificar.
+
+| | |
+|---|---|
+| **Entrada** | Periodos y cursos, elegidos por consola |
+| **Salida** | `data/06_notas/informe_notas_cursos_especificos_<fecha>.xlsx`, con las hojas `Notas_Detalladas`, `Estadisticas`, `Cursos_Procesados` y `Sin_Calificar` |
+| **Nota** | Solo lectura: no modifica ninguna calificación |
+
+---
+
+
+## 07 — Warehouse (ELT sobre DuckDB)
+
+### `scripts/07_warehouse/00_extraer_provisioning.py` `canvas_toolkit`
+
+Descarga el informe `provisioning_csv` de Canvas (users, courses, enrollments, terms, sections, admins) para uno o varios periodos, lo carga crudo en DuckDB y aplica la capa de vistas. Es la alternativa automatizada a bajar esos informes a mano desde Cuenta > Configuración > Informes.
+
+| | |
+|---|---|
+| **Entrada** | `--term <id>` (repetible). Con `--solo-cargar` reutiliza la última descarga sin volver a pedirla |
+| **Salida** | CSV crudos en `data/07_warehouse/<term>_<fecha>/` y la base `data/warehouse/canvas.duckdb` |
+| **Cuota** | Cada informe cuesta unos 7 puntos de cuota de la API |
+| **Cuidado** | La base contiene datos personales de toda la institución; está en `.gitignore` y no debe salir del equipo |
+
+---
+
+
 ## local/ — Utilidades Locales (sin API Canvas)
 
 ### `scripts/local/planes_de_estudio/01_planes_estudio.py`
@@ -221,9 +313,10 @@ Copia la hoja "Estructura" de un Excel plantilla a múltiples archivos de planes
 
 | | |
 |---|---|
-| **Entrada** | `Template.xlsx` (hoja `Estructura`) + carpeta con archivos `.xlsx` destino |
-| **Salida** | Archivos Excel actualizados en la carpeta destino |
-| **Nota** | Requiere ajustar las rutas hardcodeadas antes de ejecutar |
+| **Entrada** | `Template.xlsx` (hoja `Estructura`) + carpeta `Planeación de Aulas Master` |
+| **Salida** | Archivos Excel actualizados, con respaldo `<nombre>_backup_<fecha>.xlsx` de cada uno |
+| **Variables de entorno** | `PLANES_ESTUDIO_DIR` (opcional; por defecto se resuelve en OneDrive, probando la carpeta con y sin sufijo `(1)`) |
+| **Nota** | Pide confirmación antes de sobrescribir y respalda cada archivo |
 
 ---
 

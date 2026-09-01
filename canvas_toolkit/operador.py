@@ -22,23 +22,33 @@ try/finally, para que la ventana dure segundos. Lo que se crea se anota en un
 diario en disco ANTES de llamar a la API, así que un corte a mitad deja
 rastro para limpiarlo después.
 
-LIMITACIÓN CONOCIDA: el diario asume un solo proceso. Dos corridas
-simultáneas del mismo script comparten el archivo, cada una lo lee al
-arrancar y lo reescribe entero al cambiar, así que la segunda puede borrar
-del diario las entradas de la primera. El lock es de hilos, no de archivo.
-Mientras eso no se resuelva, no conviene lanzar dos corridas a la vez sobre
-el mismo diario.
+CONCURRENCIA ENTRE PROCESOS: el diario lo pueden compartir dos corridas del
+mismo script a la vez. Un lock de hilos no basta —son procesos distintos—,
+así que cada escritura toma un lock de archivo (un .lock creado en exclusiva)
+y RELEE el diario antes de reescribirlo, fusionando lo que la otra corrida
+haya anotado entretanto. Sin eso, la segunda corrida guardaba su copia en
+memoria encima de la del disco y borraba del diario las matrículas de la
+primera, que quedaban activas sin rastro de en qué cursos.
 
 Esto es un apaño mientras Ilumno concede los permisos a nivel de cuenta.
 """
 
 import json
+import os
 import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 from .client import CanvasAPIError, CanvasClient
+
+# Espera máxima por el candado del diario antes de continuar sin él, y pausa
+# entre reintentos. Una escritura del diario dura milisegundos: 10s solo se
+# agotan si el proceso que lo tenía murió y dejó el .lock huérfano.
+ESPERA_LOCK_MAX = 10.0
+ESPERA_LOCK_REINTENTO = 0.05
 
 # Rol personalizado de la cuenta, derivado de TeacherEnrollment. El id va
 # fijo porque el token no puede leer accounts/{id}/roles (403) y no hay forma
@@ -76,33 +86,88 @@ class DiarioMatriculas:
                         "se empieza uno nuevo.")
             return []
 
-    def _guardar(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        parcial = self.path.with_suffix(".json.parcial")
-        parcial.write_text(
-            json.dumps({"actualizado": datetime.now().isoformat(timespec="seconds"),
-                        "pendientes": self.pendientes}, indent=2, ensure_ascii=False),
-            encoding="utf-8")
-        parcial.replace(self.path)
+    @staticmethod
+    def _clave(entrada: dict) -> tuple:
+        """Identidad de una entrada entre procesos.
+
+        No se puede usar `entrada in lista`: la otra corrida tiene otro objeto,
+        y si ya confirmó su enrollment_id el dict tampoco es igual. El curso
+        más el instante de creación sí identifican la anotación."""
+        return (entrada.get("course_id"), entrada.get("creado"))
+
+    @contextmanager
+    def _lock_archivo(self):
+        """Exclusión entre PROCESOS mientras se relee y reescribe el diario.
+
+        El candado es un archivo creado con O_EXCL, que es atómico en Windows
+        y en POSIX. Si el proceso que lo tenía murió, el .lock queda huérfano y
+        bloquearía a todos para siempre; por eso se ignora pasado
+        ESPERA_LOCK_MAX y se continúa: perder la exclusión un instante es mucho
+        menos grave que dejar el proceso colgado sin poder anotar nada.
+        """
+        candado = self.path.with_suffix(".json.lock")
+        candado.parent.mkdir(parents=True, exist_ok=True)
+        limite = time.monotonic() + ESPERA_LOCK_MAX
+        adquirido = False
+        while time.monotonic() < limite:
+            try:
+                descriptor = os.open(str(candado), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(descriptor)
+                adquirido = True
+                break
+            except FileExistsError:
+                time.sleep(ESPERA_LOCK_REINTENTO)
+        if not adquirido:
+            self.avisar(f"El candado del diario ({candado.name}) lleva más de "
+                        f"{ESPERA_LOCK_MAX:g}s ocupado; se continúa sin él.")
+        try:
+            yield
+        finally:
+            if adquirido:
+                try:
+                    candado.unlink()
+                except OSError:
+                    pass
+
+    def _guardar_fusionando(self, aplicar) -> None:
+        """Relee el diario del disco, aplica `aplicar` sobre él y lo reescribe.
+
+        Releer es lo que evita pisar a la otra corrida: entre que este proceso
+        arrancó y guarda ahora, la otra pudo anotar matrículas suyas, y
+        volcar la copia en memoria las borraría del archivo.
+        """
+        with self._lock, self._lock_archivo():
+            en_disco = self._leer()
+            mias = {self._clave(e) for e in self.pendientes}
+            ajenas = [e for e in en_disco if self._clave(e) not in mias]
+
+            aplicar()
+
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            parcial = self.path.with_suffix(".json.parcial")
+            parcial.write_text(
+                json.dumps({"actualizado": datetime.now().isoformat(timespec="seconds"),
+                            "pendientes": ajenas + self.pendientes},
+                           indent=2, ensure_ascii=False),
+                encoding="utf-8")
+            parcial.replace(self.path)
 
     def anotar(self, course_id: int, sis: str) -> dict:
         entrada = {"course_id": int(course_id), "sis": sis, "enrollment_id": None,
                    "creado": datetime.now().isoformat(timespec="seconds")}
-        with self._lock:
-            self.pendientes.append(entrada)
-            self._guardar()
+        self._guardar_fusionando(lambda: self.pendientes.append(entrada))
         return entrada
 
     def confirmar_id(self, entrada: dict, enrollment_id: Optional[int]) -> None:
-        with self._lock:
+        def aplicar():
             entrada["enrollment_id"] = enrollment_id
-            self._guardar()
+        self._guardar_fusionando(aplicar)
 
     def cerrar(self, entrada: dict) -> None:
-        with self._lock:
+        def aplicar():
             if entrada in self.pendientes:
                 self.pendientes.remove(entrada)
-            self._guardar()
+        self._guardar_fusionando(aplicar)
 
 
 class Matriculador:
