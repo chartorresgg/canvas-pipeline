@@ -2,14 +2,23 @@
 Historial de acceso y calificaciones de un estudiante en Canvas LMS.
 
 Busca un estudiante por SIS_ID/PIDM, permite elegir entre sus cursos
-activos (agrupados por periodo) y genera un .xlsx con tres pestañas:
-  - Resumen: una fila por curso con última conexión, total de actividades,
-    actividades sin entregar y calificación obtenida/máxima.
-  - Historial_Acceso: páginas visitadas en los cursos elegidos (últimos
-    30/60 días), con fecha, hora e IP.
+activos o su historial completo (filtrando por periodo, del más reciente al
+más antiguo) y genera un .xlsx con estas pestañas:
+  - Resumen: una fila por curso con periodo, última conexión, total de
+    actividades, actividades sin entregar y calificación obtenida/máxima.
+  - Comparativo_Periodos: una fila por periodo con el acumulado de cursos,
+    actividades y calificación. Solo se crea si hay más de un periodo.
+  - Historial_Acceso: páginas visitadas en los cursos elegidos, con fecha,
+    hora e IP.
   - Actividades_Calificaciones: actividades con ponderación (las que
     aparecen en la página de Tareas/Assignments) con fecha de entrega,
     estado, puntaje obtenido y puntaje máximo.
+  - Act_<periodo>: el mismo detalle de actividades separado por periodo,
+    también solo cuando hay varios.
+
+Ojo con el historial de acceso en periodos antiguos: Canvas purga los page
+views pasado ~1 año, así que esa pestaña puede salir vacía aunque el
+estudiante sí haya entrado. Las calificaciones no tienen esa limitación.
 """
 
 import re
@@ -34,18 +43,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from canvas_toolkit import config, CanvasClient, CanvasAPIError, ThreadSafeCache
 from canvas_toolkit.io_utils import generate_timestamp, get_output_dir
+from canvas_toolkit.terms import TermsFileNoEncontrado, buscar_por_term_id, cargar_terms
 
 init(autoreset=True)
 
 ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
 MAX_WORKERS = 3
 OFFSET_COLOMBIA = timedelta(hours=5)
+# Canvas purga los page views pasado cierto tiempo (varía por instancia; el
+# valor documentado habitual ronda el año). Solo se usa para advertir al
+# usuario cuando consulta periodos antiguos, no para recortar la consulta.
+RETENCION_PAGE_VIEWS_DIAS = 365
 DATE_COLUMNS = {
     "fecha_hora", "fecha_entrega", "ultima_conexion", "fecha_apertura", "fecha_cierre",
     "fecha_matricula", "fecha_apertura_ampliacion", "fecha_cierre_ampliacion",
 }
 
 COL_LABELS_RESUMEN = {
+    "periodo": "Periodo",
     "curso_id": "ID Curso (URL)",
     "curso_nombre": "Nombre del curso",
     "curso_sis_id": "SIS_ID Curso",
@@ -56,7 +71,18 @@ COL_LABELS_RESUMEN = {
     "calificacion_total": "Calificación obtenida/máxima",
 }
 
+COL_LABELS_COMPARATIVO = {
+    "periodo": "Periodo",
+    "total_cursos": "Cursos",
+    "total_actividades": "Total actividades",
+    "actividades_sin_entregar": "Actividades sin entregar",
+    "calificacion_total": "Calificación obtenida/máxima",
+    "porcentaje_periodo": "% Logrado del periodo",
+    "ultima_conexion": "Última conexión",
+}
+
 COL_LABELS_ACCESO = {
+    "periodo": "Periodo",
     "curso_id": "ID Curso (URL)",
     "curso_nombre": "Nombre del curso",
     "curso_sis_id": "SIS_ID Curso",
@@ -69,6 +95,7 @@ COL_LABELS_ACCESO = {
 }
 
 COL_LABELS_ACTIVIDADES = {
+    "periodo": "Periodo",
     "curso_id": "ID Curso (URL)",
     "curso_nombre": "Nombre del curso",
     "curso_sis_id": "SIS_ID Curso",
@@ -233,6 +260,23 @@ class HistorialUsuarioManager:
         self._cache_actividades = ThreadSafeCache()
         self._cache_foros = ThreadSafeCache()
         self._cache_overrides_actividad = ThreadSafeCache()
+        # Catálogo de periodos (terms_power_bi.csv). Es opcional: solo aporta
+        # las fechas de clases para proponer el rango del periodo. Se carga
+        # una vez por sesión y se degrada a None si el archivo no está.
+        self._df_terms: Optional[pd.DataFrame] = None
+        self._terms_cargado = False
+
+    def catalogo_periodos(self) -> Optional[pd.DataFrame]:
+        if not self._terms_cargado:
+            self._terms_cargado = True
+            try:
+                self._df_terms = cargar_terms()
+            except (TermsFileNoEncontrado, ValueError) as e:
+                # Sin el CSV el informe funciona igual; solo se pierde el
+                # rango de fechas sugerido por periodo.
+                print(Fore.YELLOW + f"⚠️  No se pudo leer el catálogo de periodos: {e}")
+                self._df_terms = None
+        return self._df_terms
 
     # ── Búsqueda de estudiante ───────────────────────────────────────────
 
@@ -255,11 +299,23 @@ class HistorialUsuarioManager:
             operation=f"Cursos {label} del usuario {student_id}",
         ))
         fechas_matricula = self._obtener_fechas_matricula(student_id, solo_activos)
+        df_terms = self.catalogo_periodos()
         for curso in cursos:
             term = curso.get("term") or {}
-            curso["term_name"] = term.get("name", "Sin término")
+            curso["term_id"] = term.get("id")
+            curso["term_name"] = term.get("name") or "Sin término"
             curso["name"] = extraer_nombre_curso(curso["name"])
             curso["fecha_matricula"] = fechas_matricula.get(curso["id"])
+            # start_at/end_at del término vienen en el propio curso; el CSV es
+            # más fiable (fechas de clases reales), así que tiene prioridad.
+            curso["term_inicio"] = _a_fecha_local(term.get("start_at"))
+            curso["term_fin"] = _a_fecha_local(term.get("end_at"))
+            if df_terms is not None and curso["term_id"] is not None:
+                periodo = buscar_por_term_id(curso["term_id"], df_terms)
+                if periodo is not None:
+                    curso["term_name"] = periodo.ingreso
+                    curso["term_inicio"] = periodo.inicio_clases.to_pydatetime()
+                    curso["term_fin"] = periodo.fin_clases.to_pydatetime()
         return cursos
 
     def _obtener_fechas_matricula(self, student_id: int, solo_activos: bool = True) -> Dict[int, datetime]:
@@ -337,6 +393,7 @@ class HistorialUsuarioManager:
             pagina_visitada = f"{pv.get('controller')}/{accion}" if accion else str(pv.get("controller"))
 
             filas.append({
+                "periodo": curso.get("term_name", ""),
                 "curso_id": curso_id,
                 "curso_nombre": curso["name"],
                 "curso_sis_id": curso.get("sis_course_id") or "",
@@ -446,6 +503,7 @@ class HistorialUsuarioManager:
             fechas_override = resolver_fechas_override(override)
 
             filas_actividades.append({
+                "periodo": curso.get("term_name", ""),
                 "curso_id": course_id,
                 "curso_nombre": curso["name"],
                 "curso_sis_id": curso.get("sis_course_id") or "",
@@ -507,19 +565,82 @@ def preguntar_alcance_cursos() -> bool:
         print(Fore.RED + "❌ Opción inválida.")
 
 
-def seleccionar_cursos(cursos: List[Dict]) -> List[Dict]:
+def _clave_orden_periodo(cursos_periodo: List[Dict]) -> tuple:
+    """Ordena periodos del más reciente al más antiguo.
+
+    Se prefiere la fecha de inicio del término (del CSV o de Canvas). Cuando
+    falta, se cae al código numérico del nombre ('202680-K1' -> 202680), que
+    ya es cronológico; y si tampoco hay, al nombre. La tupla lleva primero un
+    rango para que los periodos sin fecha no se mezclen con los fechados."""
+    nombre = cursos_periodo[0].get("term_name") or ""
+    inicio = next((c["term_inicio"] for c in cursos_periodo if c.get("term_inicio")), None)
+    if inicio:
+        return (0, -inicio.timestamp(), nombre)
+
+    match = re.search(r"\d{6}", nombre)
+    if match:
+        return (1, -int(match.group()), nombre)
+    return (2, 0, nombre)
+
+
+def agrupar_por_periodo(cursos: List[Dict]) -> List[tuple]:
+    """[(nombre_periodo, [cursos])] del periodo más reciente al más antiguo."""
     cursos_por_termino = defaultdict(list)
     for curso in cursos:
         cursos_por_termino[curso["term_name"]].append(curso)
 
-    print(f"\n📚 CURSOS ACTIVOS ({len(cursos)}):")
+    grupos = list(cursos_por_termino.items())
+    grupos.sort(key=lambda item: _clave_orden_periodo(item[1]))
+    return grupos
+
+
+def seleccionar_periodos(cursos: List[Dict]) -> List[Dict]:
+    """Con historial completo, permite acotar a uno o varios periodos antes de
+    listar los cursos: un estudiante antiguo puede tener decenas de cursos
+    repartidos en años, y listarlos todos de golpe es inmanejable."""
+    grupos = agrupar_por_periodo(cursos)
+    if len(grupos) <= 1:
+        return cursos
+
+    print(f"\n📅 PERIODOS CON MATRÍCULA ({len(grupos)}):")
+    print("=" * 60)
+    for idx, (periodo, cursos_periodo) in enumerate(grupos, start=1):
+        inicio = next((c["term_inicio"] for c in cursos_periodo if c.get("term_inicio")), None)
+        rango = f"  (desde {inicio.date()})" if inicio else ""
+        print(f"{idx}. {periodo} — {len(cursos_periodo)} curso(s){rango}")
+
+    print("\nIngrese el número del periodo, varios separados por comas, o 'todos':")
+    seleccion = input("Periodo(s): ").strip()
+
+    if seleccion.lower() in ("todos", "todas", "all", ""):
+        return cursos
+
+    seleccionados: List[Dict] = []
+    try:
+        for i in [int(x.strip()) for x in seleccion.split(",")]:
+            if 1 <= i <= len(grupos):
+                seleccionados.extend(grupos[i - 1][1])
+            else:
+                print(Fore.YELLOW + f"⚠️  Índice {i} fuera de rango, ignorado.")
+    except ValueError:
+        print(Fore.RED + "❌ Formato inválido, se usan todos los periodos.")
+        return cursos
+
+    return seleccionados
+
+
+def seleccionar_cursos(cursos: List[Dict], solo_activos: bool = True) -> List[Dict]:
+    grupos = agrupar_por_periodo(cursos)
+
+    encabezado = "CURSOS ACTIVOS" if solo_activos else "CURSOS EN EL HISTORIAL"
+    print(f"\n📚 {encabezado} ({len(cursos)}):")
     print("=" * 60)
     idx = 1
     cursos_numerados = []
-    for termino in sorted(cursos_por_termino.keys()):
+    for termino, cursos_periodo in grupos:
         print(f"\n📅 {termino}")
         print("-" * 60)
-        for curso in cursos_por_termino[termino]:
+        for curso in cursos_periodo:
             print(f"{idx}. {curso['name']}  (ID: {curso['id']})")
             cursos_numerados.append(curso)
             idx += 1
@@ -569,21 +690,66 @@ def _pedir_rango_manual() -> tuple[datetime, datetime]:
         return inicio, fin
 
 
-def preguntar_rango_fechas() -> tuple[datetime, datetime]:
-    print("\n¿Historial de qué periodo deseas consultar?")
-    print("  1. Últimos 30 días")
-    print("  2. Últimos 60 días")
-    print("  3. Otro número de días hacia atrás")
-    print("  4. Rango de fechas específico (inicio y fin)")
-    opcion = input("Seleccione (1/2/3/4): ").strip()
+def _rango_de_cursos(cursos: List[Dict]) -> Optional[tuple[datetime, datetime]]:
+    """Rango que cubre los periodos de los cursos elegidos: del inicio de
+    clases más antiguo al fin de clases más reciente (+1 día, para incluir
+    las entregas del último día). Devuelve None si ningún curso tiene fechas
+    de término conocidas."""
+    inicios = [c["term_inicio"] for c in cursos if c.get("term_inicio")]
+    fines = [c["term_fin"] for c in cursos if c.get("term_fin")]
+    if not inicios or not fines:
+        return None
+
+    inicio = (min(inicios) + OFFSET_COLOMBIA).replace(tzinfo=timezone.utc)
+    fin = (max(fines) + timedelta(days=1) + OFFSET_COLOMBIA).replace(tzinfo=timezone.utc)
+    # Pedir page views del futuro no aporta nada y confunde el encabezado.
+    ahora = datetime.now(timezone.utc)
+    return inicio, min(fin, ahora)
+
+
+def advertir_retencion_page_views(inicio: datetime) -> None:
+    """Canvas conserva los page views por tiempo limitado (del orden de un
+    año, según la instancia). Para periodos viejos la pestaña de acceso puede
+    salir vacía aunque el estudiante sí haya entrado: conviene decirlo antes
+    de que el usuario lo interprete como inactividad del estudiante."""
+    dias_atras = (datetime.now(timezone.utc) - inicio).days
+    if dias_atras > RETENCION_PAGE_VIEWS_DIAS:
+        print(Fore.YELLOW +
+              f"\n⚠️  El rango empieza hace {dias_atras} días. Canvas solo conserva el "
+              f"historial de páginas visitadas por ~{RETENCION_PAGE_VIEWS_DIAS} días,\n"
+              "    así que la pestaña 'Historial_Acceso' puede salir vacía o incompleta "
+              "para las fechas más antiguas.\n"
+              "    Las actividades y calificaciones NO se ven afectadas: se reportan completas.")
+
+
+def preguntar_rango_fechas(cursos: List[Dict]) -> tuple[datetime, datetime]:
+    rango_periodo = _rango_de_cursos(cursos)
+
+    print("\n¿Historial de acceso de qué rango deseas consultar?")
+    if rango_periodo:
+        ini, fin = rango_periodo
+        print(f"  1. Todo el periodo de los cursos elegidos "
+              f"({ini.date()} a {fin.date()})")
+    else:
+        print(Fore.YELLOW + "  1. (No disponible: no se conocen las fechas de los periodos)")
+    print("  2. Últimos 30 días")
+    print("  3. Últimos 60 días")
+    print("  4. Otro número de días hacia atrás")
+    print("  5. Rango de fechas específico (inicio y fin)")
+    opcion = input("Seleccione (1/2/3/4/5): ").strip()
 
     ahora = datetime.now(timezone.utc)
 
     if opcion == "1":
+        if rango_periodo:
+            return rango_periodo
+        print(Fore.YELLOW + "⚠️  Sin fechas de periodo disponibles; se usan los últimos 30 días.")
         return ahora - timedelta(days=30), ahora
     if opcion == "2":
+        return ahora - timedelta(days=30), ahora
+    if opcion == "3":
         return ahora - timedelta(days=60), ahora
-    if opcion == "4":
+    if opcion == "5":
         return _pedir_rango_manual()
 
     while True:
@@ -602,6 +768,9 @@ def _fmt_num(n: float) -> str:
 
 def construir_resumen(cursos: List[Dict], filas_acceso: List[Dict], filas_actividades: List[Dict]) -> List[Dict]:
     resumen = []
+    # Se recorre en el mismo orden cronológico del menú (periodo más reciente
+    # primero) para que el Resumen del .xlsx se lea igual que en pantalla.
+    cursos = [c for _, grupo in agrupar_por_periodo(cursos) for c in grupo]
     for curso in cursos:
         course_id = curso["id"]
         visitas_curso = [f for f in filas_acceso if f["curso_id"] == course_id]
@@ -619,6 +788,7 @@ def construir_resumen(cursos: List[Dict], filas_acceso: List[Dict], filas_activi
         calificacion_total = f"{_fmt_num(total_obtenido)}/{_fmt_num(total_maximo)}"
 
         resumen.append({
+            "periodo": curso.get("term_name", ""),
             "curso_id": course_id,
             "curso_nombre": curso["name"],
             "curso_sis_id": curso.get("sis_course_id") or "",
@@ -666,10 +836,57 @@ def _estilizar_hoja(ws, df: pd.DataFrame, labels: Dict[str, str]) -> None:
     ws.auto_filter.ref = ws.dimensions
 
 
+def _nombre_hoja(base: str, periodo: str, usados: set) -> str:
+    """Nombre de pestaña válido para Excel: máx. 31 caracteres, sin los
+    caracteres prohibidos y sin repetirse dentro del libro."""
+    limpio = re.sub(r"[\\/*?:\[\]]", "-", periodo).strip() or "Sin periodo"
+    nombre = f"{base}_{limpio}"[:31]
+    if nombre not in usados:
+        usados.add(nombre)
+        return nombre
+    for i in range(2, 100):
+        sufijo = f"~{i}"
+        candidato = f"{nombre[:31 - len(sufijo)]}{sufijo}"
+        if candidato not in usados:
+            usados.add(candidato)
+            return candidato
+    raise ValueError(f"No se pudo generar un nombre de hoja único para '{periodo}'")
+
+
+def construir_comparativo(resumen: List[Dict]) -> List[Dict]:
+    """Una fila por periodo: cuántos cursos, cuántas actividades quedaron sin
+    entregar y el acumulado de puntos, para ver la evolución periodo a
+    periodo sin tener que sumar a mano en el Resumen."""
+    por_periodo: Dict[str, List[Dict]] = defaultdict(list)
+    for fila in resumen:
+        por_periodo[fila.get("periodo") or "Sin periodo"].append(fila)
+
+    comparativo = []
+    for periodo, filas in por_periodo.items():
+        obtenido = total = 0.0
+        for f in filas:
+            # calificacion_total viene ya formateada como "12/20".
+            parte_obtenida, _, parte_maxima = (f["calificacion_total"] or "").partition("/")
+            obtenido += float(parte_obtenida or 0)
+            total += float(parte_maxima or 0)
+
+        conexiones = [f["ultima_conexion"] for f in filas if f.get("ultima_conexion")]
+        comparativo.append({
+            "periodo": periodo,
+            "total_cursos": len(filas),
+            "total_actividades": sum(f["total_actividades"] for f in filas),
+            "actividades_sin_entregar": sum(f["actividades_sin_entregar"] for f in filas),
+            "calificacion_total": f"{_fmt_num(obtenido)}/{_fmt_num(total)}",
+            "porcentaje_periodo": round(obtenido / total * 100, 1) if total else None,
+            "ultima_conexion": max(conexiones) if conexiones else None,
+        })
+    return comparativo
+
+
 def exportar_reporte(resumen: List[Dict], filas_acceso: List[Dict], filas_actividades: List[Dict],
                       sis_id: str) -> str:
     timestamp = generate_timestamp()
-    nombre = f"historial_usuario_{timestamp}.xlsx"
+    nombre = f"historial_usuario_{sis_id}_{timestamp}.xlsx"
     ruta = get_output_dir(__file__) / nombre
 
     wb = Workbook()
@@ -679,6 +896,16 @@ def exportar_reporte(resumen: List[Dict], filas_acceso: List[Dict], filas_activi
     df0 = pd.DataFrame(resumen, columns=list(COL_LABELS_RESUMEN.keys()))
     _estilizar_hoja(ws0, df0, COL_LABELS_RESUMEN)
 
+    # Los periodos, en el orden en que ya vienen del Resumen (más reciente
+    # primero); dict.fromkeys conserva ese orden y elimina repetidos.
+    periodos = list(dict.fromkeys(f.get("periodo") or "Sin periodo" for f in resumen))
+
+    if len(periodos) > 1:
+        ws_comp = wb.create_sheet("Comparativo_Periodos")
+        df_comp = pd.DataFrame(construir_comparativo(resumen),
+                               columns=list(COL_LABELS_COMPARATIVO.keys()))
+        _estilizar_hoja(ws_comp, df_comp, COL_LABELS_COMPARATIVO)
+
     ws1 = wb.create_sheet("Historial_Acceso")
     df1 = pd.DataFrame(filas_acceso, columns=list(COL_LABELS_ACCESO.keys()))
     _estilizar_hoja(ws1, df1, COL_LABELS_ACCESO)
@@ -686,6 +913,19 @@ def exportar_reporte(resumen: List[Dict], filas_acceso: List[Dict], filas_activi
     ws2 = wb.create_sheet("Actividades_Calificaciones")
     df2 = pd.DataFrame(filas_actividades, columns=list(COL_LABELS_ACTIVIDADES.keys()))
     _estilizar_hoja(ws2, df2, COL_LABELS_ACTIVIDADES)
+
+    # Con un solo periodo las hojas por periodo serían una copia exacta de las
+    # dos anteriores, así que solo se crean cuando hay varios.
+    if len(periodos) > 1:
+        usados = {ws.title for ws in wb.worksheets}
+        for periodo in periodos:
+            actividades_periodo = [f for f in filas_actividades
+                                   if (f.get("periodo") or "Sin periodo") == periodo]
+            if not actividades_periodo:
+                continue
+            ws_p = wb.create_sheet(_nombre_hoja("Act", periodo, usados))
+            df_p = pd.DataFrame(actividades_periodo, columns=list(COL_LABELS_ACTIVIDADES.keys()))
+            _estilizar_hoja(ws_p, df_p, COL_LABELS_ACTIVIDADES)
 
     wb.save(ruta)
     return str(ruta)
@@ -718,12 +958,19 @@ def ejecutar_consulta(manager: HistorialUsuarioManager) -> bool:
         print(Fore.RED + f"❌ No se encontraron cursos {label_alcance} para este estudiante.")
         return False
 
-    cursos_seleccionados = seleccionar_cursos(cursos)
+    if not solo_activos:
+        cursos = seleccionar_periodos(cursos)
+        if not cursos:
+            print(Fore.RED + "❌ No se seleccionaron periodos válidos.")
+            return False
+
+    cursos_seleccionados = seleccionar_cursos(cursos, solo_activos=solo_activos)
     if not cursos_seleccionados:
         print(Fore.RED + "❌ No se seleccionaron cursos válidos.")
         return False
 
-    inicio_rango, fin_rango = preguntar_rango_fechas()
+    inicio_rango, fin_rango = preguntar_rango_fechas(cursos_seleccionados)
+    advertir_retencion_page_views(inicio_rango)
     curso_por_id = {c["id"]: c for c in cursos_seleccionados}
 
     titulo("📊 ACTIVIDADES Y CALIFICACIONES")
