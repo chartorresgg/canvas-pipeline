@@ -23,18 +23,6 @@ Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos)
 
 ---
 
-### `scripts/02_courses/02_configuraciones/configuraciones_curso.py` `canvas_toolkit`
-
-Publica un curso y lo mueve a la sub-cuenta y período académico correspondiente según el tipo de curso (pre/posgrado). Se ejecuta después del proceso de carga de contenido.
-
-| | |
-|---|---|
-| **Entrada** | `course_id`, `term_id`, `account_id` como parámetros de función |
-| **Salida** | Curso publicado y reasignado en Canvas |
-| **Estado** | Pendiente de migración a canvas_toolkit |
-
----
-
 ### `scripts/02_courses/01_pregrado_presencial/00_courses.py` `canvas_toolkit`
 
 Crea cursos masivamente en Canvas y copia el contenido de un curso fuente (Blueprint/Master) hacia cada curso recién creado. Omite los cursos que ya están marcados como creados en el Excel.
@@ -142,20 +130,9 @@ Busca un estudiante por SIS_ID o PIDM y genera un reporte Excel completo de su h
 
 ---
 
-### `scripts/03_users/00_history_user/00_diagnostico_page_views.py` `canvas_toolkit`
-
-Diagnóstico complementario de page views de un usuario: analiza patrones de acceso sin cruzar con datos de calificaciones.
-
-| | |
-|---|---|
-| **Entrada** | SIS_ID o PIDM del estudiante |
-| **Salida** | Reporte de diagnóstico de accesos |
-
----
-
 ## 04 — Actividades
 
-### `scripts/04_activities/assignments/ampliacion_actividades.py` `canvas_toolkit`
+### `scripts/04_activities/assignments/02_ampliacion_actividades.py` `canvas_toolkit`
 
 Amplía las fechas de entrega de actividades y gestiona intentos por estudiante (overrides). Soporta modo individual interactivo y modo lote desde CSV. Sistema de caché, presets de fecha y reporte de operaciones.
 
@@ -167,7 +144,7 @@ Amplía las fechas de entrega de actividades y gestiona intentos por estudiante 
 
 ---
 
-### `scripts/04_activities/assignments/fechas_actividades_periodos.py` `canvas_toolkit`
+### `scripts/04_activities/assignments/01_fechas_actividades.py` `canvas_toolkit`
 
 Aplica fechas a las actividades de todos los cursos de un período usando **offsets relativos** (semana y día desde el inicio de clases) en lugar de fechas absolutas. Detecta automáticamente qué cursos son nuevos en el período con una sola llamada paginada.
 
@@ -180,7 +157,7 @@ Aplica fechas a las actividades de todos los cursos de un período usando **offs
 
 ---
 
-### `scripts/04_activities/assignments/01_informe_actividades.py` `canvas_toolkit`
+### `scripts/04_activities/assignments/03_informe_actividades.py` `canvas_toolkit`
 
 Auditoría de actividades de Canvas LMS para uno o varios períodos. Consolida la reportería de los scripts legacy `actividades_fechasv3.py` y `fechas_v4.py`.
 
@@ -210,7 +187,7 @@ Auditoría de actividades de Canvas LMS para uno o varios períodos. Consolida l
 
 ---
 
-### `scripts/04_activities/discussions/00_forums.py` `canvas_toolkit`
+### `scripts/04_activities/discussions/01_forums.py` `canvas_toolkit`
 
 Audita y gestiona foros de Ciencias Básicas en Canvas: verifica publicación, rúbrica, imagen institucional, grupos SUBGRUPOS y SpeedGrader. Permite corregir la configuración desde el menú.
 

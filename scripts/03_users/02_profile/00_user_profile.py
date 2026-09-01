@@ -1,3 +1,17 @@
+"""Consulta del perfil de un usuario de Canvas por su ID interno.
+
+Devuelve lo que expone users/{id}/profile —nombre, correo, login, zona
+horaria, avatar— y opcionalmente lo vuelca a Excel.
+
+Es la única consulta de perfil del repositorio: 00_historial_usuario.py
+identifica al estudiante para construir su informe, pero no muestra sus datos
+de cuenta. Cuando lo que se necesita es "de quién es este ID", el camino es
+este script.
+
+Uso:
+    python 00_user_profile.py
+"""
+
 import sys
 import json
 import pandas as pd
