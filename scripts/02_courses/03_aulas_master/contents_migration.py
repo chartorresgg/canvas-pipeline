@@ -2,6 +2,10 @@
 """
 Migración de contenidos de un Aula Máster (Aula Semilla) a sus NRC hijos.
 
+NO CONFUNDIR con script_cargue_contenidos.py, en esta misma carpeta: aquel
+construye un aula nueva a partir del ZIP del proveedor. Este parte de un aula
+máster que ya existe en Canvas y la reparte. Ver README.md.
+
 El script parte del ID de Canvas del aula máster (el de la URL, p. ej. 18418),
 lee su sis_course_id ("MYE-42734-000000"), extrae el código de la materia
 ("MYE-42734") y con él encuentra los NRC hijos en los periodos que se elijan:

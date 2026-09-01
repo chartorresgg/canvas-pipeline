@@ -10,6 +10,10 @@ Insumos:
   por defecto, la carpeta Documentos del usuario actual.
 - Recursos del proceso (versionados junto a este script):
   templates_aulasmaster.xlsx, GM_ESC562.xlsx, course_front.html.
+
+NO CONFUNDIR con contents_migration.py, en esta misma carpeta: aquel copia un
+aula máster que YA existe en Canvas hacia sus NRC hijos, sin ZIP de por medio.
+Este construye el aula máster a partir del ZIP del proveedor. Ver README.md.
 """
 
 import os
