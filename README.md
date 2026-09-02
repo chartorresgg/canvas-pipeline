@@ -1,74 +1,99 @@
 # Canvas LMS Automation — Politécnico Grancolombiano
 
-Pipeline de automatización en Python para gestionar Canvas LMS mediante su API REST. Elimina tareas manuales repetitivas (creación de cursos, matriculación masiva, actualización de fechas, generación de reportes) y establece una base modular y reutilizable para el equipo.
+Plataforma interna de automatización para Canvas LMS. Sustituye tareas manuales
+repetitivas —crear cursos, matricular en masa, ampliar fechas, generar
+informes— y consolida los datos de la operación en un warehouse local para
+analizarlos.
+
+No es una colección de scripts sueltos: es una librería central (`canvas_toolkit`)
+con scripts operativos encima y un pipeline ELT que alimenta a Power BI.
+
+> **Estado:** maduro-temprano y en uso real. La arquitectura está resuelta; lo
+> que falta es *operación* — CI, ejecución programada y observabilidad.
+> Ver [la hoja de ruta](#hoja-de-ruta).
 
 ---
 
-## Estructura del proyecto
+## Las dos caras del proyecto
 
-```
-00_data_pipeline/
-├── canvas_toolkit/          # Librería central compartida por todos los scripts
-│   ├── client.py            # Cliente HTTP: reintentos, backoff, paginación estricta, CanvasAPIError
-│   ├── warehouse/           # Reports API (extracción masiva) + carga a DuckDB
-│   ├── config.py            # Configuración centralizada (.env)
-│   ├── cache.py             # Caché en memoria thread-safe
-│   ├── logging_setup.py     # Logger con rotación de archivos (escribe en logs/)
-│   ├── io_utils.py          # Lectura/escritura Excel/CSV, directorios de salida
-│   └── cli.py               # Utilidades de consola compartidas (dry-run, períodos, fechas)
-├── scripts/                 # Scripts operativos organizados por dominio Canvas
-│   ├── 02_courses/                # Gestión de cursos
-│   │   ├── 00_auditoria/          # Auditoría de configuración de cursos (solo lectura)
-│   │   ├── 01_pregrado_presencial/ # Creación masiva de cursos pregrado
-│   │   ├── 02_configuraciones/    # Publicación y asignación de sub-cuentas
-│   │   ├── 03_aulas_master/       # Carga de contenido a cursos (aulas máster)
-│   │   ├── 04_plantilla/          # Creación de cursos desde plantilla
-│   │   ├── 05_content_links/      # Auditoría de enlaces y páginas HTML
-│   │   └── duplicacion/           # Duplicación masiva de cursos
-│   ├── 03_users/                  # Gestión de usuarios
-│   │   ├── 00_history_user/       # Historial de accesos y diagnóstico por usuario
-│   │   ├── 01_enrollments/        # Matriculación masiva de estudiantes y docentes
-│   │   ├── 02_profile/            # Perfil de usuario
-│   │   └── 03_course_users/       # Exportación de usuarios por curso
-│   ├── 04_activities/             # Contenidos y actividades del curso
-│   │   ├── assignments/           # Fechas, ampliaciones e informes de actividades
-│   │   ├── discussions/           # Auditoría y gestión de foros
-│   │   └── quizzes_question_banks/ # Bancos de preguntas y cuestionarios
-│   ├── 06_notas/                  # Notas y calificaciones
-│   ├── 07_warehouse/              # Pipeline ELT: Canvas -> DuckDB (views.sql)
-│   └── local/                     # Utilidades locales (sin API Canvas)
-│       └── planes_de_estudio/     # Gestión de planes de estudio
-├── data/                    # Salida de reportes (gitignored)
-├── docs/                    # Documentación técnica
-├── logs/                    # Logs de ejecución (gitignored)
-├── tests/                   # Pruebas unitarias (unittest + mocks)
-├── pyproject.toml           # Empaquetado de canvas_toolkit (pip install -e .)
-├── .env                     # Variables de entorno (no subir al repo)
-└── requirements.txt
-```
+Entender esta división explica casi todas las decisiones del repo:
+
+|                | Escritura                                                        | Lectura                                                |
+| -------------- | ---------------------------------------------------------------- | ------------------------------------------------------ |
+| **Qué hace**   | Modifica Canvas en producción                                    | Extrae, consolida e informa                            |
+| **Fuente**     | API REST, siempre                                                | Warehouse DuckDB                                       |
+| **Scripts**    | 9                                                                | ~11 informes + ~3 diagnósticos                         |
+| **Exige**      | Rigor de ingeniería de software: `dry-run`, pruebas, idempotencia | Rigor de ingeniería de datos: una sola definición por métrica |
+
+**La regla, escrita:** para leer, el warehouse es la fuente por defecto. La API
+es la fuente cuando se escribe, cuando se verifica lo escrito, o cuando la
+respuesta tiene que reflejar el estado de este minuto.
+
+Todo script que modifica producción tiene `--dry-run`, y es innegociable.
 
 ---
 
 ## Inicio rápido
 
-Ver [docs/getting-started.md](docs/getting-started.md) para la guía completa de configuración del entorno local.
+Guía completa en [docs/getting-started.md](docs/getting-started.md).
 
 ```bash
-# 1. Clonar y crear entorno virtual
+# 1. Entorno virtual
 python -m venv .venv
 .venv\Scripts\activate          # Windows
 # source .venv/bin/activate     # macOS/Linux
 
-# 2. Instalar dependencias y el paquete en modo editable
+# 2. Dependencias y paquete en modo editable
 pip install -r requirements.txt
 pip install -e .                # habilita "from canvas_toolkit import ..." desde cualquier ruta
 
-# 3. Configurar credenciales
+# 3. Credenciales
 cp .env.example .env            # editar con tu token de Canvas
 
 # 4. Verificar conexión
 python -c "from canvas_toolkit import CanvasClient; CanvasClient().validate_token()"
 ```
+
+### Variables de entorno
+
+| Variable            | Descripción                  | Requerida                                            |
+| ------------------- | ---------------------------- | ---------------------------------------------------- |
+| `ACCESS_TOKEN`      | Token de acceso a Canvas API | Sí                                                   |
+| `CANVAS_API_URL`    | URL base de la API           | No (default: `https://poli.instructure.com/api/v1/`) |
+| `CANVAS_ACCOUNT_ID` | ID de cuenta Canvas          | No (default: `1`)                                    |
+
+---
+
+## Estructura
+
+```
+canvas-pipeline/
+├── canvas_toolkit/          # Librería central compartida por todos los scripts
+│   ├── client.py            # Cliente HTTP: reintentos, backoff, paginación estricta
+│   ├── config.py            # Configuración centralizada (.env)
+│   ├── cli.py               # Consola compartida: dry-run, períodos, fechas
+│   ├── io_utils.py          # Excel/CSV, directorios de salida
+│   ├── terms.py             # Períodos académicos
+│   ├── asignaturas.py       # Catálogo de asignaturas
+│   ├── operador.py          # Matrícula temporal del usuario Operador
+│   ├── cache.py             # Caché en memoria thread-safe
+│   ├── logging_setup.py     # Logger con rotación (escribe en logs/)
+│   └── warehouse/           # Reports API (extracción masiva) + carga a DuckDB
+├── scripts/                 # 23 scripts operativos, por dominio Canvas
+│   ├── 02_courses/          # Auditoría, creación, configuración, aulas máster, enlaces
+│   ├── 03_users/            # Historial, matriculación, perfiles, subgrupos
+│   ├── 04_activities/       # Actividades, foros, bancos de preguntas
+│   ├── 06_notas/            # Notas y calificaciones
+│   ├── 07_warehouse/        # Pipeline ELT: Canvas → DuckDB (views.sql)
+│   └── local/               # Utilidades sin API (planes de estudio)
+├── tests/                   # 20 módulos de pruebas (unittest + mocks)
+├── docs/                    # Documentación técnica y de decisiones
+├── data/                    # Salida de reportes (gitignored)
+└── logs/                    # Logs de ejecución (gitignored)
+```
+
+Catálogo detallado —entrada, salida y estado de cada script— en
+[docs/scripts-catalog.md](docs/scripts-catalog.md).
 
 ---
 
@@ -96,58 +121,107 @@ nuevo = client.post("accounts/1/courses", data={"course[name]": "Mi curso"})
 usuario = client.get_by_sis_user_id("100012345")
 
 # Guardar reporte
-output_dir = get_output_dir(__file__)
-save_excel(resultados, output_dir / "reporte.xlsx")
+save_excel(resultados, get_output_dir(__file__) / "reporte.xlsx")
 ```
 
 ---
 
-## Variables de entorno requeridas
+## Stack
 
+Python 3.9+ · Canvas REST API + Reports API · DuckDB · pandas · Power BI
 
-| Variable            | Descripción                  | Requerida                                            |
-| ------------------- | ---------------------------- | ---------------------------------------------------- |
-| `ACCESS_TOKEN`      | Token de acceso a Canvas API | Sí                                                   |
-| `CANVAS_API_URL`    | URL base de la API           | No (default: `https://poli.instructure.com/api/v1/`) |
-| `CANVAS_ACCOUNT_ID` | ID de cuenta Canvas          | No (default: `1`)                                    |
-
+| Capa              | Herramienta                                | Estado     |
+| ----------------- | ------------------------------------------ | ---------- |
+| Extracción        | Reports API + REST (`canvas_toolkit`)      | Hecho      |
+| Almacenamiento    | DuckDB (→ Postgres cuando haya disparador) | Hecho      |
+| Transformación    | `views.sql` (→ dbt cuando crezca)          | Hecho      |
+| Consumo           | Power BI · SQL · scripts                   | Parcial    |
+| Documentación     | Markdown + Mermaid + ADRs                  | Parcial    |
+| Orquestación      | Tarea Programada → Dagster si escala       | **Falta**  |
+| Calidad de datos  | SQL asserts → dbt tests                    | **Falta**  |
+| CI/CD             | GitHub Actions                             | **Falta**  |
+| Observabilidad    | Alertas + `meta_ejecuciones`               | **Falta**  |
 
 ---
 
-## Tecnologías
+## Hoja de ruta
 
-- Python 3.9+
-- Canvas LMS REST API
-- pandas, requests, openpyxl, python-dotenv, tqdm
+Ordenada por retorno sobre esfuerzo. Detalle y justificación en
+[docs/00_vision-y-arquitectura-objetivo.md](docs/00_vision-y-arquitectura-objetivo.md).
+
+**Fase 1 — Cimentar** *(en curso)*
+
+- [ ] CI en GitHub Actions — la brecha de mayor retorno
+- [ ] Cinco diagramas C4 en Mermaid dentro del repo
+- [ ] ADRs retroactivos de las cuatro decisiones ya tomadas
+- [ ] Medir el ahorro actual: qué scripts se usan y cuánto tiempo ahorran
+- [ ] Resolver el test de subgrupos que falla por el CSV excluido
+
+**Fase 2 — Completar el warehouse**
+
+- [ ] Calificaciones (REST o `ilumno_grade_export_csv`)
+- [ ] Pruebas de calidad de datos como SQL asserts
+- [ ] Carga incremental con versionado por fecha de corte
+- [ ] Power BI conectado a las vistas `rpt_*`
+
+**Fase 3 — Automatizar**
+
+- [ ] Refresco programado y alertas de fallo
+- [ ] Tabla `meta_ejecuciones` y tablero de salud del pipeline
+- [ ] Migrar 2–3 scripts de informes a leer del warehouse (11 candidatos)
+
+**Fase 4 — Ampliar**
+
+- [ ] Gestionar acceso a Canvas Data 2 (empezar ya: el trámite es lento)
+- [ ] Casos de intervención temprana — donde está el valor real
+- [ ] Evaluar dbt si `views.sql` supera ~15 modelos
 
 ---
 
 ## Documentación
 
+**Empezar por aquí**
 
-| Documento                                                    | Descripción                                             |
-| ------------------------------------------------------------ | ------------------------------------------------------- |
-| [docs/arquitectura.md](docs/arquitectura.md)                 | Arquitectura técnica del proyecto                       |
-| [docs/getting-started.md](docs/getting-started.md)           | Guía de configuración del entorno local                 |
-| [docs/conventions.md](docs/conventions.md)                   | Convenciones de commits y nombrado                      |
-| [docs/historial_desarrollo.md](docs/historial_desarrollo.md) | Historial de decisiones y evolución                     |
-| [docs/scripts-catalog.md](docs/scripts-catalog.md)           | Catálogo de todos los scripts: entrada, salida y estado |
-| [docs/auditoria_2026-07.md](docs/auditoria_2026-07.md)       | Auditoría técnica de julio 2026 (hallazgos y severidades) |
-| [docs/arquitectura_v3.md](docs/arquitectura_v3.md)           | Propuesta de arquitectura v3 y estándar de scripts      |
-| [docs/estado_proyecto_2026-07-07.md](docs/estado_proyecto_2026-07-07.md) | Revisión de estado: avance v3, pendientes y decisiones abiertas |
-| [docs/refactor-ampliacion.md](docs/refactor-ampliacion.md)   | Propuesta para fraccionar el monolito `ampliacion_actividades.py` |
-| [docs/warehouse.md](docs/warehouse.md)                       | Pipeline ELT Canvas → DuckDB: arquitectura, modelo de datos y uso |
-| [docs/arquitectura-warehouse-explicada.md](docs/arquitectura-warehouse-explicada.md) | Qué es un pipeline y un warehouse, las cuatro capas y cómo encaja con los scripts existentes |
-| [docs/bitacora-2026-08-18-warehouse.md](docs/bitacora-2026-08-18-warehouse.md) | Bitácora de la sesión: decisiones, hallazgos, problemas corregidos y pendientes |
-| [docs/conversacion-2026-08-18-warehouse.md](docs/conversacion-2026-08-18-warehouse.md) | Transcripción completa de la sesión: el hilo de preguntas, decisiones y su porqué |
-| [docs/vision-y-arquitectura-objetivo.md](docs/vision-y-arquitectura-objetivo.md) | Visión: qué tipo de proyecto es, cómo se justifica, arquitectura objetivo y stack |
+| Documento                                                                       | Descripción                                                                       |
+| ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| [00_vision-y-arquitectura-objetivo.md](docs/00_vision-y-arquitectura-objetivo.md) | Qué tipo de proyecto es, cómo se justifica, arquitectura objetivo, stack y hoja de ruta |
+| [01_preguntas-y-decisiones.md](docs/01_preguntas-y-decisiones.md)               | Preguntas abiertas y decisiones pendientes: distribución, dependencia de Canvas, riesgos |
+| [getting-started.md](docs/getting-started.md)                                   | Configuración del entorno local                                                   |
+| [scripts-catalog.md](docs/scripts-catalog.md)                                   | Catálogo de scripts: entrada, salida y estado                                     |
 
+**Arquitectura**
+
+| Documento                                                       | Descripción                                                       |
+| --------------------------------------------------------------- | ------------------------------------------------------------------ |
+| [arquitectura.md](docs/arquitectura.md)                         | Arquitectura técnica del proyecto                                 |
+| [arquitectura_software.md](docs/arquitectura_software.md)       | Estándar de scripts y estructura por capas                        |
+| [warehouse.md](docs/warehouse.md)                               | Pipeline ELT Canvas → DuckDB: modelo de datos y uso               |
+| [arquitectura-warehouse.md](docs/arquitectura-warehouse.md)     | Qué es un pipeline y un warehouse, y cómo encaja con los scripts   |
+
+**Proceso e historia**
+
+| Documento                                                                       | Descripción                                                  |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| [github_conventions.md](docs/github_conventions.md)                             | Convenciones de commits, nombrado y ramas                    |
+| [historial_desarrollo.md](docs/historial_desarrollo.md)                         | Historial de decisiones y evolución                          |
+| [auditoria_2026-07.md](docs/auditoria_2026-07.md)                               | Auditoría técnica de julio 2026                              |
+| [estado_proyecto_2026-07-07.md](docs/estado_proyecto_2026-07-07.md)             | Revisión de estado: avance, pendientes y decisiones abiertas  |
+| [bitacora-2026-08-18-warehouse.md](docs/bitacora-2026-08-18-warehouse.md)       | Bitácora de la sesión del warehouse                          |
+| [conversacion-2026-08-18-warehouse.md](docs/conversacion-2026-08-18-warehouse.md) | Transcripción completa de esa sesión                         |
+
+---
+
+## Pruebas
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ---
 
 ## Autor
 
-**Carlos Eduardo Guzmán Torres** — Ingeniero de Sistemas y Analista de Datos  
+**Carlos Eduardo Guzmán Torres** — Ingeniero de Sistemas y Analista de Datos
 Politécnico Grancolombiano — solicitudesambientes@poligran.edu.co
 
 ---
