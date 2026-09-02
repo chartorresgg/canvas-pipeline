@@ -1,11 +1,13 @@
 """
 Historial de acceso y calificaciones de un estudiante en Canvas LMS.
 
-Busca un estudiante por SIS_ID/PIDM, permite elegir entre sus cursos
-activos o su historial completo (filtrando por periodo, del más reciente al
-más antiguo) y genera un .xlsx con estas pestañas:
-  - Resumen: una fila por curso con periodo, última conexión, total de
-    actividades, actividades sin entregar y calificación obtenida/máxima.
+Busca un estudiante por SIS_ID/PIDM y hace dos preguntas independientes:
+qué matrículas incluir (solo activas, el historial, o el panorama completo
+con las inactivas y eliminadas) y, cuando hay más de un periodo, cuáles de
+esos periodos interesan. Con eso genera un .xlsx con estas pestañas:
+  - Resumen: una fila por curso con periodo, estado de la matrícula, última
+    conexión, total de actividades, actividades sin entregar y calificación
+    obtenida/máxima.
   - Comparativo_Periodos: una fila por periodo con el acumulado de cursos,
     actividades y calificación. Solo se crea si hay más de un periodo.
   - Historial_Acceso: páginas visitadas en los cursos elegidos, con fecha,
@@ -19,6 +21,13 @@ más antiguo) y genera un .xlsx con estas pestañas:
 Ojo con el historial de acceso en periodos antiguos: Canvas purga los page
 views pasado ~1 año, así que esa pestaña puede salir vacía aunque el
 estudiante sí haya entrado. Las calificaciones no tienen esa limitación.
+
+Nota sobre matrículas eliminadas: Canvas deja de exponer por API las
+entregas de un estudiante cuya matrícula fue eliminada (403/404 en los
+endpoints de submissions). En esos cursos el informe sí trae el curso, el
+estado y la fecha de la matrícula, las actividades del curso y el historial
+de acceso, pero las calificaciones aparecen como "Sin datos" — que no es lo
+mismo que "no entregó".
 """
 
 import re
@@ -56,15 +65,62 @@ OFFSET_COLOMBIA = timedelta(hours=5)
 RETENCION_PAGE_VIEWS_DIAS = 365
 DATE_COLUMNS = {
     "fecha_hora", "fecha_entrega", "ultima_conexion", "fecha_apertura", "fecha_cierre",
-    "fecha_matricula", "fecha_apertura_ampliacion", "fecha_cierre_ampliacion",
+    "fecha_matricula", "fecha_estado", "fecha_apertura_ampliacion", "fecha_cierre_ampliacion",
 }
+
+# ── Alcance de matrículas y estados ─────────────────────────────────────
+
+ALCANCE_ACTIVOS = "activos"
+ALCANCE_HISTORICO = "historicos"
+ALCANCE_COMPLETO = "completos"
+
+ALCANCE_LABELS = {
+    ALCANCE_ACTIVOS: "activos",
+    ALCANCE_HISTORICO: "históricos",
+    ALCANCE_COMPLETO: "históricos + matrículas inactivas y eliminadas",
+}
+
+# Estados de matrícula (enrollment_state de Canvas) que se consultan en
+# /users/:id/enrollments según el alcance elegido. OJO: users/:id/courses
+# SOLO devuelve los cursos con matrícula "active" — las matrículas
+# inactive/deleted/completed son invisibles ahí y hay que traerlas por el
+# endpoint de enrollments y luego resolver el curso una por una.
+ESTADOS_POR_ALCANCE = {
+    ALCANCE_ACTIVOS: ["active"],
+    ALCANCE_HISTORICO: ["active", "invited", "completed"],
+    ALCANCE_COMPLETO: ["active", "invited", "completed", "inactive", "deleted"],
+}
+
+MATRICULA_LABELS = {
+    "active": "Activa",
+    "invited": "Invitación pendiente",
+    "completed": "Finalizada",
+    "inactive": "Inactiva (matriculado pero inactivo)",
+    "deleted": "Eliminada",
+}
+
+# Si un estudiante quedó matriculado varias veces en el mismo curso (p. ej.
+# se le eliminó la matrícula y luego se rematriculó), manda el estado más
+# "vigente": una matrícula activa pesa más que una eliminada antigua.
+PRIORIDAD_MATRICULA = ["active", "invited", "completed", "inactive", "deleted"]
+
+# Estados en los que la fecha de cambio (updated_at del enrollment) es
+# informativa: cuándo se finalizó, inactivó o eliminó la matrícula.
+ESTADOS_CON_FECHA_CAMBIO = {"completed", "inactive", "deleted"}
+
+# Marca las actividades de un curso cuyas entregas Canvas ya no expone
+# (típicamente, matrícula eliminada). No es lo mismo que "Sin entregar".
+ESTADO_SIN_ACCESO = "Sin información (Canvas no expone las entregas)"
+SIN_DATOS = "Sin datos"
 
 COL_LABELS_RESUMEN = {
     "periodo": "Periodo",
     "curso_id": "ID Curso (URL)",
     "curso_nombre": "Nombre del curso",
     "curso_sis_id": "SIS_ID Curso",
+    "estado_matricula": "Estado de la matrícula",
     "fecha_matricula": "Fecha de matrícula",
+    "fecha_estado": "Fecha del cambio de estado",
     "ultima_conexion": "Última conexión",
     "total_actividades": "Total actividades",
     "actividades_sin_entregar": "Actividades sin entregar",
@@ -78,6 +134,7 @@ COL_LABELS_COMPARATIVO = {
     "actividades_sin_entregar": "Actividades sin entregar",
     "calificacion_total": "Calificación obtenida/máxima",
     "porcentaje_periodo": "% Logrado del periodo",
+    "cursos_sin_datos": "Cursos sin calificación accesible",
     "ultima_conexion": "Última conexión",
 }
 
@@ -86,6 +143,7 @@ COL_LABELS_ACCESO = {
     "curso_id": "ID Curso (URL)",
     "curso_nombre": "Nombre del curso",
     "curso_sis_id": "SIS_ID Curso",
+    "estado_matricula": "Estado de la matrícula",
     "pagina_visitada": "Página visitada",
     "actividad_nombre": "Nombre de la actividad",
     "fecha_hora": "Fecha y hora",
@@ -99,6 +157,7 @@ COL_LABELS_ACTIVIDADES = {
     "curso_id": "ID Curso (URL)",
     "curso_nombre": "Nombre del curso",
     "curso_sis_id": "SIS_ID Curso",
+    "estado_matricula": "Estado de la matrícula",
     "actividad_id": "ID Actividad",
     "actividad_nombre": "Nombre actividad",
     "fecha_apertura": "Fecha de apertura (curso)",
@@ -143,6 +202,10 @@ def es_actividad_excluida(nombre: Optional[str]) -> bool:
 
 def traducir_estado(workflow_state: str) -> str:
     return ESTADO_LABELS.get(workflow_state, workflow_state)
+
+
+def traducir_matricula(enrollment_state: Optional[str]) -> str:
+    return MATRICULA_LABELS.get(enrollment_state or "", enrollment_state or "")
 
 
 def consolidar_comentarios(comentarios: Optional[List[Dict]]) -> str:
@@ -286,26 +349,42 @@ class HistorialUsuarioManager:
         aparecer y reportarse como 'no encontrado' falso.)"""
         return self.client.get_by_sis_user_id(sis_id)
 
-    # ── Cursos activos ───────────────────────────────────────────────────
+    # ── Cursos y matrículas ──────────────────────────────────────────────
 
-    def obtener_cursos(self, student_id: int, solo_activos: bool = True) -> List[Dict]:
+    def obtener_cursos(self, student_id: int, alcance: str = ALCANCE_ACTIVOS) -> List[Dict]:
         params: Dict = {"include": ["term"], "per_page": 100}
-        if solo_activos:
+        if alcance == ALCANCE_ACTIVOS:
             params["enrollment_state"] = "active"
-        label = "activos" if solo_activos else "históricos"
         cursos = list(self.client.paginate(
             f"users/{student_id}/courses",
             params=params,
-            operation=f"Cursos {label} del usuario {student_id}",
+            operation=f"Cursos {ALCANCE_LABELS[alcance]} del usuario {student_id}",
         ))
-        fechas_matricula = self._obtener_fechas_matricula(student_id, solo_activos)
+
+        matriculas = self._obtener_matriculas(student_id, alcance)
+
+        # users/:id/courses solo lista cursos con matrícula activa: los que
+        # tienen la matrícula finalizada, inactiva o eliminada hay que
+        # resolverlos uno a uno desde el enrollment. Solo se hace en el
+        # alcance "completo": en los otros dos el listado de cursos debe
+        # seguir siendo exactamente el que devuelve users/:id/courses.
+        if alcance == ALCANCE_COMPLETO:
+            conocidos = {c["id"] for c in cursos}
+            faltantes = [cid for cid in matriculas if cid not in conocidos]
+            if faltantes:
+                print(f"   ↳ resolviendo {len(faltantes)} curso(s) con matrícula no activa...")
+                cursos.extend(self._hidratar_cursos(faltantes, matriculas))
+
         df_terms = self.catalogo_periodos()
         for curso in cursos:
             term = curso.get("term") or {}
             curso["term_id"] = term.get("id")
             curso["term_name"] = term.get("name") or "Sin término"
             curso["name"] = extraer_nombre_curso(curso["name"])
-            curso["fecha_matricula"] = fechas_matricula.get(curso["id"])
+            matricula = matriculas.get(curso["id"], {})
+            curso["fecha_matricula"] = matricula.get("fecha_matricula")
+            curso["estado_matricula"] = traducir_matricula(matricula.get("estado"))
+            curso["fecha_estado"] = matricula.get("fecha_estado")
             # start_at/end_at del término vienen en el propio curso; el CSV es
             # más fiable (fechas de clases reales), así que tiene prioridad.
             curso["term_inicio"] = _a_fecha_local(term.get("start_at"))
@@ -318,29 +397,80 @@ class HistorialUsuarioManager:
                     curso["term_fin"] = periodo.fin_clases.to_pydatetime()
         return cursos
 
-    def _obtener_fechas_matricula(self, student_id: int, solo_activos: bool = True) -> Dict[int, datetime]:
-        """El endpoint users/:id/courses no expone la fecha de matrícula
-        (su include[] no admite "enrollments"); hay que pedirla aparte vía
-        /enrollments, que es lo que Canvas muestra como "Creado" en la
-        página de People de cada curso. Si el estudiante quedó matriculado
-        más de una vez en el mismo curso, se toma la matrícula más antigua."""
-        params: Dict = {"per_page": 100}
-        if solo_activos:
-            params["state[]"] = ["active"]
+    def _obtener_matriculas(self, student_id: int, alcance: str) -> Dict[int, Dict]:
+        """Estado y fecha de la matrícula del estudiante en cada curso.
+
+        El endpoint users/:id/courses no expone la fecha de matrícula (su
+        include[] no admite "enrollments") ni los estados distintos de
+        "active"; hay que pedirlos aparte vía /enrollments, que es lo que
+        Canvas muestra como "Creado" en la página de People de cada curso.
+        Si el estudiante quedó matriculado más de una vez en el mismo curso,
+        manda el estado más vigente (PRIORIDAD_MATRICULA) y, dentro de ese
+        estado, la matrícula más antigua."""
         matriculas = self.client.paginate(
             f"users/{student_id}/enrollments",
-            params=params,
-            operation=f"Matrículas del usuario {student_id}",
+            params={"state[]": ESTADOS_POR_ALCANCE[alcance], "per_page": 100},
+            operation=f"Matrículas del usuario {student_id} ({ALCANCE_LABELS[alcance]})",
         )
-        fechas: Dict[int, datetime] = {}
+
+        por_curso: Dict[int, Dict] = {}
         for matricula in matriculas:
             course_id = matricula.get("course_id")
-            creado = _a_fecha_local(matricula.get("created_at"))
-            if course_id is None or creado is None:
+            estado = matricula.get("enrollment_state")
+            if course_id is None or estado not in PRIORIDAD_MATRICULA:
                 continue
-            if course_id not in fechas or creado < fechas[course_id]:
-                fechas[course_id] = creado
-        return fechas
+
+            creado = _a_fecha_local(matricula.get("created_at"))
+            cambiado = (_a_fecha_local(matricula.get("updated_at"))
+                        if estado in ESTADOS_CON_FECHA_CAMBIO else None)
+            actual = por_curso.get(course_id)
+
+            if actual is None or (PRIORIDAD_MATRICULA.index(estado)
+                                  < PRIORIDAD_MATRICULA.index(actual["estado"])):
+                por_curso[course_id] = {
+                    "estado": estado,
+                    "fecha_matricula": creado,
+                    "fecha_estado": cambiado,
+                    "sis_course_id": matricula.get("sis_course_id"),
+                }
+                continue
+
+            if actual["estado"] == estado:
+                if creado and (actual["fecha_matricula"] is None
+                               or creado < actual["fecha_matricula"]):
+                    actual["fecha_matricula"] = creado
+                if cambiado and (actual["fecha_estado"] is None
+                                 or cambiado > actual["fecha_estado"]):
+                    actual["fecha_estado"] = cambiado
+        return por_curso
+
+    def _hidratar_cursos(self, course_ids: List[int], matriculas: Dict[int, Dict]) -> List[Dict]:
+        """Trae los datos (nombre, término, SIS_ID) de los cursos que solo
+        conocemos por el enrollment. Si el curso en sí fue eliminado de
+        Canvas, se arma una ficha mínima con el SIS_ID que trae el propio
+        enrollment para no perder la fila del informe."""
+        def _traer(course_id: int) -> Dict:
+            curso = self.client.get(
+                f"courses/{course_id}",
+                params={"include[]": ["term"]},
+                operation=f"Curso {course_id} (matrícula no activa)",
+            )
+            if curso:
+                return curso
+            sis_id = (matriculas.get(course_id) or {}).get("sis_course_id")
+            return {
+                "id": course_id,
+                "name": f"(curso {course_id} no accesible)",
+                "sis_course_id": sis_id,
+                "term": None,
+            }
+
+        cursos: List[Dict] = []
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+            futuros = [executor.submit(_traer, cid) for cid in course_ids]
+            for futuro in as_completed(futuros):
+                cursos.append(futuro.result())
+        return cursos
 
     # ── Historial de páginas (page views) ───────────────────────────────
 
@@ -397,6 +527,7 @@ class HistorialUsuarioManager:
                 "curso_id": curso_id,
                 "curso_nombre": curso["name"],
                 "curso_sis_id": curso.get("sis_course_id") or "",
+                "estado_matricula": curso.get("estado_matricula", ""),
                 "pagina_visitada": pagina_visitada,
                 "actividad_nombre": resolver_nombre_actividad(pv, lookup_actividades),
                 "fecha_hora": _a_fecha_local(pv.get("created_at")),
@@ -455,13 +586,48 @@ class HistorialUsuarioManager:
         self._cache_foros.set(course_id, foros)
         return foros
 
-    def obtener_submissions_estudiante(self, course_id: int, student_id: int) -> Dict[int, Dict]:
-        submissions = self.client.paginate(
-            f"courses/{course_id}/students/submissions",
-            params={"student_ids[]": student_id, "include[]": ["submission_comments"], "per_page": 100},
-            operation=f"Submissions usuario {student_id} en curso {course_id}",
-        )
+    def obtener_submissions_estudiante(self, course_id: int, student_id: int,
+                                        actividades: List[Dict]) -> Optional[Dict[int, Dict]]:
+        """Entregas del estudiante en un curso, o None si Canvas no las
+        expone. Con la matrícula eliminada los endpoints de submissions
+        responden 403/404: no es que el estudiante no haya entregado, es que
+        la API no las expone. Se devuelve None para que el informe lo diga
+        explícitamente en vez de reportar un 0/0 que se leería como
+        "no entregó nada"."""
+        try:
+            submissions = list(self.client.paginate(
+                f"courses/{course_id}/students/submissions",
+                params={"student_ids[]": student_id, "include[]": ["submission_comments"],
+                        "per_page": 100},
+                operation=f"Submissions usuario {student_id} en curso {course_id}",
+            ))
+        except CanvasAPIError:
+            return self._submissions_por_actividad(course_id, student_id, actividades)
         return {s["assignment_id"]: s for s in submissions}
+
+    def _submissions_por_actividad(self, course_id: int, student_id: int,
+                                    actividades: List[Dict]) -> Optional[Dict[int, Dict]]:
+        """Respaldo del endpoint masivo: pide la entrega actividad por
+        actividad. Si ni la primera se puede leer, se abandona de inmediato
+        (no tiene sentido gastar una petición por actividad cuando el curso
+        entero está cerrado para este estudiante). Si el curso no tiene
+        actividades no hay nada que comprobar: se mantiene el "no se pudo
+        leer" del endpoint masivo."""
+        if not actividades:
+            return None
+        submissions: Dict[int, Dict] = {}
+        for act in actividades:
+            sub = self.client.get(
+                f"courses/{course_id}/assignments/{act['id']}/submissions/{student_id}",
+                params={"include[]": ["submission_comments"]},
+                operation=f"Entrega {act['id']} del usuario {student_id} (curso {course_id})",
+            )
+            if sub is None:
+                if not submissions:
+                    return None
+                continue
+            submissions[act["id"]] = sub
+        return submissions
 
     def preparar_curso(self, curso: Dict, student_id: int) -> Dict:
         """Trae actividades + foros + submissions de UN curso (una sola vez) y
@@ -471,7 +637,9 @@ class HistorialUsuarioManager:
         actividades = [a for a in self.obtener_actividades_curso(course_id)
                        if not es_actividad_excluida(a.get("name"))]
         foros = self.obtener_foros_curso(course_id)
-        submissions_map = self.obtener_submissions_estudiante(course_id, student_id)
+        submissions_map = self.obtener_submissions_estudiante(course_id, student_id, actividades)
+        datos_accesibles = submissions_map is not None
+        submissions_map = submissions_map or {}
 
         lookup: Dict[tuple, str] = {}
         for act in actividades:
@@ -498,8 +666,10 @@ class HistorialUsuarioManager:
             # Se consulta siempre el endpoint canónico de overrides (no el
             # campo "overrides" embebido en /assignments, que puede venir
             # incompleto y es justamente la causa de que una ampliación no
-            # se reflejara en el reporte).
-            override = self.obtener_override_estudiante(course_id, act["id"], student_id)
+            # se reflejara en el reporte). Si no hay acceso a las entregas
+            # tampoco hay ampliación que mostrar, y se ahorra la consulta.
+            override = (self.obtener_override_estudiante(course_id, act["id"], student_id)
+                        if datos_accesibles else None)
             fechas_override = resolver_fechas_override(override)
 
             filas_actividades.append({
@@ -507,6 +677,7 @@ class HistorialUsuarioManager:
                 "curso_id": course_id,
                 "curso_nombre": curso["name"],
                 "curso_sis_id": curso.get("sis_course_id") or "",
+                "estado_matricula": curso.get("estado_matricula", ""),
                 "actividad_id": act["id"],
                 "actividad_nombre": act.get("name"),
                 "fecha_apertura": _a_fecha_local(fechas_generales["unlock_at"]),
@@ -517,18 +688,24 @@ class HistorialUsuarioManager:
                     if fechas_override else None
                 ),
                 "fecha_entrega": _a_fecha_local(sub.get("submitted_at")),
-                "estado": traducir_estado(sub.get("workflow_state", "unsubmitted")),
+                "estado": (traducir_estado(sub.get("workflow_state", "unsubmitted"))
+                           if datos_accesibles else ESTADO_SIN_ACCESO),
                 "puntaje_obtenido": score,
                 "puntaje_maximo": puntos_max,
                 "porcentaje": porcentaje,
                 "comentarios": consolidar_comentarios(sub.get("submission_comments")),
             })
 
-        return {"lookup": lookup, "filas_actividades": filas_actividades}
+        return {
+            "lookup": lookup,
+            "filas_actividades": filas_actividades,
+            "datos_accesibles": datos_accesibles,
+        }
 
     def procesar_cursos_paralelo(self, cursos: List[Dict], student_id: int) -> Dict:
         lookup_global: Dict[tuple, str] = {}
         filas_actividades: List[Dict] = []
+        cursos_sin_datos: set = set()
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
             futuros = {
                 executor.submit(self.preparar_curso, curso, student_id): curso
@@ -541,27 +718,39 @@ class HistorialUsuarioManager:
                     resultado = futuro.result()
                     lookup_global.update(resultado["lookup"])
                     filas_actividades.extend(resultado["filas_actividades"])
-                    tqdm.write(Fore.GREEN + f"  ✅ {curso['name']} — actividades procesadas")
+                    if resultado["datos_accesibles"]:
+                        tqdm.write(Fore.GREEN + f"  ✅ {curso['name']} — actividades procesadas")
+                    else:
+                        cursos_sin_datos.add(curso["id"])
+                        tqdm.write(Fore.YELLOW + f"  ⚠️  {curso['name']} — Canvas no expone las entregas "
+                                                 f"(matrícula {curso.get('estado_matricula', '')}); "
+                                                 "se listan las actividades del curso sin calificación")
                 except Exception as e:
                     tqdm.write(Fore.RED + f"  ❌ {curso['name']}: error procesando actividades — {e}")
             barra.close()
-        return {"lookup": lookup_global, "filas_actividades": filas_actividades}
+        return {
+            "lookup": lookup_global,
+            "filas_actividades": filas_actividades,
+            "cursos_sin_datos": cursos_sin_datos,
+        }
 
 
 # ── Selección interactiva de cursos ─────────────────────────────────────
 
-def preguntar_alcance_cursos() -> bool:
-    """Pregunta si se quieren cursos activos o el historial completo.
-    Devuelve True (solo activos) o False (todos)."""
-    print("\n📚 ¿Qué cursos deseas incluir en el reporte?")
+def preguntar_alcance_cursos() -> str:
+    """Primera de las dos preguntas del flujo: QUÉ matrículas incluir.
+    Devuelve uno de los ALCANCE_*. La segunda pregunta (CUÁLES periodos) la
+    hace seleccionar_periodos, y solo tiene sentido si aquí no se eligió
+    quedarse con las matrículas activas."""
+    print("\n📚 ¿Qué matrículas deseas incluir en el reporte?")
     print("  1. Solo cursos activos (matrícula actual)")
     print("  2. Historial completo (todos los períodos)")
+    print("  3. Panorama completo (historial + matrículas inactivas y eliminadas)")
+    opciones = {"1": ALCANCE_ACTIVOS, "2": ALCANCE_HISTORICO, "3": ALCANCE_COMPLETO}
     while True:
-        opcion = input("Selecciona (1/2): ").strip()
-        if opcion == "1":
-            return True
-        if opcion == "2":
-            return False
+        opcion = input("Selecciona (1/2/3): ").strip()
+        if opcion in opciones:
+            return opciones[opcion]
         print(Fore.RED + "❌ Opción inválida.")
 
 
@@ -595,9 +784,10 @@ def agrupar_por_periodo(cursos: List[Dict]) -> List[tuple]:
 
 
 def seleccionar_periodos(cursos: List[Dict]) -> List[Dict]:
-    """Con historial completo, permite acotar a uno o varios periodos antes de
-    listar los cursos: un estudiante antiguo puede tener decenas de cursos
-    repartidos en años, y listarlos todos de golpe es inmanejable."""
+    """Segunda pregunta del flujo: CUÁLES periodos. Solo se hace cuando el
+    alcance elegido va más allá de las matrículas activas y hay más de un
+    periodo: un estudiante antiguo puede tener decenas de cursos repartidos
+    en años, y listarlos todos de golpe es inmanejable."""
     grupos = agrupar_por_periodo(cursos)
     if len(grupos) <= 1:
         return cursos
@@ -629,10 +819,10 @@ def seleccionar_periodos(cursos: List[Dict]) -> List[Dict]:
     return seleccionados
 
 
-def seleccionar_cursos(cursos: List[Dict], solo_activos: bool = True) -> List[Dict]:
+def seleccionar_cursos(cursos: List[Dict], alcance: str = ALCANCE_ACTIVOS) -> List[Dict]:
     grupos = agrupar_por_periodo(cursos)
 
-    encabezado = "CURSOS ACTIVOS" if solo_activos else "CURSOS EN EL HISTORIAL"
+    encabezado = "CURSOS ACTIVOS" if alcance == ALCANCE_ACTIVOS else "CURSOS EN EL HISTORIAL"
     print(f"\n📚 {encabezado} ({len(cursos)}):")
     print("=" * 60)
     idx = 1
@@ -641,7 +831,11 @@ def seleccionar_cursos(cursos: List[Dict], solo_activos: bool = True) -> List[Di
         print(f"\n📅 {termino}")
         print("-" * 60)
         for curso in cursos_periodo:
-            print(f"{idx}. {curso['name']}  (ID: {curso['id']})")
+            # La matrícula activa es el caso normal: solo se marca cuando el
+            # estado es otro, para que salte a la vista.
+            estado = curso.get("estado_matricula", "")
+            marca = "" if estado in ("", MATRICULA_LABELS["active"]) else f"  [{estado}]"
+            print(f"{idx}. {curso['name']}  (ID: {curso['id']}){marca}")
             cursos_numerados.append(curso)
             idx += 1
 
@@ -766,7 +960,9 @@ def _fmt_num(n: float) -> str:
     return str(int(n)) if float(n).is_integer() else f"{n:.1f}"
 
 
-def construir_resumen(cursos: List[Dict], filas_acceso: List[Dict], filas_actividades: List[Dict]) -> List[Dict]:
+def construir_resumen(cursos: List[Dict], filas_acceso: List[Dict], filas_actividades: List[Dict],
+                      cursos_sin_datos: Optional[set] = None) -> List[Dict]:
+    cursos_sin_datos = cursos_sin_datos or set()
     resumen = []
     # Se recorre en el mismo orden cronológico del menú (periodo más reciente
     # primero) para que el Resumen del .xlsx se lea igual que en pantalla.
@@ -779,20 +975,31 @@ def construir_resumen(cursos: List[Dict], filas_acceso: List[Dict], filas_activi
         ultima_conexion = max(
             (f["fecha_hora"] for f in visitas_curso if f["fecha_hora"]), default=None
         )
-        sin_entregar = sum(1 for a in actividades_curso if a["estado"] == ESTADO_LABELS["unsubmitted"])
 
-        # "Calificación obtenida/máxima": suma de puntos obtenidos (las
-        # actividades sin entregar cuentan como 0) sobre el total posible.
-        total_obtenido = sum(a["puntaje_obtenido"] or 0 for a in actividades_curso)
-        total_maximo = sum(a["puntaje_maximo"] or 0 for a in actividades_curso)
-        calificacion_total = f"{_fmt_num(total_obtenido)}/{_fmt_num(total_maximo)}"
+        if course_id in cursos_sin_datos:
+            # Canvas no expone las entregas de este estudiante en este curso
+            # (matrícula eliminada): se sabe cuántas actividades tiene el
+            # curso, pero no qué entregó. Poner 0/0 sería afirmar que no
+            # entregó nada, que es distinto de "no se puede saber".
+            sin_entregar = SIN_DATOS
+            calificacion_total = SIN_DATOS
+        else:
+            sin_entregar = sum(1 for a in actividades_curso
+                               if a["estado"] == ESTADO_LABELS["unsubmitted"])
+            # "Calificación obtenida/máxima": suma de puntos obtenidos (las
+            # actividades sin entregar cuentan como 0) sobre el total posible.
+            total_obtenido = sum(a["puntaje_obtenido"] or 0 for a in actividades_curso)
+            total_maximo = sum(a["puntaje_maximo"] or 0 for a in actividades_curso)
+            calificacion_total = f"{_fmt_num(total_obtenido)}/{_fmt_num(total_maximo)}"
 
         resumen.append({
             "periodo": curso.get("term_name", ""),
             "curso_id": course_id,
             "curso_nombre": curso["name"],
             "curso_sis_id": curso.get("sis_course_id") or "",
+            "estado_matricula": curso.get("estado_matricula", ""),
             "fecha_matricula": curso.get("fecha_matricula"),
+            "fecha_estado": curso.get("fecha_estado"),
             "ultima_conexion": ultima_conexion,
             "total_actividades": len(actividades_curso),
             "actividades_sin_entregar": sin_entregar,
@@ -863,8 +1070,14 @@ def construir_comparativo(resumen: List[Dict]) -> List[Dict]:
 
     comparativo = []
     for periodo, filas in por_periodo.items():
+        # Los cursos cuya calificación Canvas no expone (matrícula eliminada)
+        # quedan fuera de los acumulados: sumarlos como 0 hundiría el % del
+        # periodo como si el estudiante no hubiera entregado nada. Se cuentan
+        # aparte, en su propia columna, para que el vacío quede a la vista.
+        con_datos = [f for f in filas if f["calificacion_total"] != SIN_DATOS]
+
         obtenido = total = 0.0
-        for f in filas:
+        for f in con_datos:
             # calificacion_total viene ya formateada como "12/20".
             parte_obtenida, _, parte_maxima = (f["calificacion_total"] or "").partition("/")
             obtenido += float(parte_obtenida or 0)
@@ -875,9 +1088,10 @@ def construir_comparativo(resumen: List[Dict]) -> List[Dict]:
             "periodo": periodo,
             "total_cursos": len(filas),
             "total_actividades": sum(f["total_actividades"] for f in filas),
-            "actividades_sin_entregar": sum(f["actividades_sin_entregar"] for f in filas),
+            "actividades_sin_entregar": sum(f["actividades_sin_entregar"] for f in con_datos),
             "calificacion_total": f"{_fmt_num(obtenido)}/{_fmt_num(total)}",
             "porcentaje_periodo": round(obtenido / total * 100, 1) if total else None,
+            "cursos_sin_datos": len(filas) - len(con_datos),
             "ultima_conexion": max(conexiones) if conexiones else None,
         })
     return comparativo
@@ -950,21 +1164,23 @@ def ejecutar_consulta(manager: HistorialUsuarioManager) -> bool:
 
     print(Fore.GREEN + f"\n✅ Estudiante encontrado: {estudiante['name']} (Canvas ID: {estudiante['id']})")
 
-    solo_activos = preguntar_alcance_cursos()
-    label_alcance = "activos" if solo_activos else "históricos"
+    alcance = preguntar_alcance_cursos()
+    label_alcance = ALCANCE_LABELS[alcance]
     print(f"\n🔍 Obteniendo cursos {label_alcance}...")
-    cursos = manager.obtener_cursos(estudiante["id"], solo_activos=solo_activos)
+    cursos = manager.obtener_cursos(estudiante["id"], alcance=alcance)
     if not cursos:
         print(Fore.RED + f"❌ No se encontraron cursos {label_alcance} para este estudiante.")
         return False
 
-    if not solo_activos:
+    # Segunda pregunta. Con solo las matrículas activas no hay nada que
+    # acotar (es el periodo en curso), así que ni se plantea.
+    if alcance != ALCANCE_ACTIVOS:
         cursos = seleccionar_periodos(cursos)
         if not cursos:
             print(Fore.RED + "❌ No se seleccionaron periodos válidos.")
             return False
 
-    cursos_seleccionados = seleccionar_cursos(cursos, solo_activos=solo_activos)
+    cursos_seleccionados = seleccionar_cursos(cursos, alcance=alcance)
     if not cursos_seleccionados:
         print(Fore.RED + "❌ No se seleccionaron cursos válidos.")
         return False
@@ -977,7 +1193,12 @@ def ejecutar_consulta(manager: HistorialUsuarioManager) -> bool:
     resultado_cursos = manager.procesar_cursos_paralelo(cursos_seleccionados, estudiante["id"])
     filas_actividades = resultado_cursos["filas_actividades"]
     lookup_actividades = resultado_cursos["lookup"]
+    cursos_sin_datos = resultado_cursos["cursos_sin_datos"]
     print(Fore.GREEN + f"✅ {len(filas_actividades)} actividades procesadas en total.")
+    if cursos_sin_datos:
+        print(Fore.YELLOW + f"⚠️  {len(cursos_sin_datos)} curso(s) sin calificaciones accesibles: "
+                            "la matrícula fue eliminada y Canvas ya no expone las entregas. "
+                            "El historial de acceso de esos cursos sí se incluye.")
 
     titulo(f"📖 HISTORIAL DE ACCESO — {inicio_rango.date()} a {fin_rango.date()}")
     page_views = manager.obtener_page_views(estudiante["id"], inicio_rango, fin_rango)
@@ -986,7 +1207,8 @@ def ejecutar_consulta(manager: HistorialUsuarioManager) -> bool:
     filas_acceso = manager.filtrar_page_views_por_cursos(page_views, curso_por_id, lookup_actividades)
     print(Fore.GREEN + f"✅ {len(filas_acceso)} registros dentro de los cursos seleccionados.")
 
-    resumen = construir_resumen(cursos_seleccionados, filas_acceso, filas_actividades)
+    resumen = construir_resumen(cursos_seleccionados, filas_acceso, filas_actividades,
+                                cursos_sin_datos)
 
     titulo("📤 EXPORTANDO INFORME")
     nombre_archivo = exportar_reporte(resumen, filas_acceso, filas_actividades, sis_id)

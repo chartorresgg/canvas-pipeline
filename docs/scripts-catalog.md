@@ -154,15 +154,20 @@ Consulta el perfil de un usuario por su ID de Canvas (nombre, correo, login, zon
 
 ### `scripts/03_users/00_history_user/00_historial_usuario.py` `canvas_toolkit`
 
-Busca un estudiante por SIS_ID o PIDM y genera un reporte Excel completo de su historial en Canvas para los cursos activos de su período.
+Busca un estudiante por SIS_ID o PIDM y genera un reporte Excel de su historial en Canvas. Hace dos preguntas independientes: **qué matrículas** incluir (solo activas / el historial / el panorama completo con las inactivas y eliminadas) y, cuando hay más de un periodo, **cuáles periodos** interesan.
+
+Con la matrícula eliminada Canvas deja de exponer las entregas del estudiante (403/404 en los endpoints de submissions). En esos cursos el informe trae el curso, el estado y la fecha de la matrícula, las actividades y el historial de acceso, pero la calificación sale como `Sin datos` — que no es lo mismo que "no entregó", y por eso tampoco entra en los acumulados del comparativo.
 
 | | |
 |---|---|
 | **Entrada** | SIS_ID o PIDM del estudiante (ingresado interactivamente por consola) |
-| **Salida** | Excel con 3 pestañas en `data/03_users/`: |
-| | — **Resumen**: una fila por curso con última conexión, actividades y calificación |
-| | — **Historial_Acceso**: páginas visitadas (últimos 30/60 días) con fecha, hora e IP |
+| **Salida** | Excel en `data/03_users/`: |
+| | — **Resumen**: una fila por curso con periodo, estado de la matrícula, última conexión, actividades y calificación |
+| | — **Comparativo_Periodos**: acumulado por periodo (cursos, actividades, % logrado, cursos sin calificación accesible). Solo con más de un periodo |
+| | — **Historial_Acceso**: páginas visitadas en el rango elegido, con fecha, hora e IP |
 | | — **Actividades_Calificaciones**: puntaje obtenido vs máximo por actividad ponderada |
+| | — **Act_&lt;periodo&gt;**: el mismo detalle separado por periodo. Solo con más de un periodo |
+| **Ojo** | Canvas purga los page views pasado ~1 año: en periodos antiguos `Historial_Acceso` puede salir vacío aunque el estudiante sí haya entrado. Las calificaciones no tienen esa limitación |
 
 ---
 
