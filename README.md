@@ -140,6 +140,7 @@ save_excel(resultados, output_dir / "reporte.xlsx")
 | [docs/arquitectura-warehouse-explicada.md](docs/arquitectura-warehouse-explicada.md) | Qué es un pipeline y un warehouse, las cuatro capas y cómo encaja con los scripts existentes |
 | [docs/bitacora-2026-08-18-warehouse.md](docs/bitacora-2026-08-18-warehouse.md) | Bitácora de la sesión: decisiones, hallazgos, problemas corregidos y pendientes |
 | [docs/conversacion-2026-08-18-warehouse.md](docs/conversacion-2026-08-18-warehouse.md) | Transcripción completa de la sesión: el hilo de preguntas, decisiones y su porqué |
+| [docs/vision-y-arquitectura-objetivo.md](docs/vision-y-arquitectura-objetivo.md) | Visión: qué tipo de proyecto es, cómo se justifica, arquitectura objetivo y stack |
 
 
 ---
