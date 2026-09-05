@@ -198,14 +198,21 @@ class Matriculador:
         ) or []
         return matriculas[0] if matriculas else None
 
-    def entrar(self, course_id: int, sis: str = "") -> Tuple[Optional[dict], str]:
+    def entrar(self, course_id: int, sis: str = "",
+               forzar: bool = False) -> Tuple[Optional[dict], str]:
         """Matricula como Operador si hace falta.
 
         Devuelve (entrada del diario, motivo). La entrada es None cuando no se
         creó nada — porque ya estaba matriculado o porque es simulación — y en
         ese caso `salir` no tiene nada que retirar.
+
+        `forzar` salta el interruptor `activo` para las operaciones que no
+        funcionan sin matrícula: el token crea grupos sin estar matriculado,
+        pero BORRARLOS devuelve 403 (ver la tabla de permisos de arriba). No
+        salta ninguna otra salvaguarda: el diario, la comprobación de matrícula
+        previa y el retiro siguen igual.
         """
-        if not self.activo:
+        if not self.activo and not forzar:
             return None, "matrícula de Operador desactivada"
 
         previa = self.matricula_previa(course_id)

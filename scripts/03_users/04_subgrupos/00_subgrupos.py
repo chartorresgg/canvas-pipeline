@@ -10,8 +10,8 @@ de Canvas, y los subgrupos que viven dentro son groups:
               │     └── memberships: user_id, user_id, ...
               └── group "SUBGRUPOS 2"
 
-El script trabaja en dos fases, que son dos opciones distintas del menú (la
-opción 4 no toca nada: solo informa de quién falta, para los coordinadores):
+El script escribe en Canvas mediante cuatro operaciones, que son cuatro
+opciones distintas del menú (las demás solo leen e informan):
 
   1. CREAR      Crea la pestaña SUBGRUPOS y reparte a TODOS los estudiantes
                 matriculados en ese momento. Solo actúa si la pestaña no
@@ -19,18 +19,36 @@ opción 4 no toca nada: solo informa de quién falta, para los coordinadores):
                 duplicarla.
   2. DISTRIBUIR Toma a los estudiantes que se matricularon DESPUÉS y los
                 acomoda sin mover a nadie de su subgrupo actual.
+  3. RENOMBRAR  Lleva una pestaña que ya existe —la que armó el docente con
+                sus propios nombres— y sus grupos a la nomenclatura
+                SUBGRUPOS / SUBGRUPOS 1, 2, 3... CONSERVANDO la distribución:
+                los mismos grupos, la misma gente dentro, otro nombre. Es la
+                operación más barata (N+1 PUT, sin mover membresías) y la
+                única reversible, pero solo si se guardaron los nombres
+                originales: por eso también escribe un respaldo previo,
+                con el nombre viejo y el nuevo de cada subgrupo.
+  4. ELIMINAR   Borra pestañas enteras con sus grupos y sus membresías. Es la
+                ÚNICA operación irreversible del script, y la única que además
+                del respaldo exige una confirmación escrita; ver el bloque de
+                `ejecutar_borrado`.
 
 El reparto lo ejecutan los coordinadores de facultad, no este equipo, así que
-la opción 4 exporta el pendiente en el formato que ellos reciben: URL del
+la opción 6 exporta el pendiente en el formato que ellos reciben: URL del
 curso, NRC, código de materia, facultad y nombre del estudiante, con una hoja
 por facultad para reenviarlo sin filtrar a mano. La facultad sale de la
 columna FACULTAD del catálogo de asignaturas.
 
-La opción 5 arma el cuerpo del correo con el que se les envía ese informe: el
+La opción 7 arma el cuerpo del correo con el que se les envía ese informe: el
 texto es fijo y solo cambian el ingreso y la tabla de conteos. Se deja en un
 .html junto al Excel para abrirlo, copiarlo y pegarlo en Outlook con la tabla
 intacta. El script no envía correos: el "nuevo Outlook" no admite
 automatización, y el envío queda en manos de quien revisa el mensaje.
+
+Un curso puede tener VARIAS pestañas de grupos, y el estado las lee todas
+(ver `Pestana`). Las fases 1 y 2 solo miran la que se llama SUBGRUPOS —a la
+que el estado llama "canónica"—, mientras que renombrar, eliminar e informar
+trabajan sobre cualquiera: son justamente las pestañas ajenas las que hay que
+poder listar, estandarizar o quitar.
 
 Reglas de reparto (ver `repartir` y `planificar_distribucion`):
 
@@ -75,9 +93,16 @@ Se mantiene el ciclo de matriculación porque así se pidió y porque no estorba
 (verificado de punta a punta: alta con role_id 35, operación, baja con
 task=delete). Para desactivarlo basta poner MATRICULAR_OPERADOR = False.
 
-Consecuencia práctica: este script NO borra nada, así que una pestaña o un
-subgrupo creados por error hay que quitarlos aparte. Por eso la simulación no
-es un adorno: es la única oportunidad de ver el reparto antes de aplicarlo.
+Consecuencia práctica: crear y renombrar funcionan con o sin matrícula, pero
+BORRAR exige la de Operador (DELETE devuelve 403 sin ella). Por eso la opción
+de eliminar la fuerza con `entrar(..., forzar=True)` aunque MATRICULAR_OPERADOR
+esté en False: es la única operación que no puede prescindir de ella. Si aun
+matriculado siguiera dando 403, el permiso manage_groups_delete no está en el
+rol y hay que pedirlo; el informe de borrado lo dice con esas palabras.
+
+La simulación no es un adorno: para crear es la oportunidad de ver el reparto
+antes de aplicarlo, y para borrar es la de comprobar QUÉ pestañas entran en la
+lista antes de que desaparezcan.
 
 Cada curso se procesa así:
 
@@ -97,14 +122,35 @@ Dos salvaguardas que no son opcionales:
     red deja al usuario matriculado en decenas de cursos sin rastro de
     cuáles.
 
-Los cursos se eligen por PERIODO (contra data/00_terms/terms_power_bi.csv,
-igual que 03_informe_actividades.py) y por ASIGNATURA (contra
-data/00_asignaturas/asignaturas_subgrupos.xlsx, hoja 'asignaturas_subgrupos';
-se admite el .csv heredado). Un código de asignatura como
-IPA-51176 selecciona todos los cursos del periodo cuyo sis_course_id sea
-IPA-51176-<INGRESO>-<NRC>: cada NRC es un curso independiente en Canvas y
-lleva su propia pestaña con su propia numeración desde 1. Las aulas máster
-(sis_course_id sin NRC, como IPA-51176-000000) quedan fuera por construcción.
+Los cursos se eligen por una de tres vías (opción 7 del menú), y lo que venga
+después —leer, planificar, escribir, informar— no distingue de cuál salieron:
+
+  a) POR CATÁLOGO. Por PERIODO (contra data/00_terms/terms_power_bi.csv,
+     igual que 03_informe_actividades.py) y por ASIGNATURA (contra
+     data/00_asignaturas/asignaturas_subgrupos.xlsx, hoja
+     'asignaturas_subgrupos'; se admite el .csv heredado). Un código de
+     asignatura como IPA-51176 selecciona todos los cursos del periodo cuyo
+     sis_course_id sea IPA-51176-<INGRESO>-<NRC>: cada NRC es un curso
+     independiente en Canvas y lleva su propia pestaña con su propia
+     numeración desde 1. Las aulas máster (sis_course_id sin NRC, como
+     IPA-51176-000000) quedan fuera por construcción.
+
+  b) POR ID DE CURSO, pegando los ID separados por coma. Es el número que
+     sale en la URL (.../courses/96855/...) y también se acepta la URL
+     entera, que es lo que se copia del navegador.
+
+  c) DESDE UN ARCHIVO CON ID SIS (.xlsx o .csv), una fila por curso. La
+     columna se reconoce como ID_SIS, SIS_ID, sis_course_id o CANVAS, y si
+     no hay encabezado se toma la primera columna.
+
+Las vías (b) y (c) existen para el encargo suelto —"crea los subgrupos en
+estos tres cursos"— que no pasa por el catálogo de asignaturas: un curso
+pedido a mano no tiene por qué estar en él. Ninguna de las dos pregunta el
+periodo: se toma del enrollment_term_id que devuelve Canvas para cada curso
+(en (c) además va dentro del propio ID SIS), y se traduce a su INGRESO
+contra el CSV de periodos solo para que los informes salgan con la etiqueta
+legible. Un ID que no resuelve se avisa y se descarta; los demás siguen, que
+es lo contrario de perder nueve cursos buenos por un dígito de más.
 
 Cada corrida escribe un Excel consolidado en data/03_users/subgrupos/.
 """
@@ -137,7 +183,7 @@ from canvas_toolkit.asignaturas import (
     nrc_de,
 )
 from canvas_toolkit.cli import (
-    Seleccion, confirmar, preguntar_modo, seleccionar_cursos,
+    Seleccion, confirmar, preguntar_modo, seleccionar_cursos_libre,
 )
 from canvas_toolkit.operador import (
     DiarioMatriculas, Matriculador,
@@ -319,15 +365,105 @@ def _trocear(estudiantes: Sequence[dict], tamanos: Sequence[int]) -> List[List[d
 # ── Lectura del estado de un curso ───────────────────────────────────────────
 
 @dataclass
+class Pestana:
+    """Una pestaña de grupos del curso (group_category) con su contenido.
+
+    El script nació mirando solo la pestaña llamada SUBGRUPOS, porque es la
+    única que crea. Pero borrar, renombrar e informar necesitan ver las demás:
+    un curso puede traer 'Grupos de trabajo' de un docente, o dos pestañas
+    duplicadas de un intento anterior, y esas son justamente las que hay que
+    poder listar.
+    """
+    categoria: dict
+    grupos: List[dict] = field(default_factory=list)
+    # group_id -> estudiantes que lo integran, ya cruzados con la matrícula
+    miembros: Dict[int, List[dict]] = field(default_factory=dict)
+
+    @property
+    def id(self) -> int:
+        return int(self.categoria["id"])
+
+    @property
+    def nombre(self) -> str:
+        return str(self.categoria.get("name") or "")
+
+    @property
+    def es_canonica(self) -> bool:
+        """Si es LA pestaña que este script gestiona (se llama SUBGRUPOS)."""
+        return self.nombre.strip().upper() == NOMBRE_CATEGORIA
+
+    @property
+    def integrantes(self) -> int:
+        return sum(len(m) for m in self.miembros.values())
+
+    @property
+    def ya_es_estandar(self) -> bool:
+        """Si la pestaña y todos sus grupos ya cumplen la nomenclatura.
+
+        Sirve para no gastar llamadas renombrando lo que ya está bien: se
+        exige el nombre exacto, incluido el orden, porque 'SUBGRUPOS 2' en la
+        primera posición sí hay que corregirlo.
+        """
+        if self.nombre != NOMBRE_CATEGORIA:
+            return False
+        esperados = [f"{PREFIJO_GRUPO} {i}" for i in range(1, len(self.grupos) + 1)]
+        return [str(g.get("name") or "") for g in self.grupos] == esperados
+
+
+@dataclass
 class EstadoCurso:
     """Foto del curso antes de tocar nada."""
     periodo: PeriodoSeleccionado
     curso: dict
     estudiantes: List[dict] = field(default_factory=list)
-    categoria: Optional[dict] = None
-    grupos: List[dict] = field(default_factory=list)
-    # group_id -> estudiantes que lo integran, ya cruzados con la matrícula
-    miembros: Dict[int, List[dict]] = field(default_factory=dict)
+    # TODAS las pestañas de grupos del curso, en el orden que las da Canvas.
+    pestanas: List[Pestana] = field(default_factory=list)
+
+    @classmethod
+    def con_pestana_canonica(cls, periodo, curso: dict, estudiantes: List[dict],
+                             categoria: Optional[dict] = None,
+                             grupos: Optional[List[dict]] = None,
+                             miembros: Optional[Dict[int, List[dict]]] = None
+                             ) -> "EstadoCurso":
+        """Un estado con una sola pestaña, la SUBGRUPOS. Para las pruebas y
+        para cualquier código que solo se ocupe de la pestaña canónica."""
+        estado = cls(periodo=periodo, curso=curso, estudiantes=list(estudiantes))
+        if categoria is not None:
+            estado.pestanas.append(Pestana(categoria=categoria,
+                                           grupos=list(grupos or []),
+                                           miembros=dict(miembros or {})))
+        return estado
+
+    @property
+    def canonica(self) -> Optional[Pestana]:
+        """La pestaña SUBGRUPOS, que es la que gestionan las fases 1 y 2.
+
+        Si hubiera más de una con ese nombre (Canvas lo permite) se toma la
+        primera: es lo que hacía el código anterior, y las opciones que
+        pueden dejar el curso así ya avisan por su cuenta.
+        """
+        return next((p for p in self.pestanas if p.es_canonica), None)
+
+    @property
+    def categoria(self) -> Optional[dict]:
+        """La pestaña SUBGRUPOS cruda, como la devuelve Canvas.
+
+        Se conserva como propiedad —y no como campo— para que las fases 1 y 2
+        y sus informes sigan leyéndose igual que antes de que el estado
+        guardara todas las pestañas.
+        """
+        pestana = self.canonica
+        return pestana.categoria if pestana else None
+
+    @property
+    def grupos(self) -> List[dict]:
+        pestana = self.canonica
+        return pestana.grupos if pestana else []
+
+    @property
+    def miembros(self) -> Dict[int, List[dict]]:
+        pestana = self.canonica
+        return pestana.miembros if pestana else {}
 
     @property
     def course_id(self) -> int:
@@ -396,35 +532,38 @@ def leer_estado(client: CanvasClient, periodo: PeriodoSeleccionado,
         f"courses/{course_id}/group_categories", params={"per_page": 100},
         operation=f"Listar pestañas de grupos del curso {course_id}",
     ))
-    for categoria in categorias:
-        if str(categoria.get("name") or "").strip().upper() == NOMBRE_CATEGORIA:
-            estado.categoria = categoria
-            break
 
-    if estado.categoria is None:
-        return estado
-
-    cat_id = estado.categoria["id"]
-    # Se ordenan por su número y no por el nombre: alfabéticamente,
-    # "SUBGRUPOS 10" va antes que "SUBGRUPOS 2" y el informe saldría
-    # desordenado. Los que no sigan la convención van al final.
-    estado.grupos = sorted(
-        client.paginate(f"group_categories/{cat_id}/groups", params={"per_page": 100},
-                        operation=f"Listar subgrupos de la pestaña {cat_id}"),
-        key=lambda g: (numero_de_grupo(g.get("name", "")) or 10 ** 6, str(g.get("name", ""))),
-    )
-
-    # Se piden los integrantes reales de cada subgrupo en vez de fiarse de
-    # members_count: ese contador incluye a cualquiera que esté en el grupo
-    # (incluidos docentes añadidos a mano) y no dice QUIÉN está, que es lo que
-    # necesita el informe.
+    # Se leen TODAS las pestañas, no solo la llamada SUBGRUPOS: borrar,
+    # renombrar e informar trabajan sobre las que ya existían en el curso.
+    # Cuesta una llamada por subgrupo ajeno, y a cambio el estado sirve para
+    # las cinco operaciones en vez de para dos.
     por_id = {e["id"]: e for e in estado.estudiantes}
-    for grupo in estado.grupos:
-        integrantes = list(client.paginate(
-            f"groups/{grupo['id']}/users", params={"per_page": 100},
-            operation=f"Listar integrantes del subgrupo {grupo['id']}",
-        ))
-        estado.miembros[int(grupo["id"])] = [por_id.get(u["id"], u) for u in integrantes]
+    for categoria in categorias:
+        pestana = Pestana(categoria=categoria)
+        cat_id = categoria["id"]
+        # Se ordenan por su número y no por el nombre: alfabéticamente,
+        # "SUBGRUPOS 10" va antes que "SUBGRUPOS 2" y el informe saldría
+        # desordenado. Los que no sigan la convención van al final, en el
+        # orden que los dio Canvas: para una pestaña ajena ese es el orden
+        # que ve el docente, y es el que hay que conservar al renombrar.
+        pestana.grupos = sorted(
+            client.paginate(f"group_categories/{cat_id}/groups", params={"per_page": 100},
+                            operation=f"Listar subgrupos de la pestaña {cat_id}"),
+            key=lambda g: (numero_de_grupo(g.get("name", "")) or 10 ** 6,),
+        )
+
+        # Se piden los integrantes reales de cada subgrupo en vez de fiarse de
+        # members_count: ese contador incluye a cualquiera que esté en el grupo
+        # (incluidos docentes añadidos a mano) y no dice QUIÉN está, que es lo que
+        # necesita el informe.
+        for grupo in pestana.grupos:
+            integrantes = list(client.paginate(
+                f"groups/{grupo['id']}/users", params={"per_page": 100},
+                operation=f"Listar integrantes del subgrupo {grupo['id']}",
+            ))
+            pestana.miembros[int(grupo["id"])] = [por_id.get(u["id"], u) for u in integrantes]
+
+        estado.pestanas.append(pestana)
 
     return estado
 
@@ -652,6 +791,233 @@ def _asignar(client: CanvasClient, resultado: ResultadoCurso, estado: EstadoCurs
         resultado.asignaciones.append(fila)
 
 
+# ── Renombrar una pestaña al estándar ────────────────────────────────────────
+#
+# Un curso puede traer sus grupos de trabajo ya armados por el docente, con
+# la pestaña llamada "Grupos de trabajo" y los grupos "Equipo A", "Equipo B".
+# La distribución de estudiantes está bien; lo que no encaja es el nombre.
+#
+# Renombrar es la operación más barata y más segura de este script: son N+1
+# llamadas PUT, no mueve a ningún estudiante y se puede deshacer volviendo a
+# renombrar. Además PUT group_categories/{id} funciona SIN matrícula (está
+# medido en la cabecera de este archivo), así que ni siquiera abre la ventana
+# de Operador cuando el ciclo está desactivado.
+
+
+@dataclass
+class PlanRenombrado:
+    """Los renombrados a aplicar en una pestaña."""
+    estado: EstadoCurso
+    pestana: Optional[Pestana] = None
+    nombre_pestana: str = ""              # "" = la pestaña ya se llama bien
+    # (grupo, nombre nuevo) solo para los que cambian
+    grupos: List[Tuple[dict, str]] = field(default_factory=list)
+    omitido: str = ""
+
+    @property
+    def hay_trabajo(self) -> bool:
+        return bool(self.nombre_pestana or self.grupos)
+
+
+@dataclass
+class ResultadoRenombrado:
+    """Lo que se renombró en un curso."""
+    plan: PlanRenombrado
+    pestana_renombrada: bool = False
+    grupos_renombrados: int = 0
+    cambios: List[dict] = field(default_factory=list)
+    errores: List[str] = field(default_factory=list)
+    nota_matricula: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return not self.errores
+
+
+def planificar_renombrado(estado: EstadoCurso, pestana: Pestana) -> PlanRenombrado:
+    """Lleva una pestaña y sus grupos a SUBGRUPOS / SUBGRUPOS 1, 2, 3...
+
+    Conserva la distribución tal cual: el orden de los grupos es el que ya
+    tenían, así que quien estaba junto sigue junto y solo cambia la etiqueta.
+    Los grupos vacíos cuentan y se numeran igual, porque son parte de la
+    distribución que el docente armó.
+    """
+    if pestana.ya_es_estandar:
+        return PlanRenombrado(estado=estado, pestana=pestana,
+                              omitido="la pestaña y sus subgrupos ya usan la nomenclatura")
+
+    # Renombrar una pestaña a SUBGRUPOS cuando ya hay otra con ese nombre
+    # dejaría el curso con dos, y ni la fase 1 ni la 2 sabrían cuál es la
+    # buena: la fase 1 la daría por existente y la 2 repartiría sobre la que
+    # Canvas devuelva primero. Es preferible no tocarlo y decirlo.
+    otra = next((p for p in estado.pestanas
+                 if p.es_canonica and p.id != pestana.id), None)
+    if otra is not None:
+        return PlanRenombrado(estado=estado, pestana=pestana, omitido=(
+            f"el curso ya tiene otra pestaña {NOMBRE_CATEGORIA} "
+            f"(id {otra.id}); renombrar esta dejaría dos y las opciones 1 y 2 "
+            "no sabrían cuál usar"))
+
+    nombre_pestana = "" if pestana.nombre == NOMBRE_CATEGORIA else NOMBRE_CATEGORIA
+    grupos = []
+    for numero, grupo in enumerate(pestana.grupos, start=1):
+        esperado = f"{PREFIJO_GRUPO} {numero}"
+        if str(grupo.get("name") or "") != esperado:
+            grupos.append((grupo, esperado))
+
+    return PlanRenombrado(estado=estado, pestana=pestana,
+                          nombre_pestana=nombre_pestana, grupos=grupos)
+
+
+def ejecutar_renombrado(client: CanvasClient, matriculador: Matriculador,
+                        plan: PlanRenombrado) -> ResultadoRenombrado:
+    """Aplica un plan de renombrado. La pestaña primero, luego los grupos."""
+    resultado = ResultadoRenombrado(plan=plan)
+    if not plan.hay_trabajo:
+        return resultado
+
+    estado, pestana = plan.estado, plan.pestana
+    if matriculador.dry_run:
+        resultado.nota_matricula = "simulación: no se matricula ni se escribe"
+        resultado.pestana_renombrada = bool(plan.nombre_pestana)
+        resultado.grupos_renombrados = len(plan.grupos)
+        return resultado
+
+    try:
+        entrada, resultado.nota_matricula = matriculador.entrar(
+            estado.course_id, estado.sis)
+    except Exception as e:
+        resultado.errores.append(f"No se pudo matricular como Operador: {e}")
+        return resultado
+
+    try:
+        if plan.nombre_pestana:
+            _, error = _escribir(
+                client, "PUT", f"group_categories/{pestana.id}",
+                {"name": plan.nombre_pestana},
+                f"Renombrar la pestaña '{pestana.nombre}'")
+            if error:
+                # Si la pestaña no se pudo renombrar se sigue con los grupos:
+                # dejarlos a medias sería peor que dejar solo el título mal, y
+                # el informe recoge las dos cosas por separado.
+                resultado.errores.append(error)
+            else:
+                resultado.pestana_renombrada = True
+
+        for grupo, nombre_nuevo in plan.grupos:
+            _, error = _escribir(
+                client, "PUT", f"groups/{grupo['id']}", {"name": nombre_nuevo},
+                f"Renombrar el subgrupo '{grupo.get('name')}' a '{nombre_nuevo}'")
+            if error:
+                resultado.errores.append(error)
+                continue
+            resultado.grupos_renombrados += 1
+            resultado.cambios.append({
+                "Periodo": estado.periodo.etiqueta,
+                "Curso_ID": estado.course_id,
+                "Curso_SIS_ID": estado.sis,
+                "Curso_Nombre": estado.nombre,
+                "Pestana_Antes": pestana.nombre,
+                "Pestana_Despues": plan.nombre_pestana or pestana.nombre,
+                "Subgrupo_Antes": grupo.get("name", ""),
+                "Subgrupo_Despues": nombre_nuevo,
+                "Integrantes": len(pestana.miembros.get(int(grupo["id"]), [])),
+            })
+    finally:
+        nota = matriculador.salir(estado.course_id, entrada)
+        if nota:
+            resultado.nota_matricula = f"{resultado.nota_matricula}; {nota}"
+
+    return resultado
+
+
+# ── Eliminar pestañas de grupos ──────────────────────────────────────────────
+#
+# La ÚNICA operación irreversible del script. DELETE group_categories/{id}
+# borra la pestaña, sus grupos y todas sus membresías de una vez, y Canvas no
+# ofrece papelera: lo borrado se reconstruye a mano o no se reconstruye.
+#
+# De ahí las tres salvaguardas, que no son opcionales:
+#   1. Antes de borrar nada se escribe un Excel con la distribución completa
+#      (quién estaba en qué grupo de qué pestaña). Es lo que permite rehacer
+#      el reparto si se borró lo que no era.
+#   2. La confirmación no es s/n: hay que teclear BORRAR. Una tecla de más no
+#      puede vaciar los grupos de un curso en producción.
+#   3. Requiere matrícula de Operador (DELETE da 403 sin ella), así que el
+#      ciclo matricular → borrar → retirar se aplica aunque MATRICULAR_OPERADOR
+#      esté en False para las demás operaciones.
+
+
+@dataclass
+class PlanBorrado:
+    """Las pestañas que se van a eliminar de un curso."""
+    estado: EstadoCurso
+    pestanas: List[Pestana] = field(default_factory=list)
+
+    @property
+    def hay_trabajo(self) -> bool:
+        return bool(self.pestanas)
+
+    @property
+    def integrantes(self) -> int:
+        return sum(p.integrantes for p in self.pestanas)
+
+
+@dataclass
+class ResultadoBorrado:
+    """Lo que se eliminó en un curso."""
+    plan: PlanBorrado
+    borradas: int = 0
+    errores: List[str] = field(default_factory=list)
+    nota_matricula: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return not self.errores
+
+
+def ejecutar_borrado(client: CanvasClient, matriculador: Matriculador,
+                     plan: PlanBorrado) -> ResultadoBorrado:
+    """Elimina las pestañas del plan. Irreversible."""
+    resultado = ResultadoBorrado(plan=plan)
+    if not plan.hay_trabajo:
+        return resultado
+
+    estado = plan.estado
+    if matriculador.dry_run:
+        resultado.nota_matricula = "simulación: no se matricula ni se borra"
+        resultado.borradas = len(plan.pestanas)
+        return resultado
+
+    # El borrado necesita la matrícula sí o sí: sin ella Canvas responde 403
+    # (medido). Por eso se fuerza aunque el interruptor global esté apagado.
+    try:
+        entrada, resultado.nota_matricula = matriculador.entrar(
+            estado.course_id, estado.sis, forzar=True)
+    except Exception as e:
+        resultado.errores.append(f"No se pudo matricular como Operador: {e}")
+        return resultado
+
+    try:
+        for pestana in plan.pestanas:
+            respuesta = client.request("DELETE", f"group_categories/{pestana.id}")
+            if 200 <= respuesta.status_code < 300:
+                resultado.borradas += 1
+                continue
+            detalle = _detalle_error(respuesta)
+            if respuesta is not None and respuesta.status_code == 403:
+                detalle += (" — falta el permiso manage_groups_delete; "
+                            "revísalo con el diagnóstico del menú")
+            resultado.errores.append(
+                f"Borrar la pestaña '{pestana.nombre}' falló — {detalle}")
+    finally:
+        nota = matriculador.salir(estado.course_id, entrada)
+        if nota:
+            resultado.nota_matricula = f"{resultado.nota_matricula}; {nota}"
+
+    return resultado
+
+
 def _fila_asignacion(estado: EstadoCurso, nombre_grupo: str, estudiante: dict,
                      origen: str) -> dict:
     return {
@@ -802,6 +1168,181 @@ def generar_informe(resultados: List[ResultadoCurso], operacion: str,
     return path
 
 
+COLUMNAS_RESPALDO = ["Periodo", "Curso_ID", "Curso_SIS_ID", "Curso_Nombre",
+                     "Pestana", "Pestana_ID", "Subgrupo", "Subgrupo_ID",
+                     "Subgrupo_Despues", "Estudiante_ID", "Estudiante_SIS_ID",
+                     "Estudiante_Nombre"]
+
+
+def generar_respaldo(pares: Sequence[Tuple[EstadoCurso, Sequence[Pestana]]],
+                     operacion: str,
+                     nombres_nuevos: Optional[Dict[int, str]] = None) -> Path:
+    """Vuelca la distribución tal como está ANTES de tocarla.
+
+    Es la red de seguridad de las dos operaciones que no se pueden deshacer
+    solas:
+
+      - BORRAR: Canvas no tiene papelera para las categorías de grupos, así
+        que este Excel es lo único que permite rehacer el reparto si se borró
+        la pestaña equivocada.
+      - RENOMBRAR: técnicamente se revierte volviendo a renombrar, pero solo
+        si alguien anotó los nombres originales. Después de pasar quince
+        grupos a "SUBGRUPOS 1..15" ya nadie recuerda cuál era "Equipo Delta",
+        y sin este archivo la vuelta atrás es imposible.
+
+    `nombres_nuevos` (group_id -> nombre nuevo) rellena la columna
+    Subgrupo_Despues, que convierte el respaldo en un mapa de ida y vuelta:
+    cada fila dice cómo se llamaba el grupo y cómo se va a llamar, que es
+    exactamente lo que hace falta para revertir.
+    """
+    nombres_nuevos = nombres_nuevos or {}
+    filas = []
+    for estado, pestanas in pares:
+        base = {
+            "Periodo": estado.periodo.etiqueta,
+            "Curso_ID": estado.course_id,
+            "Curso_SIS_ID": estado.sis,
+            "Curso_Nombre": estado.nombre,
+        }
+        for pestana in pestanas:
+            for grupo in pestana.grupos:
+                comun = {**base, "Pestana": pestana.nombre,
+                         "Pestana_ID": pestana.id,
+                         "Subgrupo": grupo.get("name", ""),
+                         "Subgrupo_ID": grupo.get("id"),
+                         "Subgrupo_Despues": nombres_nuevos.get(int(grupo["id"]), "")}
+                integrantes = pestana.miembros.get(int(grupo["id"]), [])
+                if not integrantes:
+                    # Un subgrupo vacío también se anota: forma parte de la
+                    # distribución que habría que reconstruir.
+                    filas.append({**comun, "Estudiante_ID": "",
+                                  "Estudiante_SIS_ID": "",
+                                  "Estudiante_Nombre": "(subgrupo vacío)"})
+                for estudiante in integrantes:
+                    filas.append({**comun,
+                                  "Estudiante_ID": estudiante.get("id"),
+                                  "Estudiante_SIS_ID": estudiante.get("sis_user_id") or "",
+                                  "Estudiante_Nombre": estudiante.get("name") or ""})
+
+    path = OUTPUT_DIR / f"subgrupos_respaldo_previo_{operacion}_{generate_timestamp()}.xlsx"
+    with _excel(path) as writer:
+        _a_dataframe(filas, COLUMNAS_RESPALDO).to_excel(
+            writer, sheet_name="Distribucion", index=False)
+    return path
+
+
+COLUMNAS_BORRADO = ["Periodo", "Curso_ID", "Curso_SIS_ID", "Curso_Nombre",
+                    "Pestana", "Pestana_ID", "Subgrupos", "Integrantes",
+                    "Resultado", "Detalle", "Matricula"]
+
+
+def generar_informe_borrado(resultados: List[ResultadoBorrado], dry_run: bool,
+                            respaldo: Optional[Path]) -> Path:
+    """Qué pestañas se eliminaron y cuáles no."""
+    filas = []
+    for resultado in resultados:
+        estado = resultado.plan.estado
+        for pestana in resultado.plan.pestanas:
+            filas.append({
+                "Periodo": estado.periodo.etiqueta,
+                "Curso_ID": estado.course_id,
+                "Curso_SIS_ID": estado.sis,
+                "Curso_Nombre": estado.nombre,
+                "Pestana": pestana.nombre,
+                "Pestana_ID": pestana.id,
+                "Subgrupos": len(pestana.grupos),
+                "Integrantes": pestana.integrantes,
+                "Resultado": ("Simulado" if dry_run
+                              else ("Con errores" if resultado.errores else "Borrada")),
+                "Detalle": "; ".join(resultado.errores),
+                "Matricula": resultado.nota_matricula,
+            })
+
+    sufijo = "simulacion" if dry_run else "aplicado"
+    path = OUTPUT_DIR / f"subgrupos_borrado_{sufijo}_{generate_timestamp()}.xlsx"
+    with _excel(path) as writer:
+        _a_dataframe(filas, COLUMNAS_BORRADO).to_excel(
+            writer, sheet_name="Pestanas", index=False)
+        if respaldo:
+            _a_dataframe([{"Respaldo": str(respaldo)}], ["Respaldo"]).to_excel(
+                writer, sheet_name="Respaldo", index=False)
+
+    print(Fore.GREEN + f"\n✅ Informe: {path}")
+    return path
+
+
+COLUMNAS_RENOMBRADO = ["Periodo", "Curso_ID", "Curso_SIS_ID", "Curso_Nombre",
+                       "Pestana_Antes", "Pestana_Despues", "Subgrupo_Antes",
+                       "Subgrupo_Despues", "Integrantes"]
+COLUMNAS_RENOMBRADO_CURSO = ["Periodo", "Curso_ID", "Curso_SIS_ID", "Curso_Nombre",
+                             "Pestana", "Subgrupos_Renombrados", "Resultado",
+                             "Detalle", "Matricula"]
+
+
+def generar_informe_renombrado(resultados: List[ResultadoRenombrado],
+                               dry_run: bool,
+                               respaldo: Optional[Path] = None) -> Path:
+    """Qué se renombró, con el antes y el después de cada subgrupo."""
+    filas_curso, filas_cambio = [], []
+    for resultado in resultados:
+        plan = resultado.plan
+        estado = plan.estado
+        if dry_run and plan.hay_trabajo:
+            # En simulación no hay escrituras, así que los cambios se derivan
+            # del plan para que la vista previa del Excel sea la misma que se
+            # aplicaría de verdad.
+            for grupo, nombre_nuevo in plan.grupos:
+                filas_cambio.append({
+                    "Periodo": estado.periodo.etiqueta,
+                    "Curso_ID": estado.course_id,
+                    "Curso_SIS_ID": estado.sis,
+                    "Curso_Nombre": estado.nombre,
+                    "Pestana_Antes": plan.pestana.nombre,
+                    "Pestana_Despues": plan.nombre_pestana or plan.pestana.nombre,
+                    "Subgrupo_Antes": grupo.get("name", ""),
+                    "Subgrupo_Despues": nombre_nuevo,
+                    "Integrantes": len(plan.pestana.miembros.get(int(grupo["id"]), [])),
+                })
+        else:
+            filas_cambio.extend(resultado.cambios)
+
+        if plan.omitido:
+            estado_texto, detalle = "Omitido", plan.omitido
+        elif resultado.errores:
+            estado_texto, detalle = "Con errores", "; ".join(resultado.errores)
+        elif not plan.hay_trabajo:
+            estado_texto, detalle = "Sin cambios", ""
+        else:
+            estado_texto, detalle = ("Simulado" if dry_run else "OK"), ""
+
+        filas_curso.append({
+            "Periodo": estado.periodo.etiqueta,
+            "Curso_ID": estado.course_id,
+            "Curso_SIS_ID": estado.sis,
+            "Curso_Nombre": estado.nombre,
+            "Pestana": plan.pestana.nombre if plan.pestana else "",
+            "Subgrupos_Renombrados": (len(plan.grupos) if dry_run
+                                      else resultado.grupos_renombrados),
+            "Resultado": estado_texto,
+            "Detalle": detalle,
+            "Matricula": resultado.nota_matricula,
+        })
+
+    sufijo = "simulacion" if dry_run else "aplicado"
+    path = OUTPUT_DIR / f"subgrupos_renombrado_{sufijo}_{generate_timestamp()}.xlsx"
+    with _excel(path) as writer:
+        _a_dataframe(filas_curso, COLUMNAS_RENOMBRADO_CURSO).to_excel(
+            writer, sheet_name="Cursos", index=False)
+        _a_dataframe(filas_cambio, COLUMNAS_RENOMBRADO).to_excel(
+            writer, sheet_name="Cambios", index=False)
+        if respaldo:
+            _a_dataframe([{"Respaldo": str(respaldo)}], ["Respaldo"]).to_excel(
+                writer, sheet_name="Respaldo", index=False)
+
+    print(Fore.GREEN + f"\n✅ Informe: {path}")
+    return path
+
+
 def _estado_texto(resultado: ResultadoCurso) -> str:
     if resultado.plan.omitido:
         return "Omitido"
@@ -813,7 +1354,14 @@ def _estado_texto(resultado: ResultadoCurso) -> str:
 
 
 def generar_informe_estado(estados: List[EstadoCurso]) -> Path:
-    """Informe de solo lectura: qué subgrupos hay y quién los integra ahora."""
+    """Informe de solo lectura: qué subgrupos hay y quién los integra ahora.
+
+    Cubre TODAS las pestañas de grupos del curso, no solo la SUBGRUPOS: para
+    decidir qué renombrar o qué borrar primero hay que poder verlo, y un curso
+    cuyos grupos armó el docente bajo otro nombre saldría vacío si solo se
+    mirase la canónica. La columna Pestana distingue unas de otras y
+    Es_SUBGRUPOS permite filtrar por la que gestiona el script.
+    """
     filas_subgrupo, filas_integrante, filas_curso = [], [], []
     for estado in estados:
         base = {
@@ -826,26 +1374,36 @@ def generar_informe_estado(estados: List[EstadoCurso]) -> Path:
             **base,
             "Codigo": codigo_de(estado.curso) or "",
             "Estudiantes_Activos": len(estado.estudiantes),
+            "Pestanas": len(estado.pestanas),
+            "Nombres_Pestanas": ", ".join(p.nombre for p in estado.pestanas),
             "Tiene_Pestana": "Sí" if estado.categoria else "No",
             "Subgrupos": len(estado.grupos),
             "Asignados": len(estado.asignados),
             "Sin_Asignar": len(estado.sin_asignar),
         })
-        for grupo in estado.grupos:
-            integrantes = estado.miembros.get(int(grupo["id"]), [])
-            filas_subgrupo.append({
-                **base, "Subgrupo": grupo.get("name", ""), "Integrantes": len(integrantes),
-            })
-            for estudiante in integrantes:
-                filas_integrante.append({
-                    **base, "Subgrupo": grupo.get("name", ""),
-                    "Estudiante_ID": estudiante.get("id"),
-                    "Estudiante_SIS_ID": estudiante.get("sis_user_id") or "",
-                    "Estudiante_Nombre": estudiante.get("name") or "",
+        for pestana in estado.pestanas:
+            marca = {"Pestana": pestana.nombre,
+                     "Es_SUBGRUPOS": "Sí" if pestana.es_canonica else "No"}
+            for grupo in pestana.grupos:
+                integrantes = pestana.miembros.get(int(grupo["id"]), [])
+                filas_subgrupo.append({
+                    **base, **marca, "Subgrupo": grupo.get("name", ""),
+                    "Integrantes": len(integrantes),
                 })
+                for estudiante in integrantes:
+                    filas_integrante.append({
+                        **base, **marca, "Subgrupo": grupo.get("name", ""),
+                        "Estudiante_ID": estudiante.get("id"),
+                        "Estudiante_SIS_ID": estudiante.get("sis_user_id") or "",
+                        "Estudiante_Nombre": estudiante.get("name") or "",
+                    })
+        # "Sin asignar" se mide contra la pestaña SUBGRUPOS, que es la que este
+        # script reparte: quedar fuera de una pestaña ajena del docente no es
+        # un pendiente para nadie.
         for estudiante in estado.sin_asignar:
             filas_integrante.append({
-                **base, "Subgrupo": "(sin asignar)",
+                **base, "Pestana": NOMBRE_CATEGORIA, "Es_SUBGRUPOS": "Sí",
+                "Subgrupo": "(sin asignar)",
                 "Estudiante_ID": estudiante.get("id"),
                 "Estudiante_SIS_ID": estudiante.get("sis_user_id") or "",
                 "Estudiante_Nombre": estudiante.get("name") or "",
@@ -853,15 +1411,17 @@ def generar_informe_estado(estados: List[EstadoCurso]) -> Path:
 
     path = OUTPUT_DIR / f"subgrupos_estado_{generate_timestamp()}.xlsx"
     columnas_curso = ["Periodo", "Codigo", "Curso_ID", "Curso_SIS_ID", "Curso_Nombre",
-                      "Estudiantes_Activos", "Tiene_Pestana", "Subgrupos", "Asignados",
-                      "Sin_Asignar"]
-    columnas_integrante = ["Periodo", "Curso_ID", "Curso_SIS_ID", "Curso_Nombre", "Subgrupo",
+                      "Estudiantes_Activos", "Pestanas", "Nombres_Pestanas",
+                      "Tiene_Pestana", "Subgrupos", "Asignados", "Sin_Asignar"]
+    columnas_integrante = ["Periodo", "Curso_ID", "Curso_SIS_ID", "Curso_Nombre",
+                           "Pestana", "Es_SUBGRUPOS", "Subgrupo",
                            "Estudiante_ID", "Estudiante_SIS_ID", "Estudiante_Nombre"]
     with _excel(path) as writer:
         _a_dataframe(filas_curso, columnas_curso).to_excel(
             writer, sheet_name="Cursos", index=False)
         _a_dataframe(filas_subgrupo, ["Periodo", "Curso_ID", "Curso_SIS_ID", "Curso_Nombre",
-                                      "Subgrupo", "Integrantes"]).to_excel(
+                                      "Pestana", "Es_SUBGRUPOS", "Subgrupo",
+                                      "Integrantes"]).to_excel(
             writer, sheet_name="Subgrupos", index=False)
         _a_dataframe(filas_integrante, columnas_integrante).to_excel(
             writer, sheet_name="Integrantes", index=False)
@@ -1315,6 +1875,273 @@ def _operacion(sesion: Sesion, matriculador: Matriculador,
         sesion.refrescar()
 
 
+# ── Elegir pestañas sobre las que operar ─────────────────────────────────────
+
+def _listar_pestanas(estados: List[EstadoCurso]) -> List[Tuple[EstadoCurso, Pestana]]:
+    """Todas las pestañas de los cursos leídos, aplanadas y numerables."""
+    return [(estado, pestana) for estado in estados for pestana in estado.pestanas]
+
+
+def _mostrar_pestanas(pares: Sequence[Tuple[EstadoCurso, Pestana]]) -> None:
+    print(Fore.CYAN + f"\n  {'#':>4}  {'CURSO SIS':<30} {'PESTAÑA':<26} "
+                      f"{'SUBGR.':>7} {'EST.':>6}")
+    for numero, (estado, pestana) in enumerate(pares, start=1):
+        marca = "*" if pestana.es_canonica else " "
+        print(Fore.WHITE + f"  {numero:>4}{marca} {estado.sis[:30]:<30} "
+                           f"{pestana.nombre[:26]:<26} {len(pestana.grupos):>7} "
+                           f"{pestana.integrantes:>6}")
+    print(Fore.WHITE + f"\n  (*) es la pestaña {NOMBRE_CATEGORIA} que gestiona este script")
+
+
+def elegir_pestanas(pares: Sequence[Tuple[EstadoCurso, Pestana]], verbo: str
+                    ) -> List[Tuple[EstadoCurso, Pestana]]:
+    """Pide qué pestañas de la lista se van a tocar. Vacío = cancelar.
+
+    Se eligen por número y no por nombre para que lo que se teclea apunte a
+    una fila que se está viendo, con su curso y su número de integrantes al
+    lado: en un lote, dos cursos distintos tienen pestañas con el mismo
+    nombre y solo el número las distingue.
+    """
+    _mostrar_pestanas(pares)
+    print(Fore.WHITE + f"\n  Escribe los números a {verbo} separados por coma, "
+                       f"'todas', o ENTER para cancelar.")
+
+    validos = {str(i) for i in range(1, len(pares) + 1)}
+    while True:
+        respuesta = input(Fore.YELLOW + f"\nPestañas a {verbo}: " + Style.RESET_ALL).strip()
+        if not respuesta:
+            return []
+        if respuesta.lower() in ("todas", "todos", "*"):
+            return list(pares)
+        pedidos = [p.strip() for p in respuesta.split(",") if p.strip()]
+        invalidos = [p for p in pedidos if p not in validos]
+        if invalidos:
+            print(Fore.RED + f"❌ Fuera de rango: {', '.join(invalidos)}")
+            continue
+        # dict.fromkeys conserva el orden tecleado y quita los repetidos.
+        return [pares[int(p) - 1] for p in dict.fromkeys(pedidos)]
+
+
+def _agrupar_por_curso(elegidas: Sequence[Tuple[EstadoCurso, Pestana]]
+                       ) -> List[PlanBorrado]:
+    """Un PlanBorrado por curso, con las pestañas que le tocan."""
+    planes: Dict[int, PlanBorrado] = {}
+    for estado, pestana in elegidas:
+        plan = planes.setdefault(estado.course_id, PlanBorrado(estado=estado))
+        plan.pestanas.append(pestana)
+    return list(planes.values())
+
+
+# ── Opción: eliminar pestañas ────────────────────────────────────────────────
+
+def operacion_borrado(sesion: Sesion, matriculador: Matriculador) -> None:
+    """Elimina pestañas de grupos. Irreversible: respalda y pide confirmación
+    escrita antes de tocar nada."""
+    estados, _ = sesion.estados()
+    pares = _listar_pestanas(estados)
+    if not pares:
+        print(Fore.YELLOW + "\n  Los cursos seleccionados no tienen ninguna pestaña "
+                            "de grupos.")
+        return
+
+    titulo("🗑️  Eliminar pestañas de grupos")
+    print(Fore.RED + "  ⚠️  Esto BORRA la pestaña, sus subgrupos y todas sus membresías.")
+    print(Fore.RED + "     Canvas no tiene papelera: lo borrado no se recupera.")
+
+    elegidas = elegir_pestanas(pares, "eliminar")
+    if not elegidas:
+        print(Fore.YELLOW + "  Cancelado.")
+        return
+
+    planes = _agrupar_por_curso(elegidas)
+    subgrupos = sum(len(p.grupos) for _, p in elegidas)
+    integrantes = sum(p.integrantes for _, p in elegidas)
+
+    titulo("🔍 Lo que se va a eliminar")
+    _mostrar_pestanas(elegidas)
+    print(Fore.RED + f"\n  TOTAL: {len(elegidas)} pestaña(s) · {subgrupos} subgrupo(s) · "
+                     f"{integrantes} membresía(s) de estudiante")
+
+    # El respaldo se escribe SIEMPRE, incluso en simulación: cuesta un Excel y
+    # es lo único que permite reconstruir la distribución si el borrado se
+    # aplica sobre lo que no era.
+    respaldo = None
+    try:
+        respaldo = generar_respaldo([(p.estado, p.pestanas) for p in planes], "borrado")
+        print(Fore.GREEN + f"\n  💾 Respaldo de la distribución actual: {respaldo}")
+    except Exception as e:
+        print(Fore.RED + f"\n  ❌ No se pudo escribir el respaldo: {type(e).__name__}: {e}")
+        if not confirmar("¿Seguir SIN respaldo?"):
+            print(Fore.YELLOW + "  Cancelado.")
+            return
+
+    if matriculador.dry_run:
+        print(Fore.YELLOW + "\n  Modo simulación: NO se borrará nada en Canvas.")
+        if not confirmar("\n¿Simular el borrado?"):
+            print(Fore.YELLOW + "  Cancelado.")
+            return
+    else:
+        print(Fore.RED + "\n  Esta acción es DEFINITIVA y no se puede deshacer.")
+        # No es un s/n: una tecla de más no puede vaciar los grupos de un
+        # curso en producción.
+        escrito = input(Fore.YELLOW + "  Escribe BORRAR en mayúsculas para confirmar: "
+                        + Style.RESET_ALL).strip()
+        if escrito != "BORRAR":
+            print(Fore.YELLOW + "  Cancelado: no se escribió BORRAR.")
+            return
+
+    titulo(f"{'🧪 SIMULACIÓN' if matriculador.dry_run else '🗑️  BORRADO REAL'} — "
+           f"{len(planes)} curso(s)")
+    resultados = []
+    barra = tqdm(planes, desc="  Borrando", unit="curso",
+                 bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}", colour="red")
+    try:
+        for plan in barra:
+            try:
+                resultado = ejecutar_borrado(sesion.client, matriculador, plan)
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                resultado = ResultadoBorrado(plan=plan)
+                resultado.errores.append(f"{type(e).__name__}: {e}")
+            resultados.append(resultado)
+            if resultado.errores:
+                tqdm.write(Fore.RED + f"  ❌ {plan.estado.sis}: {resultado.errores[0]}")
+    except KeyboardInterrupt:
+        print(Fore.YELLOW + "\n⏹️  Cancelado. Lo ya borrado no se recupera; "
+                            "el resto no se tocó.")
+    finally:
+        barra.close()
+
+    generar_informe_borrado(resultados, matriculador.dry_run, respaldo)
+    borradas = sum(r.borradas for r in resultados)
+    con_error = [r for r in resultados if r.errores]
+    print(Fore.WHITE + f"   Pestañas eliminadas:     {borradas}")
+    if con_error:
+        print(Fore.RED + f"   ❌ Cursos con error:      {len(con_error)}")
+    if not matriculador.dry_run and borradas:
+        sesion.refrescar()
+
+
+# ── Opción: renombrar al estándar ────────────────────────────────────────────
+
+def operacion_renombrado(sesion: Sesion, matriculador: Matriculador) -> None:
+    """Lleva una pestaña existente y sus grupos a SUBGRUPOS / SUBGRUPOS N,
+    conservando intacta la distribución de estudiantes."""
+    estados, _ = sesion.estados()
+    pares = _listar_pestanas(estados)
+    if not pares:
+        print(Fore.YELLOW + "\n  Los cursos seleccionados no tienen ninguna pestaña "
+                            "de grupos.")
+        return
+
+    titulo("🏷️  Renombrar una pestaña al estándar SUBGRUPOS")
+    print(Fore.WHITE + f"  La pestaña pasa a llamarse {NOMBRE_CATEGORIA} y sus grupos "
+                       f"{PREFIJO_GRUPO} 1, {PREFIJO_GRUPO} 2...")
+    print(Fore.WHITE + "  NO se mueve a ningún estudiante: solo cambian los nombres.")
+
+    elegidas = elegir_pestanas(pares, "renombrar")
+    if not elegidas:
+        print(Fore.YELLOW + "  Cancelado.")
+        return
+
+    planes = [planificar_renombrado(estado, pestana) for estado, pestana in elegidas]
+    con_trabajo = [p for p in planes if p.hay_trabajo]
+    omitidos = [p for p in planes if p.omitido]
+
+    titulo("🔍 Vista previa")
+    if omitidos:
+        print(Fore.YELLOW + f"  {len(omitidos)} pestaña(s) se omiten:")
+        for plan in omitidos[:10]:
+            print(Fore.WHITE + f"    · {plan.estado.sis} / {plan.pestana.nombre}: "
+                               f"{plan.omitido}")
+        if len(omitidos) > 10:
+            print(Fore.WHITE + f"    ... y {len(omitidos) - 10} más (todas en el informe)")
+
+    if not con_trabajo:
+        print(Fore.YELLOW + "\n  No hay nada que renombrar.")
+        generar_informe_renombrado([ResultadoRenombrado(plan=p) for p in planes],
+                                   matriculador.dry_run)
+        return
+
+    for plan in con_trabajo[:15]:
+        cabecera = (f"{plan.pestana.nombre} → {plan.nombre_pestana}"
+                    if plan.nombre_pestana else f"{plan.pestana.nombre} (ya se llama bien)")
+        print(Fore.CYAN + f"\n  {plan.estado.sis} · {cabecera}")
+        for grupo, nombre_nuevo in plan.grupos[:6]:
+            integrantes = len(plan.pestana.miembros.get(int(grupo["id"]), []))
+            print(Fore.WHITE + f"    · {str(grupo.get('name'))[:28]:<28} → "
+                               f"{nombre_nuevo:<16} ({integrantes} est.)")
+        if len(plan.grupos) > 6:
+            print(Fore.WHITE + f"    ... y {len(plan.grupos) - 6} subgrupo(s) más")
+    if len(con_trabajo) > 15:
+        print(Fore.WHITE + f"\n  ... y {len(con_trabajo) - 15} pestaña(s) más")
+
+    print(Fore.CYAN + f"\n  TOTAL: {len(con_trabajo)} pestaña(s) · "
+                      f"{sum(len(p.grupos) for p in con_trabajo)} subgrupo(s) a renombrar")
+
+    # El respaldo se escribe ANTES de confirmar y también en simulación: es lo
+    # único que guarda los nombres originales. Renombrar se deshace volviendo a
+    # renombrar, pero solo si alguien anotó cómo se llamaba cada grupo; después
+    # de pasar quince a "SUBGRUPOS 1..15" nadie recuerda cuál era "Equipo
+    # Delta". Lleva además el nombre nuevo de cada uno, así que sirve de mapa
+    # de ida y vuelta.
+    respaldo = None
+    try:
+        nombres_nuevos = {int(g["id"]): nuevo
+                          for plan in con_trabajo for g, nuevo in plan.grupos}
+        respaldo = generar_respaldo(
+            [(plan.estado, [plan.pestana]) for plan in con_trabajo],
+            "renombrado", nombres_nuevos)
+        print(Fore.GREEN + f"\n  💾 Respaldo de los nombres y la distribución actual: {respaldo}")
+    except Exception as e:
+        print(Fore.RED + f"\n  ❌ No se pudo escribir el respaldo: {type(e).__name__}: {e}")
+        if not confirmar("¿Seguir SIN respaldo?"):
+            print(Fore.YELLOW + "  Cancelado.")
+            return
+
+    aviso = "Se renombrará en Canvas. No se mueve ningún estudiante."
+    if matriculador.dry_run:
+        aviso = "Modo simulación: NO se escribirá nada en Canvas."
+    print(Fore.YELLOW + f"\n  {aviso}")
+    if not confirmar("\n¿Continuar?"):
+        print(Fore.YELLOW + "  Cancelado.")
+        return
+
+    titulo(f"{'🧪 SIMULACIÓN' if matriculador.dry_run else '🚀 EJECUCIÓN REAL'} — "
+           f"{len(con_trabajo)} pestaña(s)")
+    resultados = [ResultadoRenombrado(plan=p) for p in planes if not p.hay_trabajo]
+    barra = tqdm(con_trabajo, desc="  Renombrando", unit="pestaña",
+                 bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}", colour="green")
+    try:
+        for plan in barra:
+            try:
+                resultado = ejecutar_renombrado(sesion.client, matriculador, plan)
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                resultado = ResultadoRenombrado(plan=plan)
+                resultado.errores.append(f"{type(e).__name__}: {e}")
+            resultados.append(resultado)
+            if resultado.errores:
+                tqdm.write(Fore.RED + f"  ❌ {plan.estado.sis}: {resultado.errores[0]}")
+    except KeyboardInterrupt:
+        print(Fore.YELLOW + "\n⏹️  Cancelado. Lo ya renombrado quedó aplicado.")
+    finally:
+        barra.close()
+
+    generar_informe_renombrado(resultados, matriculador.dry_run, respaldo)
+    renombrados = sum(r.grupos_renombrados for r in resultados)
+    pestanas = sum(1 for r in resultados if r.pestana_renombrada)
+    con_error = [r for r in resultados if r.errores]
+    print(Fore.WHITE + f"   Pestañas renombradas:    {pestanas}")
+    print(Fore.WHITE + f"   Subgrupos renombrados:   {renombrados}")
+    if con_error:
+        print(Fore.RED + f"   ❌ Con error:             {len(con_error)}")
+    if not matriculador.dry_run and (renombrados or pestanas):
+        sesion.refrescar()
+
+
 def _imprimir_resumen(resultados: List[ResultadoCurso]) -> None:
     creados = sum(r.grupos_creados for r in resultados)
     asignados = sum(1 for r in resultados for a in r.asignaciones if a["Resultado"] == "OK")
@@ -1327,8 +2154,10 @@ def _imprimir_resumen(resultados: List[ResultadoCurso]) -> None:
 
 def _seleccionar_todo(client: CanvasClient, df_terms: pd.DataFrame,
                       asignaturas: List[Asignatura]) -> Optional[Seleccion]:
-    """Periodos + asignaturas + cursos. None si el usuario decide salir."""
-    return seleccionar_cursos(client, df_terms, asignaturas, _catalogo().name)
+    """Los cursos con los que se va a trabajar, por cualquiera de las tres
+    vías (catálogo, ID de la URL, archivo de ID SIS). None si el usuario
+    decide salir."""
+    return seleccionar_cursos_libre(client, df_terms, asignaturas, _catalogo().name)
 
 
 def main():
@@ -1389,50 +2218,56 @@ def main():
         titulo(f"🧭 Menú — {sesion.total_cursos} curso(s) · {modo}")
         print(Fore.WHITE + "  1) 🆕 Crear la pestaña SUBGRUPOS y distribuir a los matriculados")
         print(Fore.WHITE + "  2) ➕ Distribuir a los estudiantes nuevos (sin mover a nadie)")
-        print(Fore.WHITE + "  3) 📋 Informe del estado actual (solo lectura)")
-        print(Fore.WHITE + "  4) 📤 Informe de pendientes por asignar (para coordinadores)")
-        print(Fore.WHITE + "  5) 📧 Cuerpo del correo para los coordinadores (listo para copiar)")
-        print(Fore.WHITE + "  6) 🔄 Releer los cursos desde Canvas")
-        print(Fore.WHITE + "  7) 📆 Cambiar periodos / asignaturas")
-        print(Fore.WHITE + "  8) 🧹 Limpiar matrículas de Operador pendientes")
-        print(Fore.WHITE + "  9) 🔬 Diagnóstico de permisos de escritura")
-        print(Fore.WHITE + " 10) 🚪 Salir")
+        print(Fore.WHITE + "  3) 🏷️  Renombrar una pestaña existente al estándar SUBGRUPOS")
+        print(Fore.RED   + "  4) 🗑️  Eliminar pestañas de grupos (irreversible)")
+        print(Fore.WHITE + "  5) 📋 Informe del estado actual (solo lectura)")
+        print(Fore.WHITE + "  6) 📤 Informe de pendientes por asignar (para coordinadores)")
+        print(Fore.WHITE + "  7) 📧 Cuerpo del correo para los coordinadores (listo para copiar)")
+        print(Fore.WHITE + "  8) 🔄 Releer los cursos desde Canvas")
+        print(Fore.WHITE + "  9) 📆 Cambiar los cursos (periodo/asignatura, ID de URL o archivo SIS)")
+        print(Fore.WHITE + " 10) 🧹 Limpiar matrículas de Operador pendientes")
+        print(Fore.WHITE + " 11) 🔬 Diagnóstico de permisos de escritura")
+        print(Fore.WHITE + " 12) 🚪 Salir")
 
-        opcion = input(Fore.YELLOW + "\nElige una opción [1-10]: " + Style.RESET_ALL).strip()
+        opcion = input(Fore.YELLOW + "\nElige una opción [1-12]: " + Style.RESET_ALL).strip()
 
         if opcion == "1":
             _protegido(lambda: _operacion(sesion, matriculador, planificar_creacion, "creacion"))
         elif opcion == "2":
             _protegido(lambda: _operacion(sesion, matriculador, planificar_nuevos, "distribucion"))
         elif opcion == "3":
-            _protegido(lambda: generar_informe_estado(sesion.estados()[0]))
+            _protegido(lambda: operacion_renombrado(sesion, matriculador))
         elif opcion == "4":
+            _protegido(lambda: operacion_borrado(sesion, matriculador))
+        elif opcion == "5":
+            _protegido(lambda: generar_informe_estado(sesion.estados()[0]))
+        elif opcion == "6":
             _protegido(lambda: generar_informe_pendientes(
                 sesion.estados()[0], facultades))
-        elif opcion == "5":
+        elif opcion == "7":
             _protegido(lambda: generar_cuerpo_correo(
                 sesion.estados()[0], facultades))
-        elif opcion == "6":
+        elif opcion == "8":
             sesion.refrescar()
             print(Fore.GREEN + "\n✅ Datos descartados: la próxima acción vuelve a leer de Canvas.")
-        elif opcion == "7":
+        elif opcion == "9":
             nueva = _seleccionar_todo(client, df_terms, asignaturas)
             if nueva:
                 sesion = Sesion(client, nueva)
-        elif opcion == "8":
-            _protegido(lambda: limpiar_matriculas_pendientes(client, int(yo["id"]), diario))
-        elif opcion == "9":
-            _protegido(lambda: diagnosticar_permisos(client, matriculador))
         elif opcion == "10":
+            _protegido(lambda: limpiar_matriculas_pendientes(client, int(yo["id"]), diario))
+        elif opcion == "11":
+            _protegido(lambda: diagnosticar_permisos(client, matriculador))
+        elif opcion == "12":
             if diario.pendientes:
                 print(Fore.RED + f"\n⚠️  Quedan {len(diario.pendientes)} matrícula(s) de Operador "
-                                 "sin retirar. Usa la opción 8 antes de salir.")
+                                 "sin retirar. Usa la opción 10 antes de salir.")
                 if not confirmar("¿Salir de todas formas?"):
                     continue
             print(Fore.YELLOW + "\n👋 Hasta pronto.")
             break
         else:
-            print(Fore.RED + "❌ Opción inválida, elige entre 1 y 10.")
+            print(Fore.RED + "❌ Opción inválida, elige entre 1 y 12.")
 
 
 def _protegido(accion: Callable[[], object]) -> None:

@@ -14,6 +14,7 @@ carga por ruta.
 import importlib.util
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -208,15 +209,12 @@ class TestMezclaReproducible(unittest.TestCase):
 
 class TestPlanificarCreacion(unittest.TestCase):
     def _estado(self, n_estudiantes, categoria=None, grupos=None, miembros=None):
-        estado = sg.EstadoCurso(
+        return sg.EstadoCurso.con_pestana_canonica(
             periodo=MagicMock(etiqueta="202660-B1", term_id="1327"),
             curso=curso("DRE-41527-202660-B1-10391", 96855),
             estudiantes=estudiantes(n_estudiantes),
-            categoria=categoria,
+            categoria=categoria, grupos=grupos, miembros=miembros,
         )
-        estado.grupos = grupos or []
-        estado.miembros = miembros or {}
-        return estado
 
     def test_reparte_a_todos_los_matriculados(self):
         plan = sg.planificar_creacion(self._estado(60))
@@ -259,15 +257,13 @@ class TestPlanificarNuevos(unittest.TestCase):
             grupos.append({"id": numero, "name": f"SUBGRUPOS {numero}"})
             miembros[numero] = asignados[indice:indice + tamano]
             indice += tamano
-        estado = sg.EstadoCurso(
+        return sg.EstadoCurso.con_pestana_canonica(
             periodo=MagicMock(etiqueta="202660-B1", term_id="1327"),
             curso=curso("DRE-41527-202660-B1-10391", 96855),
             estudiantes=asignados + sin_asignar,
             categoria={"id": 500, "name": "SUBGRUPOS"},
+            grupos=grupos, miembros=miembros,
         )
-        estado.grupos = grupos
-        estado.miembros = miembros
-        return estado
 
     def test_no_mueve_a_quien_ya_tiene_subgrupo(self):
         estado = self._estado_con_grupos([5, 3], 4)
@@ -291,7 +287,7 @@ class TestPlanificarNuevos(unittest.TestCase):
 
     def test_sin_pestana_manda_a_crearla_primero(self):
         estado = self._estado_con_grupos([5], 3)
-        estado.categoria = None
+        estado.pestanas = []
         plan = sg.planificar_nuevos(estado)
         self.assertFalse(plan.hay_trabajo)
         self.assertIn("no tiene la pestaña", plan.omitido)
@@ -308,6 +304,307 @@ class TestPlanificarNuevos(unittest.TestCase):
         self.assertFalse(sg._es_estudiante_real(
             {"id": 3, "enrollments": [{"type": "StudentEnrollment",
                                         "enrollment_state": "invited"}]}))
+
+
+
+def pestana(nombre, cat_id, grupos_y_miembros):
+    """Una pestaña con sus grupos: [(group_id, nombre, n_integrantes), ...]."""
+    grupos, miembros, siguiente = [], {}, 1
+    for group_id, nombre_grupo, cuantos in grupos_y_miembros:
+        grupos.append({"id": group_id, "name": nombre_grupo})
+        miembros[group_id] = estudiantes(cuantos, desde=siguiente)
+        siguiente += cuantos
+    return sg.Pestana(categoria={"id": cat_id, "name": nombre},
+                      grupos=grupos, miembros=miembros)
+
+
+def estado_con(pestanas, n_estudiantes=0):
+    estado = sg.EstadoCurso(
+        periodo=MagicMock(etiqueta="202660-B1", term_id="1327"),
+        curso=curso("DRE-41527-202660-B1-10391", 96855),
+        estudiantes=estudiantes(n_estudiantes),
+    )
+    estado.pestanas = list(pestanas)
+    return estado
+
+
+class TestPestanasDelEstado(unittest.TestCase):
+    """El estado guarda todas las pestañas, pero categoria/grupos/miembros
+    siguen apuntando solo a la SUBGRUPOS, que es la que reparten las fases
+    1 y 2."""
+
+    def test_la_canonica_es_la_llamada_subgrupos(self):
+        estado = estado_con([
+            pestana("Grupos de trabajo", 10, [(101, "Equipo A", 2)]),
+            pestana("SUBGRUPOS", 20, [(201, "SUBGRUPOS 1", 3)]),
+        ])
+        self.assertEqual(estado.categoria["id"], 20)
+        self.assertEqual([g["id"] for g in estado.grupos], [201])
+        self.assertEqual(len(estado.miembros[201]), 3)
+
+    def test_sin_pestana_canonica_el_curso_se_ve_vacio(self):
+        estado = estado_con([pestana("Grupos de trabajo", 10, [(101, "A", 2)])])
+        self.assertIsNone(estado.categoria)
+        self.assertEqual(estado.grupos, [])
+        self.assertEqual(estado.miembros, {})
+
+    def test_el_nombre_se_reconoce_sin_importar_mayusculas(self):
+        estado = estado_con([pestana("  subgrupos  ", 10, [])])
+        self.assertIsNotNone(estado.categoria)
+
+    def test_ya_es_estandar_exige_la_numeracion_en_orden(self):
+        buena = pestana("SUBGRUPOS", 10, [(1, "SUBGRUPOS 1", 2), (2, "SUBGRUPOS 2", 2)])
+        self.assertTrue(buena.ya_es_estandar)
+        desordenada = pestana("SUBGRUPOS", 10, [(1, "SUBGRUPOS 2", 2), (2, "SUBGRUPOS 1", 2)])
+        self.assertFalse(desordenada.ya_es_estandar)
+        otra = pestana("Grupos", 10, [(1, "SUBGRUPOS 1", 2)])
+        self.assertFalse(otra.ya_es_estandar)
+
+
+class TestPlanificarRenombrado(unittest.TestCase):
+    """Renombrar conserva la distribución: los mismos grupos, el mismo
+    contenido, otro nombre."""
+
+    def test_renombra_pestana_y_grupos_en_orden(self):
+        p = pestana("Grupos de trabajo", 10, [(101, "Equipo B", 4), (102, "Equipo A", 3)])
+        estado = estado_con([p])
+        plan = sg.planificar_renombrado(estado, p)
+
+        self.assertEqual(plan.nombre_pestana, "SUBGRUPOS")
+        self.assertEqual([(g["name"], nuevo) for g, nuevo in plan.grupos],
+                         [("Equipo B", "SUBGRUPOS 1"), ("Equipo A", "SUBGRUPOS 2")])
+
+    def test_no_toca_a_ningun_estudiante(self):
+        p = pestana("Grupos", 10, [(101, "A", 4), (102, "B", 3)])
+        estado = estado_con([p])
+        antes = {gid: [e["id"] for e in miembros] for gid, miembros in p.miembros.items()}
+        sg.planificar_renombrado(estado, p)
+        despues = {gid: [e["id"] for e in miembros] for gid, miembros in p.miembros.items()}
+        self.assertEqual(antes, despues)
+
+    def test_lo_que_ya_esta_bien_no_se_renombra(self):
+        p = pestana("SUBGRUPOS", 10, [(1, "SUBGRUPOS 1", 3), (2, "SUBGRUPOS 2", 3)])
+        plan = sg.planificar_renombrado(estado_con([p]), p)
+        self.assertFalse(plan.hay_trabajo)
+        self.assertIn("ya usan la nomenclatura", plan.omitido)
+
+    def test_solo_renombra_los_grupos_que_no_encajan(self):
+        p = pestana("SUBGRUPOS", 10, [(1, "SUBGRUPOS 1", 3), (2, "Equipo raro", 3)])
+        plan = sg.planificar_renombrado(estado_con([p]), p)
+        self.assertEqual(plan.nombre_pestana, "", "la pestaña ya se llama bien")
+        self.assertEqual([nuevo for _, nuevo in plan.grupos], ["SUBGRUPOS 2"])
+
+    def test_los_grupos_vacios_cuentan_para_la_numeracion(self):
+        p = pestana("Grupos", 10, [(1, "A", 3), (2, "Vacio", 0), (3, "C", 3)])
+        plan = sg.planificar_renombrado(estado_con([p]), p)
+        self.assertEqual([nuevo for _, nuevo in plan.grupos],
+                         ["SUBGRUPOS 1", "SUBGRUPOS 2", "SUBGRUPOS 3"])
+
+    def test_se_omite_si_el_curso_ya_tiene_otra_pestana_subgrupos(self):
+        ajena = pestana("Grupos de trabajo", 10, [(101, "A", 3)])
+        propia = pestana("SUBGRUPOS", 20, [(201, "SUBGRUPOS 1", 3)])
+        plan = sg.planificar_renombrado(estado_con([ajena, propia]), ajena)
+        self.assertFalse(plan.hay_trabajo)
+        self.assertIn("ya tiene otra pestaña", plan.omitido)
+
+
+class TestEjecutarRenombrado(unittest.TestCase):
+    def _client_ok(self):
+        client = MagicMock()
+        respuesta = MagicMock(status_code=200)
+        respuesta.json.return_value = {"id": 1}
+        client.request.return_value = respuesta
+        return client
+
+    def _matriculador(self, dry_run=False):
+        matriculador = MagicMock(dry_run=dry_run)
+        matriculador.entrar.return_value = ({"id": 1}, "matriculado")
+        matriculador.salir.return_value = ""
+        return matriculador
+
+    def test_emite_un_put_por_pestana_y_por_grupo(self):
+        p = pestana("Grupos", 10, [(101, "B", 2), (102, "A", 2)])
+        plan = sg.planificar_renombrado(estado_con([p]), p)
+        client = self._client_ok()
+
+        resultado = sg.ejecutar_renombrado(client, self._matriculador(), plan)
+
+        llamadas = [(c.args[0], c.args[1], c.kwargs.get("data"))
+                    for c in client.request.call_args_list]
+        self.assertEqual(llamadas, [
+            ("PUT", "group_categories/10", {"name": "SUBGRUPOS"}),
+            ("PUT", "groups/101", {"name": "SUBGRUPOS 1"}),
+            ("PUT", "groups/102", {"name": "SUBGRUPOS 2"}),
+        ])
+        self.assertTrue(resultado.pestana_renombrada)
+        self.assertEqual(resultado.grupos_renombrados, 2)
+        self.assertFalse(resultado.errores)
+
+    def test_la_simulacion_no_escribe_nada(self):
+        p = pestana("Grupos", 10, [(101, "B", 2)])
+        plan = sg.planificar_renombrado(estado_con([p]), p)
+        client = self._client_ok()
+
+        sg.ejecutar_renombrado(client, self._matriculador(dry_run=True), plan)
+        client.request.assert_not_called()
+
+    def test_si_falla_la_pestana_los_grupos_se_renombran_igual(self):
+        p = pestana("Grupos", 10, [(101, "B", 2)])
+        plan = sg.planificar_renombrado(estado_con([p]), p)
+        client = MagicMock()
+        fallo = MagicMock(status_code=403, text="Forbidden")
+        exito = MagicMock(status_code=200)
+        exito.json.return_value = {"id": 1}
+        client.request.side_effect = [fallo, exito]
+
+        resultado = sg.ejecutar_renombrado(client, self._matriculador(), plan)
+        self.assertFalse(resultado.pestana_renombrada)
+        self.assertEqual(resultado.grupos_renombrados, 1)
+        self.assertEqual(len(resultado.errores), 1)
+
+    def test_la_matricula_se_retira_aunque_algo_falle(self):
+        p = pestana("Grupos", 10, [(101, "B", 2)])
+        plan = sg.planificar_renombrado(estado_con([p]), p)
+        client = MagicMock()
+        client.request.side_effect = RuntimeError("red caída")
+        matriculador = self._matriculador()
+
+        with self.assertRaises(RuntimeError):
+            sg.ejecutar_renombrado(client, matriculador, plan)
+        matriculador.salir.assert_called_once()
+
+
+class TestEjecutarBorrado(unittest.TestCase):
+    def _matriculador(self, dry_run=False):
+        matriculador = MagicMock(dry_run=dry_run)
+        matriculador.entrar.return_value = ({"id": 1}, "matriculado")
+        matriculador.salir.return_value = ""
+        return matriculador
+
+    def test_borra_cada_pestana_del_plan(self):
+        estado = estado_con([pestana("A", 10, [(101, "x", 2)]),
+                             pestana("B", 20, [(201, "y", 2)])])
+        plan = sg.PlanBorrado(estado=estado, pestanas=estado.pestanas)
+        client = MagicMock()
+        client.request.return_value = MagicMock(status_code=204)
+
+        resultado = sg.ejecutar_borrado(client, self._matriculador(), plan)
+
+        self.assertEqual([(c.args[0], c.args[1]) for c in client.request.call_args_list],
+                         [("DELETE", "group_categories/10"),
+                          ("DELETE", "group_categories/20")])
+        self.assertEqual(resultado.borradas, 2)
+
+    def test_fuerza_la_matricula_porque_sin_ella_canvas_responde_403(self):
+        estado = estado_con([pestana("A", 10, [])])
+        plan = sg.PlanBorrado(estado=estado, pestanas=estado.pestanas)
+        client = MagicMock()
+        client.request.return_value = MagicMock(status_code=204)
+        matriculador = self._matriculador()
+
+        sg.ejecutar_borrado(client, matriculador, plan)
+        self.assertTrue(matriculador.entrar.call_args.kwargs.get("forzar"))
+
+    def test_un_403_explica_que_falta_el_permiso(self):
+        estado = estado_con([pestana("A", 10, [])])
+        plan = sg.PlanBorrado(estado=estado, pestanas=estado.pestanas)
+        client = MagicMock()
+        client.request.return_value = MagicMock(status_code=403, text="Forbidden")
+
+        resultado = sg.ejecutar_borrado(client, self._matriculador(), plan)
+        self.assertEqual(resultado.borradas, 0)
+        self.assertIn("manage_groups_delete", resultado.errores[0])
+
+    def test_la_simulacion_no_borra_nada(self):
+        estado = estado_con([pestana("A", 10, [])])
+        plan = sg.PlanBorrado(estado=estado, pestanas=estado.pestanas)
+        client = MagicMock()
+
+        resultado = sg.ejecutar_borrado(client, self._matriculador(dry_run=True), plan)
+        client.request.assert_not_called()
+        self.assertEqual(resultado.borradas, 1)
+
+
+class TestRespaldoPrevioAlBorrado(unittest.TestCase):
+    """El respaldo es lo único que permite rehacer un borrado equivocado."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self._output = sg.OUTPUT_DIR
+        sg.OUTPUT_DIR = Path(self.dir.name)
+        self.addCleanup(lambda: setattr(sg, "OUTPUT_DIR", self._output))
+
+    def test_anota_cada_estudiante_de_cada_subgrupo(self):
+        import pandas as pd
+        estado = estado_con([pestana("Grupos", 10, [(101, "A", 2), (102, "Vacio", 0)])])
+
+        df = pd.read_excel(sg.generar_respaldo([(estado, estado.pestanas)], "borrado"))
+        self.assertEqual(len(df), 3, "2 estudiantes + la fila del subgrupo vacío")
+        self.assertEqual(set(df["Subgrupo"]), {"A", "Vacio"})
+        self.assertIn("(subgrupo vacío)", list(df["Estudiante_Nombre"]))
+
+    def test_para_renombrar_guarda_el_nombre_de_ida_y_de_vuelta(self):
+        """Sin la pareja (nombre viejo, nombre nuevo) la reversión es
+        imposible: nadie recuerda cuál de los quince era 'Equipo Delta'."""
+        import pandas as pd
+        p = pestana("Project Groups", 10, [(101, "Equipo Delta", 2),
+                                          (102, "Equipo Alfa", 1)])
+        estado = estado_con([p])
+        plan = sg.planificar_renombrado(estado, p)
+        nombres = {int(g["id"]): nuevo for g, nuevo in plan.grupos}
+
+        path = sg.generar_respaldo([(estado, [p])], "renombrado", nombres)
+        df = pd.read_excel(path).set_index("Subgrupo")
+        self.assertEqual(df.loc["Equipo Delta", "Subgrupo_Despues"].iloc[0],
+                         "SUBGRUPOS 1")
+        self.assertEqual(df.loc["Equipo Alfa", "Subgrupo_Despues"],
+                         "SUBGRUPOS 2")
+        self.assertIn("renombrado", path.name)
+
+
+class TestMenuCoherente(unittest.TestCase):
+    """Lo que el menú ANUNCIA y lo que el despacho EJECUTA tienen que ser la
+    misma lista.
+
+    Existe porque ya se desincronizaron una vez: se renumeró el bloque de
+    `if opcion == ...` sin renumerar los `print`, y el script quedó
+    ofreciendo diez opciones mientras ejecutaba doce. No falla nada de forma
+    visible —el script arranca igual— pero quien pulsa 3 esperando el informe
+    entra en renombrar, que sí escribe en Canvas.
+    """
+
+    def setUp(self):
+        self.fuente = SCRIPT.read_text(encoding="utf-8")
+        inicio = self.fuente.index("def main():")
+        self.main = self.fuente[inicio:]
+
+    def _opciones_impresas(self):
+        return [int(n) for n in re.findall(r'print\(Fore\.\w+\s*\+\s*"\s*(\d+)\)', self.main)]
+
+    def _opciones_despachadas(self):
+        return [int(n) for n in re.findall(r'opcion == "(\d+)"', self.main)]
+
+    def test_el_menu_ofrece_exactamente_lo_que_el_despacho_atiende(self):
+        self.assertEqual(self._opciones_impresas(), self._opciones_despachadas())
+
+    def test_la_numeracion_es_correlativa_desde_uno(self):
+        impresas = self._opciones_impresas()
+        self.assertEqual(impresas, list(range(1, len(impresas) + 1)))
+
+    def test_el_rango_del_prompt_coincide_con_las_opciones(self):
+        total = len(self._opciones_impresas())
+        self.assertIn(f"[1-{total}]", self.main,
+                      "el prompt anuncia un rango distinto del número de opciones")
+        self.assertIn(f"elige entre 1 y {total}", self.main,
+                      "el mensaje de opción inválida anuncia otro rango")
+
+    def test_las_opciones_que_escriben_estan_conectadas(self):
+        """Las cuatro operaciones de escritura tienen que estar en el
+        despacho: son las que justifican el script."""
+        for funcion in ("planificar_creacion", "planificar_nuevos",
+                        "operacion_renombrado", "operacion_borrado"):
+            self.assertIn(funcion, self.main, f"{funcion} no está en el menú")
 
 
 if __name__ == "__main__":

@@ -9,7 +9,9 @@ vive aquí: canvas_toolkit.terms resuelve los datos y este módulo pone los
 menús y los mensajes de error.
 """
 
+import re
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pandas as pd
@@ -490,6 +492,319 @@ def acotar_cursos(seleccion: Seleccion) -> Seleccion:
             continue
         print(Fore.GREEN + f"\n✅ {len(elegidos)} curso(s) seleccionado(s).")
         return reagrupar_cursos(elegidos)
+
+
+# ── Selección directa de cursos (sin catálogo) ───────────────────────────────
+#
+# La vía de arriba (periodo → asignatura → cursos) sirve para el lote
+# planificado del semestre. Esta sirve para el encargo suelto: "crea los
+# subgrupos en estos tres cursos", que llega por correo con la URL del curso
+# o con un listado de ID SIS. No pasa por el catálogo de asignaturas: un
+# curso pedido a mano no tiene por qué estar en él, y exigirlo obligaría a
+# editar el catálogo para atender un caso puntual.
+#
+# El resultado es una Seleccion idéntica a la del flujo por catálogo, así que
+# todo lo que venga después (leer estado, planificar, informes) no distingue
+# de dónde salieron los cursos.
+
+# El ID que aparece en la URL del curso: .../courses/96855/... Se acepta la
+# URL entera pegada del navegador porque es lo que se tiene a mano, y también
+# el número suelto.
+PATRON_ID_EN_URL = re.compile(r"/courses/(\d+)")
+
+# Encabezados con los que puede venir la columna del ID SIS. Son los mismos
+# que reconoce 00_ampliacion_por_sis.py: "canvas" es como la nombra la base
+# que exporta el área.
+COLUMNAS_SIS_CURSO = ("id_sis", "sis_id", "id sis", "sis_course_id",
+                      "curso_sis", "canvas", "id_curso_sis")
+
+
+def extraer_course_id(texto: str) -> Optional[str]:
+    """El course_id de un token pegado por el usuario.
+
+    Acepta el número suelto ('96855') y la URL completa del navegador
+    ('https://poli.instructure.com/courses/96855/users'), que es lo que se
+    copia sin pensar. Devuelve None si no hay ningún ID reconocible.
+    """
+    texto = str(texto).strip()
+    if not texto:
+        return None
+    if texto.isdigit():
+        return texto
+    coincidencia = PATRON_ID_EN_URL.search(texto)
+    return coincidencia.group(1) if coincidencia else None
+
+
+def _periodo_del_curso(curso: dict, df_terms: Optional[pd.DataFrame]
+                       ) -> PeriodoSeleccionado:
+    """El periodo al que pertenece un curso ya descargado.
+
+    Se toma del propio curso (enrollment_term_id) y no de lo que haya elegido
+    el usuario: aquí no eligió periodo ninguno. Si el término está en el CSV
+    se recupera su INGRESO para que los informes salgan con la etiqueta
+    legible; si no, queda 'term-<id>' y el proceso sigue igual.
+    """
+    term_id = curso.get("enrollment_term_id")
+    if term_id is None:
+        return PeriodoSeleccionado(term_id="", etiqueta="sin periodo")
+    try:
+        return PeriodoSeleccionado.desde_term_id(term_id, df_terms)
+    except Exception:
+        # La etiqueta es cosmética: solo alimenta los informes. Un CSV de
+        # periodos incompleto no puede impedir trabajar en un curso que el
+        # usuario ya identificó por su ID.
+        return PeriodoSeleccionado(term_id=str(term_id), etiqueta=f"term-{term_id}")
+
+
+def resolver_cursos_por_id(client: CanvasClient, identificadores: Sequence[str],
+                           df_terms: Optional[pd.DataFrame] = None
+                           ) -> Tuple[Seleccion, List[Tuple[str, str]]]:
+    """Descarga los cursos indicados por course_id (el ID de la URL).
+
+    Devuelve (selección, fallos), donde cada fallo es (identificador, motivo).
+    No aborta ante uno malo: con diez ID pegados a mano, perder los nueve
+    buenos por un dígito de más obliga a repetir todo el pegado.
+    """
+    plano: List[Tuple[PeriodoSeleccionado, dict]] = []
+    fallos: List[Tuple[str, str]] = []
+    vistos: set = set()
+
+    for bruto in identificadores:
+        course_id = extraer_course_id(bruto)
+        if not course_id:
+            fallos.append((str(bruto), "no parece un ID de curso ni una URL de Canvas"))
+            continue
+        if course_id in vistos:
+            continue
+        vistos.add(course_id)
+        try:
+            curso = client.get(f"courses/{course_id}",
+                               operation=f"Buscar el curso {course_id}")
+        except CanvasAPIError as e:
+            fallos.append((str(bruto), str(e)))
+            continue
+        if not curso:
+            fallos.append((str(bruto), "no existe o el token no tiene acceso"))
+            continue
+        plano.append((_periodo_del_curso(curso, df_terms), curso))
+
+    return reagrupar_cursos(plano), fallos
+
+
+def resolver_cursos_por_sis(client: CanvasClient, sis_ids: Sequence[str],
+                            df_terms: Optional[pd.DataFrame] = None
+                            ) -> Tuple[Seleccion, List[Tuple[str, str]]]:
+    """Descarga los cursos indicados por sis_course_id.
+
+    Usa el lookup exacto de Canvas (courses/sis_course_id:) en vez de listar
+    el término entero: una llamada por curso, y el periodo sale del propio
+    curso, así que el archivo no necesita traerlo en una columna aparte.
+    """
+    plano: List[Tuple[PeriodoSeleccionado, dict]] = []
+    fallos: List[Tuple[str, str]] = []
+    vistos: set = set()
+
+    for bruto in sis_ids:
+        sis = str(bruto).strip()
+        if not sis:
+            continue
+        if sis.upper() in vistos:
+            continue
+        vistos.add(sis.upper())
+        try:
+            curso = client.get_by_sis_course_id(sis)
+        except CanvasAPIError as e:
+            fallos.append((sis, str(e)))
+            continue
+        if not curso:
+            fallos.append((sis, "no existe en Canvas o el token no tiene acceso"))
+            continue
+        plano.append((_periodo_del_curso(curso, df_terms), curso))
+
+    return reagrupar_cursos(plano), fallos
+
+
+def _resolver_columna_sis(df: pd.DataFrame) -> Optional[str]:
+    """La columna del ID SIS, tolerando mayúsculas y espacios."""
+    normalizadas = {str(c).strip().lower(): c for c in df.columns}
+    for candidata in COLUMNAS_SIS_CURSO:
+        if candidata in normalizadas:
+            return normalizadas[candidata]
+    return None
+
+
+def _separador_csv(ruta: Path) -> str:
+    """El separador de un CSV, entre los que de verdad se usan aquí.
+
+    Se mira la primera línea y gana el que más veces aparezca; sin ninguno,
+    coma, que es lo que produce un archivo de una sola columna.
+    """
+    with ruta.open(encoding="utf-8-sig", errors="replace") as archivo:
+        primera = archivo.readline()
+    candidatos = {",": primera.count(","), ";": primera.count(";"),
+                  "	": primera.count("	"), "|": primera.count("|")}
+    mejor = max(candidatos, key=candidatos.get)
+    return mejor if candidatos[mejor] else ","
+
+
+def leer_sis_de_archivo(ruta: Path) -> List[str]:
+    """Los ID SIS de un .xlsx/.csv, en el orden del archivo.
+
+    El encabezado se reconoce con tolerancia (ID_SIS, SIS_ID, sis_course_id,
+    CANVAS...) y las columnas de más se ignoran. Si ninguno de los nombres
+    conocidos aparece se usa la PRIMERA columna, recuperando su encabezado
+    como un dato más: el archivo que manda un coordinador suele ser una sola
+    columna sin encabezado, y rechazarlo por eso obligaría a editarlo antes
+    de cada corrida.
+    """
+    if not ruta.is_file():
+        raise FileNotFoundError(f"No se encontró el archivo: {ruta}")
+
+    if ruta.suffix.lower() in (".xlsx", ".xlsm", ".xls"):
+        df = pd.read_excel(ruta, dtype=str)
+    else:
+        # El separador se detecta a mano y NO con sep=None: el sniffer de
+        # Python, ante una sola columna de ID SIS, toma el guión de
+        # IPA-51176-202680-K1-10639 por separador y parte cada ID en trozos.
+        df = pd.read_csv(ruta, dtype=str, sep=_separador_csv(ruta),
+                         encoding="utf-8-sig")
+    if not len(df.columns):
+        return []
+
+    columna = _resolver_columna_sis(df)
+    if columna is None:
+        columna = df.columns[0]
+        valores = [str(columna)] + df[columna].tolist()
+    else:
+        valores = df[columna].tolist()
+
+    limpios: List[str] = []
+    for valor in valores:
+        if valor is None or (isinstance(valor, float) and pd.isna(valor)):
+            continue
+        texto = str(valor).strip()
+        if texto and texto.lower() not in ("nan", "none"):
+            limpios.append(texto)
+    return limpios
+
+
+def _avisar_fallos(fallos: Sequence[Tuple[str, str]]) -> None:
+    if not fallos:
+        return
+    print(Fore.RED + f"\n  ❌ {len(fallos)} identificador(es) sin curso:")
+    for identificador, motivo in fallos[:15]:
+        print(Fore.WHITE + f"    · {identificador}: {motivo}")
+    if len(fallos) > 15:
+        print(Fore.WHITE + f"    ... y {len(fallos) - 15} más")
+
+
+def _mostrar_cursos(seleccion: Seleccion) -> None:
+    plano = [(p, c) for p, cursos in seleccion for c in cursos]
+    print(Fore.GREEN + f"\n  ✅ {len(plano)} curso(s) resuelto(s):")
+    for periodo, curso in plano[:25]:
+        print(Fore.WHITE + f"    · {str(curso.get('id')):<8} "
+                           f"{str(curso.get('sis_course_id') or ''):<34} "
+                           f"{periodo.etiqueta}")
+    if len(plano) > 25:
+        print(Fore.WHITE + f"    ... y {len(plano) - 25} más")
+
+
+def pedir_cursos_por_id(client: CanvasClient,
+                        df_terms: Optional[pd.DataFrame] = None
+                        ) -> Optional[Seleccion]:
+    """Pide ID de curso pegados a mano y los resuelve. None si se cancela."""
+    print(Fore.CYAN + "\n  Pega los ID de curso separados por coma. Vale el número de")
+    print(Fore.WHITE + "  la URL (96855, 96860) o la URL completa. ENTER cancela.")
+    while True:
+        respuesta = input(Fore.YELLOW + "\nCursos: " + Style.RESET_ALL).strip()
+        if not respuesta:
+            return None
+        pedidos = [p.strip() for p in respuesta.split(",") if p.strip()]
+        titulo(f"📥 Buscando {len(pedidos)} curso(s) en Canvas")
+        seleccion, fallos = resolver_cursos_por_id(client, pedidos, df_terms)
+        _avisar_fallos(fallos)
+        if not seleccion:
+            print(Fore.RED + "\n  Ningún ID resolvió a un curso. Inténtalo de nuevo "
+                             "o pulsa ENTER para cancelar.")
+            continue
+        _mostrar_cursos(seleccion)
+        if fallos and not confirmar("\n¿Continuar solo con los cursos resueltos?"):
+            continue
+        return seleccion
+
+
+def pedir_cursos_por_sis(client: CanvasClient,
+                         df_terms: Optional[pd.DataFrame] = None
+                         ) -> Optional[Seleccion]:
+    """Pide la ruta de un archivo con ID SIS y resuelve sus cursos.
+
+    El periodo NO se pregunta: va dentro del propio ID SIS
+    (PROGRAMA-MATERIA-INGRESO-NRC) y se confirma con el término que devuelve
+    Canvas para cada curso.
+    """
+    print(Fore.CYAN + "\n  Ruta del archivo (.xlsx o .csv) con los ID SIS de los cursos.")
+    print(Fore.WHITE + "  Se usa la columna ID_SIS (o SIS_ID / sis_course_id / CANVAS); si")
+    print(Fore.WHITE + "  no hay encabezado se toma la primera columna. El periodo va")
+    print(Fore.WHITE + "  dentro del ID. ENTER cancela.")
+    while True:
+        respuesta = input(Fore.YELLOW + "\nArchivo: " + Style.RESET_ALL).strip()
+        if not respuesta:
+            return None
+        # Arrastrar el archivo hasta la consola lo pega entrecomillado.
+        ruta = Path(respuesta.strip('"').strip("'")).expanduser()
+        try:
+            sis_ids = leer_sis_de_archivo(ruta)
+        except FileNotFoundError as e:
+            print(Fore.RED + f"❌ {e}")
+            continue
+        except Exception as e:
+            print(Fore.RED + f"❌ No se pudo leer {ruta.name}: {type(e).__name__}: {e}")
+            continue
+
+        if not sis_ids:
+            print(Fore.RED + f"❌ {ruta.name} no tiene ningún ID SIS.")
+            continue
+
+        titulo(f"📥 Buscando {len(sis_ids)} curso(s) por ID SIS")
+        seleccion, fallos = resolver_cursos_por_sis(client, sis_ids, df_terms)
+        _avisar_fallos(fallos)
+        if not seleccion:
+            print(Fore.RED + "\n  Ningún ID SIS resolvió a un curso.")
+            continue
+        _mostrar_cursos(seleccion)
+        if fallos and not confirmar("\n¿Continuar solo con los cursos resueltos?"):
+            continue
+        return seleccion
+
+
+def seleccionar_cursos_libre(client: CanvasClient, df_terms: pd.DataFrame,
+                             asignaturas: List[Asignatura],
+                             origen: str = "el catálogo") -> Optional[Seleccion]:
+    """Elige cursos por catálogo o directamente por ID de URL / ID SIS.
+
+    Envuelve a seleccionar_cursos añadiéndole las dos vías directas, para los
+    encargos sueltos que no pasan por el catálogo de asignaturas. None si el
+    usuario decide salir.
+    """
+    while True:
+        opcion = elegir_opcion("¿Cómo quieres elegir los cursos?", [
+            f"Por periodo y asignatura ({origen})",
+            "Pegar los ID de curso (el número de la URL)",
+            "Desde un archivo con los ID SIS (el periodo va dentro)",
+            "Salir",
+        ])
+        if opcion == "1":
+            seleccion = seleccionar_cursos(client, df_terms, asignaturas, origen)
+        elif opcion == "2":
+            seleccion = pedir_cursos_por_id(client, df_terms)
+        elif opcion == "3":
+            seleccion = pedir_cursos_por_sis(client, df_terms)
+        else:
+            return None
+        if seleccion:
+            return seleccion
+        # Cancelar una vía devuelve a este menú en vez de salir del script: lo
+        # normal tras equivocarse de archivo es probar otra vía, no rearrancar.
 
 
 def seleccionar_cursos(client: CanvasClient, df_terms: pd.DataFrame,

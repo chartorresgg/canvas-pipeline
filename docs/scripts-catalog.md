@@ -118,13 +118,14 @@ Matricula docentes en sus cursos resolviendo automáticamente los identificadore
 
 ### `scripts/03_users/04_subgrupos/00_subgrupos.py` `canvas_toolkit`
 
-Crea la pestaña SUBGRUPOS de un curso y reparte a los estudiantes en subgrupos de trabajo (máx. 5, mín. 3), o distribuye a los que se matricularon después sin mover a nadie. Incluye el informe de pendientes por asignar y el cuerpo del correo para los coordinadores de facultad.
+Crea la pestaña SUBGRUPOS de un curso y reparte a los estudiantes en subgrupos de trabajo (máx. 5, mín. 3), o distribuye a los que se matricularon después sin mover a nadie. También renombra al estándar una pestaña que ya exista conservando su distribución, elimina pestañas de grupos (irreversible, con respaldo previo) e informa de la distribución actual de todas las pestañas. Incluye el informe de pendientes por asignar y el cuerpo del correo para los coordinadores de facultad.
 
 | | |
 |---|---|
-| **Entrada** | `data/00_asignaturas/asignaturas_subgrupos.xlsx` (hoja `asignaturas_subgrupos`, con la columna `FACULTAD`) + periodos de `data/00_terms/` |
+| **Entrada** | `data/00_asignaturas/asignaturas_subgrupos.xlsx` (hoja `asignaturas_subgrupos`, con la columna `FACULTAD`) + periodos de `data/00_terms/`. Para encargos sueltos, los cursos también se pueden dar por ID de la URL (pegados con coma) o desde un `.xlsx`/`.csv` con la columna de ID SIS, sin pasar por el catálogo |
 | **Salida** | `data/03_users/subgrupos/`: distribución aplicada, informe de estado, pendientes por facultad y `<informe>_correo.html` |
 | **Matrícula temporal** | Sí — se matricula como Operador solo durante las escrituras de cada curso, con diario en `matriculas_pendientes.json` |
+| **Cuidado** | La opción de eliminar pestañas borra grupos y membresías sin vuelta atrás: escribe un respaldo Excel de la distribución y exige teclear `BORRAR` |
 | **Nota** | El reparto es aleatorio pero reproducible: la semilla sale del `course_id` |
 
 ---
