@@ -102,6 +102,21 @@ Matricula o desmatricula usuarios en masa en Canvas a partir de un Excel. Soport
 
 ---
 
+### `scripts/03_users/01_enrollments/03_matricula_por_nrc.py` `canvas_toolkit`
+
+Matricula usuarios en cursos identificados por su **NRC** (el último tramo del ID SIS: `ART-41318-202660-B1-`**`10190`**), sin tener que traducir a mano PIDM y NRC a ids de Canvas. El usuario se identifica por PIDM o por correo institucional, con los lookups exactos de Canvas. Como el NRC se reutiliza cada periodo, la búsqueda devuelve varios cursos; el script lista solo los de periodos del último año —vigentes primero— para que el operador confirme cuál es, y deja los anteriores en una opción del mismo menú. Resuelve y muestra el plan completo antes de tocar Canvas, y omite a quien ya esté matriculado con ese mismo rol.
+
+| | |
+|---|---|
+| **Modo individual** | Interactivo: PIDM o correo + uno o varios NRC separados por coma |
+| **Entrada (modo masivo)** | `scripts/03_users/01_enrollments/matriculas_nrc.xlsx` (o la ruta que se indique) |
+| **Columnas** | `PIDM` o `CORREO` (basta una) · `NRC` (uno o varios separados por coma) · `ROL` (opcional) |
+| **Roles** | Menú con el catálogo de la cuenta si la API lo permite; hoy responde 403, así que se usa el catálogo local (Estudiante 3, Docente 4, Observador 7, Operador 35) con salida para escribir un `role_id` |
+| **Salida** | Excel de reporte en `data/01_enrollments/` con una fila por matrícula intentada |
+| **Nota** | Tiene modo simulación (dry-run) y matricula en estado `active` sin enviar el correo de notificación |
+
+---
+
 ### `scripts/03_users/01_enrollments/00_docentes/01_enrollment_docentes.py` `canvas_toolkit`
 
 Matricula docentes en sus cursos resolviendo automáticamente los identificadores de negocio: PIDM → Canvas User ID, PERIODO + NRC → Canvas Course ID. Lee un Excel compartido por OneDrive sin modificarlo.
