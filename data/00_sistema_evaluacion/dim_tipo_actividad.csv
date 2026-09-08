@@ -1,0 +1,10 @@
+tipo_id,nombre,descripcion
+CUESTIONARIO,Cuestionario,"Prueba de preguntas cerradas: quiz, parcial, examen o evaluación final, evaluación diagnóstica y actividades de puntos evaluables"
+ENTREGA,Actividad de entrega,"Documento o producto que el estudiante sube a la plataforma: ensayo, informe, laboratorio, taller, proyecto o actividad en contexto"
+FORO,Foro,"Espacio de discusión asincrónica: foro general, analítico, argumentativo o intercambio formativo"
+AUTOEVALUACION,Autoevaluación,Instrumento en el que el estudiante valora su propio desempeño
+COEVALUACION,Coevaluación,Evaluación entre pares o entre tutor y jefe de práctica
+HETEROEVALUACION,Heteroevaluación,Espacio para que el docente encargado asigne la nota directamente
+SUSTENTACION,Sustentación,Defensa oral del trabajo ante el tutor
+TRABAJO_COLABORATIVO,Trabajo colaborativo,Proceso grupal evaluado por rúbrica a lo largo de varias semanas
+AUTOGESTION,Autogestión,"Reflexión del estudiante sobre su avance en el saber, el hacer y el ser; se aplica dentro de la encuesta de percepción"

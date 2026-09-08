@@ -1,0 +1,4 @@
+modelo_id,nombre,anio,vigencia_desde,vigencia_hasta,documento_fuente,convencion_nombre
+ESCENARIOS_2022,Sistema de evaluación - Escenarios para el Aprendizaje,2022,2022,,Sistema de Evaluacion - Modelo por Escenarios - Versión original.pdf,Sin convención de nombre definida en el documento
+UNIDADES_2023,Sistema de evaluación - Escenarios para el Aprendizaje 2023 (segunda versión),2023,2023,,Sistema de Evaluacion - Modelo por Unidades - Versión original.pdf,"Prefijo ""Unidad N - ""; el sufijo (SN) solo aparece en el plan de 16 semanas"
+SECUENCIA_2026,Sistema de evaluación - Secuencia didáctica,2026,2026,,Sistema de evaluación - Modelo por Nueva Secuencia - (2026 Hilary).pdf,"Toda actividad termina con la semana entre paréntesis: ""(S12)"""

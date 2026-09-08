@@ -57,6 +57,11 @@ data/**/*_correo.html
 # proyecto.
 data/**/matriculas_pendientes.json
 
+# Checkpoints de la ampliación de estudiantes tardíos: llevan el PIDM de cada
+# estudiante y son el avance de UNA corrida en UNA máquina. Versionarlos haría
+# que el avance ajeno se leyera como propio.
+data/**/checkpoint_tardios_*.json
+
 # Warehouse: la base contiene datos personales (nombres, correos, SIS IDs) de
 # toda la institución. Nunca debe salir del equipo local.
 *.duckdb
@@ -83,3 +88,10 @@ build/
 dist/
 *.spec
 *.exe
+# Catálogo del Sistema de Evaluación: transcripción de los tres PDF oficiales
+# de lineamiento (planes y actividades). Excepción deliberada a la regla
+# global de *.csv de arriba — no lleva datos personales, es el lineamiento
+# institucional, y versionarlo es justo el punto: así un cambio de puntaje de
+# 150 a 160 queda en el historial en vez de perderse dentro del .duckdb.
+!data/00_sistema_evaluacion/
+!data/00_sistema_evaluacion/*.csv

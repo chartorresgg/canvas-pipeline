@@ -324,6 +324,17 @@ Descarga el informe `provisioning_csv` de Canvas (users, courses, enrollments, t
 | **Cuota** | Cada informe cuesta unos 7 puntos de cuota de la API |
 | **Cuidado** | La base contiene datos personales de toda la institución; está en `.gitignore` y no debe salir del equipo |
 
+### `scripts/07_warehouse/01_cargar_sistema_evaluacion.py` `canvas_toolkit`
+
+Carga el catálogo del Sistema de Evaluación (3 modelos, 22 planes, 128 actividades) desde CSV versionados y aplica su capa de vistas. No consume la API de Canvas: los CSV son la transcripción de los tres PDF oficiales de lineamiento y constituyen el "debe ser" contra el que se validarán los cursos. Ver [`sistema-evaluacion.md`](sistema-evaluacion.md).
+
+| | |
+|---|---|
+| **Entrada** | Los cinco CSV de `data/00_sistema_evaluacion/` (versionados en git) |
+| **Salida** | Tablas `raw_se_*` y vistas `dim_*`/`fact_*`/`rpt_*` en `data/warehouse/canvas.duckdb` |
+| **Cuota** | Ninguna: no habla con Canvas |
+| **Nota** | Idempotente. Imprime el cuadro de integridad y devuelve código 1 si alguna de las 14 reglas falla |
+
 ---
 
 

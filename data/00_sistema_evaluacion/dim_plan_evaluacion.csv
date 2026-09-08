@@ -1,0 +1,23 @@
+plan_id,modelo_id,nombre_plan,duracion_semanas,es_transversal,puntaje_total,nota
+ESC22-PRE-PROY,ESCENARIOS_2022,Pregrado - Enfoque por proyectos,8,false,500,
+ESC22-PRE-TEO,ESCENARIOS_2022,Pregrado - Enfoque por procesos - Tipo teórico,8,false,500,
+ESC22-PRE-TEOPRA,ESCENARIOS_2022,Pregrado - Enfoque por procesos - Tipo teórico-práctico,8,false,500,"Las tres entregas pueden ser independientes o una sola secuencial pensada en conjunto (escenarios 3, 5 y 7)"
+ESC22-PRE-CBAS,ESCENARIOS_2022,Pregrado - Enfoque por procesos - Caso Ciencias Básicas,8,false,500,"La ""Evaluación trabajo en equipo"" del escenario 7 se descompone en rúbrica (150), sustentación (40) y autoevaluación (10)"
+ESC22-PRE-PRAC,ESCENARIOS_2022,Pregrado - Enfoque por procesos - Práctica,16,false,500,Se organiza por semana; no usa unidades ni escenarios
+ESC22-POS-PROY,ESCENARIOS_2022,Posgrado - Enfoque por proyectos,8,false,500,
+ESC22-POS-TEO,ESCENARIOS_2022,Posgrado - Enfoque por procesos - Tipo teórico,8,false,500,
+ESC22-POS-TEOPRA,ESCENARIOS_2022,Posgrado - Enfoque por procesos - Tipo teórico-práctico,8,false,500,
+UNI23-PRE-TEO,UNIDADES_2023,Pregrado - Teórico,8,false,500,"Al ser un módulo teórico, la actividad de la unidad 2 es la única entrega del plan"
+UNI23-POS-TEO,UNIDADES_2023,Posgrado - Teórico,8,false,500,"El módulo debe plantear la actividad de entrega 2 (semana 7) O el examen final (semana 8), nunca las dos"
+UNI23-PRE-TEOPRA,UNIDADES_2023,Pregrado - Teórico-práctico,8,false,500,
+UNI23-POS-TEOPRA,UNIDADES_2023,Posgrado - Teórico-práctico,8,false,500,
+UNI23-PRAC-08,UNIDADES_2023,Práctico - 8 semanas,8,false,500,Un solo plan para pregrado y posgrado
+UNI23-PRAC-16,UNIDADES_2023,Práctico - 16 semanas,16,false,500,Un solo plan para pregrado y posgrado
+SEC26-PRE-TEO-08,SECUENCIA_2026,Pregrado - Módulos teórico y teórico-práctico,8,false,500,Un solo plan para las tipologías teórico y teórico-práctico
+SEC26-PRE-TEO-16,SECUENCIA_2026,Pregrado - Módulos teórico y teórico-práctico (transversales),16,true,500,Mismas actividades que el plan de 8 semanas; cambian las semanas
+SEC26-PRE-PRAC-08,SECUENCIA_2026,Pregrado - Módulos prácticos,8,false,500,"Estructura opcional; puede variar según la Dirección de Escuela, avalada por Decanatura"
+SEC26-PRE-PRAC-16,SECUENCIA_2026,Pregrado - Módulos prácticos transversales,16,true,500,"Estructura opcional; puede variar según la Dirección de Escuela, avalada por Decanatura"
+SEC26-POS-FUND-08,SECUENCIA_2026,Posgrado - Módulos de fundamentación,8,false,500,
+SEC26-POS-FUND-16,SECUENCIA_2026,Posgrado - Módulos de fundamentación (transversales),16,true,500,Mismas actividades que el plan de 8 semanas; cambian las semanas
+SEC26-POS-PROF-08,SECUENCIA_2026,Posgrado - Módulos de profundización,8,false,500,Este plan no contempla evaluación diagnóstica
+SEC26-POS-PROF-16,SECUENCIA_2026,Posgrado - Módulos de profundización (transversales),16,true,500,Este plan no contempla evaluación diagnóstica
