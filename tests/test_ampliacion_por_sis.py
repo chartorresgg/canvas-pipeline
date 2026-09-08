@@ -299,6 +299,169 @@ class TestLeerEntrada(unittest.TestCase):
         self.assertEqual(len(filas), 2)
         self.assertEqual(len(descartes), 1)
 
+    def test_la_columna_canvas_se_lee_como_id_sis(self):
+        """La base de matricula tardia que exporta el area nombra CANVAS a la
+        columna del sis_course_id. Es el mismo dato con otro encabezado: si no
+        se reconoce, el archivo entero se rechaza por 'falta columna de ID SIS'
+        aunque todas sus filas sean validas."""
+        filas, descartes = self._leer([
+            {"CANVAS": "DRE-51391-202680-K1-10639", "PIDM": 146451}])
+        self.assertEqual(descartes, [])
+        self.assertEqual(len(filas), 1)
+        self.assertEqual(filas[0].ingreso, "202680-K1")
+
+    def test_una_columna_extra_no_estorba(self):
+        """Esa misma base trae PERIODO ademas de CANVAS y PIDM. El periodo real
+        se extrae del ID SIS, asi que la columna sobra, pero no debe romper."""
+        filas, descartes = self._leer([
+            {"CANVAS": "DRE-51391-202680-K1-10639", "PIDM": 146451,
+             "PERIODO": "202680-K1"}])
+        self.assertEqual(descartes, [])
+        self.assertEqual(len(filas), 1)
+
+
+class TestConservarInicio(unittest.TestCase):
+    """La ampliación mueve el CIERRE, nunca la apertura.
+
+    El estudiante de matrícula tardía necesita más plazo para entregar, no que
+    la actividad se le vuelva a abrir hoy: mandar unlock_at con la fecha de la
+    corrida le ocultaría una actividad que ya tenía visible."""
+
+    def test_el_script_pide_conservar_la_apertura(self):
+        objetivo = aps.Objetivo(
+            fila=aps.Fila("DRE-51391-202680-K1-10639", "146451", "202680-K1",
+                          TERM_K1, "202680-K1"),
+            estudiante={"id": 555, "name": "Alguien"},
+            curso={"id": 101, "name": "Curso"})
+        objetivo.actividades = [actividad(7)]
+
+        with mock.patch.object(aps, "motor") as motor:
+            motor.extender_actividad_estudiante.return_value = True
+            motor.sin_intentos = aps.sin_intentos
+            aps.aplicar([objetivo], AHORA)
+
+        args, _ = motor.extender_actividad_estudiante.call_args
+        # fecha_inicio (4o posicional) va en None: conservar la apertura.
+        self.assertIsNone(
+            args[3],
+            "con una fecha de inicio el override reescribe la fecha de apertura")
+
+
+class TestSolicitarFechaCierre(unittest.TestCase):
+    """Solo se pide el cierre, porque la apertura ya no se toca.
+
+    El selector del motor pedía un rango inicio→fin; aquí el inicio sería un
+    dato que se teclea y se descarta."""
+
+    def _pedir(self, respuestas):
+        with mock.patch("builtins.input", side_effect=respuestas):
+            return aps.solicitar_fecha_cierre()
+
+    def test_una_fecha_futura_cierra_a_las_2355(self):
+        fecha = self._pedir(["31/12/2026", "s"])
+        self.assertEqual((fecha.day, fecha.month, fecha.year), (31, 12, 2026))
+        self.assertEqual((fecha.hour, fecha.minute), (23, 55))
+
+    def test_se_puede_dar_la_hora_exacta(self):
+        fecha = self._pedir(["31/12/2026 18:30", "s"])
+        self.assertEqual((fecha.hour, fecha.minute), (18, 30))
+
+    def test_una_fecha_pasada_se_rechaza(self):
+        """Ampliar a una fecha ya vencida deja la actividad igual de cerrada:
+        el lote entero no serviría y no se notaría hasta mirar Canvas."""
+        fecha = self._pedir(["01/01/2020", "31/12/2026", "s"])
+        self.assertEqual(fecha.year, 2026)
+
+    def test_un_formato_invalido_vuelve_a_preguntar(self):
+        fecha = self._pedir(["mañana", "31/12/2026", "s"])
+        self.assertEqual(fecha.year, 2026)
+
+    def test_enter_vacio_cancela(self):
+        self.assertIsNone(self._pedir([""]))
+
+    def test_no_confirmar_permite_corregir(self):
+        """Un dedazo en el año no debe quedar aplicado por no poder volver."""
+        fecha = self._pedir(["31/12/2030", "n", "31/12/2026", "s"])
+        self.assertEqual(fecha.year, 2026)
+
+
+class TestFiltrarPorPeriodo(unittest.TestCase):
+    """Elegir que periodos de la base se procesan en esta corrida.
+
+    La base trae varios semestres juntos y una corrida completa son horas de
+    llamadas al API. Procesar un periodo chico primero permite revisar el
+    informe antes de comprometerse con el resto."""
+
+    def _filas(self):
+        with TemporaryDirectory() as tmp:
+            ruta = Path(tmp) / "data.xlsx"
+            pd.DataFrame([
+                {"ID_SIS": "DRE-51391-202680-K1-10639", "PIDM": 1},
+                {"ID_SIS": "DRE-51391-202680-K1-10640", "PIDM": 2},
+                {"ID_SIS": "DRE-51391-202660-B1-10641", "PIDM": 3},
+            ]).to_excel(ruta, index=False)
+            filas, _ = aps.leer_entrada(ruta, terms_df())
+        return filas
+
+    def _filtrar(self, respuestas):
+        with mock.patch("builtins.input", side_effect=respuestas):
+            return aps.filtrar_por_periodo(self._filas())
+
+    def test_enter_deja_pasar_todo(self):
+        """El default no debe cambiar el comportamiento que ya existia."""
+        self.assertEqual(len(self._filtrar([""])), 3)
+
+    def test_se_puede_elegir_un_solo_periodo(self):
+        filas = self._filtrar(["2"])
+        self.assertEqual({f.etiqueta_periodo for f in filas}, {"202680-K1"})
+        self.assertEqual(len(filas), 2)
+
+    def test_se_pueden_elegir_varios(self):
+        filas = self._filtrar(["1,2"])
+        self.assertEqual(len(filas), 3)
+
+    def test_una_entrada_invalida_vuelve_a_preguntar(self):
+        """Un dedazo no puede saltarse el filtro y mandar la corrida completa."""
+        filas = self._filtrar(["9", "1"])
+        self.assertEqual({f.etiqueta_periodo for f in filas}, {"202660-B1"})
+
+    def test_con_un_solo_periodo_no_pregunta(self):
+        """Sin nada que elegir, preguntar solo estorba: si pidiera input aqui,
+        el side_effect vacio lanzaria StopIteration y la prueba fallaria."""
+        with TemporaryDirectory() as tmp:
+            ruta = Path(tmp) / "data.xlsx"
+            pd.DataFrame([
+                {"ID_SIS": "DRE-51391-202680-K1-10639", "PIDM": 1}]).to_excel(ruta, index=False)
+            filas, _ = aps.leer_entrada(ruta, terms_df())
+        with mock.patch("builtins.input", side_effect=[]):
+            self.assertEqual(len(aps.filtrar_por_periodo(filas)), 1)
+
+
+class TestResolverArchivoEntrada(unittest.TestCase):
+    """De donde sale el Excel: argumento > TARDIOS_FILE > data.xlsx.
+
+    El area exporta el archivo con otros nombres y en otras carpetas, y apuntar
+    a la copia equivocada es ampliarle a la lista de otro semestre."""
+
+    def test_el_argumento_gana(self):
+        ruta = aps._resolver_archivo_entrada(["/datos/otro.xlsx"])
+        self.assertEqual(ruta.name, "otro.xlsx")
+
+    def test_sin_argumento_manda_la_variable_de_entorno(self):
+        with mock.patch.dict(os.environ, {"TARDIOS_FILE": "/datos/env.xlsx"}):
+            self.assertEqual(aps._resolver_archivo_entrada([]).name, "env.xlsx")
+
+    def test_el_argumento_tiene_prioridad_sobre_la_variable(self):
+        with mock.patch.dict(os.environ, {"TARDIOS_FILE": "/datos/env.xlsx"}):
+            ruta = aps._resolver_archivo_entrada(["/datos/arg.xlsx"])
+            self.assertEqual(ruta.name, "arg.xlsx")
+
+    def test_sin_nada_cae_en_el_default_junto_al_script(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            ruta = aps._resolver_archivo_entrada([])
+        self.assertEqual(ruta, aps.ARCHIVO_POR_DEFECTO)
+        self.assertEqual(ruta.name, "data.xlsx")
+
 
 if __name__ == "__main__":
     unittest.main()

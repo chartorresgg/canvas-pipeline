@@ -13,6 +13,13 @@ Entrada: data.xlsx junto a este script, con dos columnas:
     ID_SIS                       PIDM
     DRE-51391-202680-K1-10639    146451
 
+Los encabezados se reconocen con tolerancia: la columna del curso puede venir
+como ID_SIS, SIS_ID, sis_course_id o CANVAS (como la nombra la base de
+matricula tardia del area), y las columnas de mas se ignoran. Para leer otro
+archivo, se pasa su ruta como argumento o en la variable TARDIOS_FILE:
+
+    python 00_ampliacion_por_sis.py ../assignments/estudiantes_tardios.xlsx
+
 El periodo NO se pide: viene dentro del propio ID_SIS. El formato es
     <PROGRAMA>-<MATERIA>-<INGRESO>-<NRC>   p. ej. DRE-51391-202680-K1-10639
 y el INGRESO ("202680-K1") se resuelve contra data/00_terms/terms_power_bi.csv
@@ -46,6 +53,11 @@ ilimitados) no se le toca nada.
 El script arranca siempre preguntando simulación o ejecución real, y no
 escribe nada en Canvas hasta que se confirma la vista previa completa.
 
+Cuando el archivo trae varios periodos se puede elegir cuáles procesar, antes
+de la primera llamada a Canvas: una corrida completa son horas, y hacer
+primero un periodo pequeño permite revisar el informe antes de lanzar el
+resto. ENTER los toma todos.
+
 Reutiliza el motor ya probado de 02_ampliacion_actividades.py (presets de
 fechas, lectura de actividades y creación de overrides) importándolo, no
 copiándolo: ese archivo empieza por un dígito, así que se carga con
@@ -53,6 +65,7 @@ importlib.
 """
 
 import importlib.util
+import os
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -77,7 +90,23 @@ from canvas_toolkit.cli import confirmar, extraer_nombre_curso
 init(autoreset=True)
 
 BAR = "─" * 62
-ARCHIVO_ENTRADA = Path(__file__).resolve().parent / "data.xlsx"
+# El archivo de entrada por defecto vive junto al script, pero el area lo
+# exporta con otros nombres y en otras carpetas (p. ej. estudiantes_tardios.xlsx
+# en 04_activities/assignments). Se puede apuntar a otro con el primer argumento
+# de linea de comandos o con TARDIOS_FILE, mismo patron que FECHAS_SOURCE_DIR
+# en 01_fechas_actividades.py.
+ARCHIVO_POR_DEFECTO = Path(__file__).resolve().parent / "data.xlsx"
+
+
+def _resolver_archivo_entrada(argumentos=None) -> Path:
+    """Ruta del Excel de entrada: argumento > TARDIOS_FILE > data.xlsx."""
+    argumentos = sys.argv[1:] if argumentos is None else argumentos
+    if argumentos:
+        return Path(argumentos[0]).expanduser()
+    desde_entorno = os.getenv("TARDIOS_FILE")
+    if desde_entorno:
+        return Path(desde_entorno).expanduser()
+    return ARCHIVO_POR_DEFECTO
 OUTPUT_DIR = Path(__file__).resolve().parents[3] / "data" / "04_activities" / "ampliacion_tardios"
 
 # Cuántos pares (estudiante, curso) se resuelven contra Canvas a la vez. El
@@ -174,7 +203,10 @@ def titulo(texto: str) -> None:
 
 # ── Fase 1: leer y validar el Excel (sin tocar Canvas) ───────────────────────
 
-COLUMNAS_ID_SIS = ("id_sis", "sis_id", "id sis", "sis_course_id", "curso_sis")
+# "canvas" es como la nombra la base de matrícula tardía que exporta el área;
+# el contenido es el mismo sis_course_id.
+COLUMNAS_ID_SIS = ("id_sis", "sis_id", "id sis", "sis_course_id", "curso_sis",
+                   "canvas")
 COLUMNAS_PIDM = ("pidm", "user_id", "sis_user_id", "sis_id_estudiante", "id_estudiante")
 
 
@@ -279,6 +311,55 @@ def resumir_entrada(filas: List[Fila], descartes: List[Descarte]) -> None:
                                 f"{descarte.pidm or '(vacío)'} — {descarte.motivo}")
         if len(descartes) > 10:
             print(Fore.YELLOW + f"     … y {len(descartes) - 10} más (van en el informe)")
+
+
+def filtrar_por_periodo(filas: List[Fila]) -> List[Fila]:
+    """Deja al operador quedarse con uno o varios periodos del archivo.
+
+    La base trae varios semestres juntos y no siempre se quieren todos en la
+    misma corrida: procesar un periodo chico primero permite ver el informe
+    completo antes de comprometerse con miles de filas. Se pregunta ANTES de
+    tocar Canvas para no gastar llamadas en filas que se van a descartar.
+
+    ENTER sin escribir nada = todos los periodos (comportamiento anterior).
+    """
+    etiquetas = sorted({f.etiqueta_periodo for f in filas})
+    if len(etiquetas) < 2:
+        return filas
+
+    conteo = {e: sum(1 for f in filas if f.etiqueta_periodo == e) for e in etiquetas}
+
+    print(Fore.WHITE + "\n  ¿Qué periodos procesar?")
+    for numero, etiqueta in enumerate(etiquetas, start=1):
+        print(Fore.WHITE + f"    {numero}) {etiqueta:<14} {conteo[etiqueta]} fila(s)")
+    print(Fore.WHITE + "    ENTER = todos")
+
+    while True:
+        respuesta = input("\n  Números separados por coma (o ENTER): ").strip()
+        if not respuesta:
+            return filas
+
+        elegidos = set()
+        valido = True
+        for parte in respuesta.replace(" ", "").split(","):
+            if not parte:
+                continue
+            if not parte.isdigit() or not (1 <= int(parte) <= len(etiquetas)):
+                print(Fore.YELLOW + f"  '{parte}' no es una opción entre 1 y {len(etiquetas)}.")
+                valido = False
+                break
+            elegidos.add(etiquetas[int(parte) - 1])
+
+        if not valido:
+            continue
+        if not elegidos:
+            print(Fore.YELLOW + "  No seleccionaste ninguno.")
+            continue
+
+        filtradas = [f for f in filas if f.etiqueta_periodo in elegidos]
+        print(Fore.WHITE + f"\n  Seleccionado(s): {', '.join(sorted(elegidos))}"
+                           f"  →  {len(filtradas)} fila(s)")
+        return filtradas
 
 
 # ── Fase 2: resolver contra Canvas ───────────────────────────────────────────
@@ -440,12 +521,62 @@ def conceder_intento(objetivo: Objetivo, actividad: dict) -> Tuple[bool, str]:
         return False, str(e)
 
 
+def solicitar_fecha_cierre() -> Optional[datetime]:
+    """Pide solo la fecha de cierre de la ampliación.
+
+    El selector del motor (solicitar_fechas_extension) pide un rango completo
+    inicio→fin, porque las opciones 4, 5 y 6 sí mueven la apertura. Aquí la
+    apertura se conserva, así que ese campo no se usa: pedirlo solo confunde
+    al operador y le hace teclear un dato que se descarta.
+
+    Se acepta DD/MM/YYYY (cierra a las 23:55, como los presets del motor) o
+    DD/MM/YYYY HH:MM para una hora exacta. Devuelve None si se cancela.
+    """
+    print(Fore.WHITE + "\n  Fecha de CIERRE de las actividades ampliadas.")
+    print(Fore.WHITE + "  Formatos: DD/MM/YYYY  (cierra 23:55)  o  DD/MM/YYYY HH:MM")
+    print(Fore.WHITE + "  ENTER vacío para cancelar.")
+
+    while True:
+        texto = input("\n  Nueva fecha de cierre: ").strip()
+        if not texto:
+            return None
+
+        for formato, ajuste in (("%d/%m/%Y %H:%M", None),
+                                ("%d/%m/%Y", {"hour": 23, "minute": 55})):
+            try:
+                fecha = datetime.strptime(texto, formato)
+            except ValueError:
+                continue
+            if ajuste:
+                fecha = fecha.replace(second=0, microsecond=0, **ajuste)
+            else:
+                fecha = fecha.replace(second=0, microsecond=0)
+            break
+        else:
+            print(Fore.YELLOW + "  ❌ Formato no válido. Use DD/MM/YYYY o DD/MM/YYYY HH:MM")
+            continue
+
+        # Una fecha pasada dejaria la actividad tan vencida como estaba: el
+        # lote entero no serviria de nada y no se veria hasta revisar Canvas.
+        if fecha <= datetime.now():
+            print(Fore.YELLOW + f"  ❌ {fecha.strftime('%d/%m/%Y %H:%M')} ya pasó. "
+                                "La ampliación no serviría de nada.")
+            continue
+
+        dias = (fecha - datetime.now()).days
+        print(Fore.WHITE + f"\n  🔴 Cierre: {fecha.strftime('%d/%m/%Y %H:%M')}  "
+                           f"(dentro de {dias} día(s))")
+        if confirmar("  ¿Confirmar esta fecha?"):
+            return fecha
+        print(Fore.YELLOW + "  ↩️  Volviendo…")
+
+
 # ── Fase 4: vista previa ─────────────────────────────────────────────────────
 
-def mostrar_vista_previa(objetivos: List[Objetivo], inicio: datetime, fin: datetime) -> None:
+def mostrar_vista_previa(objetivos: List[Objetivo], fin: datetime) -> None:
     titulo("📋 VISTA PREVIA — AMPLIACIONES A APLICAR")
-    print(Fore.WHITE + f"  Nuevas fechas: 🟢 {inicio.strftime('%d/%m/%Y %H:%M')}  →  "
-                       f"🔴 {fin.strftime('%d/%m/%Y %H:%M')}")
+    print(Fore.WHITE + f"  Nuevo cierre: 🔴 {fin.strftime('%d/%m/%Y %H:%M')}")
+    print(Fore.WHITE + "  La fecha de apertura de cada actividad NO se modifica.")
 
     por_estudiante: Dict[str, List[Objetivo]] = {}
     for objetivo in objetivos:
@@ -485,7 +616,7 @@ def mostrar_vista_previa(objetivos: List[Objetivo], inicio: datetime, fin: datet
 
 # ── Fase 5: aplicar ──────────────────────────────────────────────────────────
 
-def aplicar(objetivos: List[Objetivo], inicio: datetime, fin: datetime) -> List[dict]:
+def aplicar(objetivos: List[Objetivo], fin: datetime) -> List[dict]:
     """Amplía la fecha de cada actividad y, si hace falta, concede el intento.
 
     La fecha va primero: si la ampliación falla no tiene sentido regalar un
@@ -498,7 +629,9 @@ def aplicar(objetivos: List[Objetivo], inicio: datetime, fin: datetime) -> List[
     otro dejaría duplicados) y hace PUT sobre él en vez de POST.
     """
     titulo("🚀 APLICANDO AMPLIACIONES")
-    inicio_iso, fin_iso = inicio.isoformat(), fin.isoformat()
+    # fecha_inicio=None es como el motor expresa "conservar el inicio": el
+    # override solo mueve vencimiento y cierre.
+    fin_iso = fin.isoformat()
     resultados: List[dict] = []
 
     for objetivo in objetivos:
@@ -508,9 +641,12 @@ def aplicar(objetivos: List[Objetivo], inicio: datetime, fin: datetime) -> List[
             print(Fore.WHITE + f"    📝 {actividad['name']}")
             vence = actividad.get("due_at_local")
             try:
+                # fecha_inicio=None: la actividad mantiene su fecha de
+                # apertura. Aqui solo se corre el cierre, que es lo que bloquea
+                # al estudiante que se matriculo tarde.
                 ok = motor.extender_actividad_estudiante(
                     objetivo.curso["id"], actividad["id"], objetivo.estudiante["id"],
-                    inicio_iso, fin_iso, actividad["name"], objetivo.estudiante)
+                    None, fin_iso, actividad["name"], objetivo.estudiante)
                 error = ""
             except CanvasAPIError as e:
                 ok, error = False, str(e)
@@ -537,7 +673,7 @@ def aplicar(objetivos: List[Objetivo], inicio: datetime, fin: datetime) -> List[
                 "Actividad_ID": actividad["id"],
                 "Actividad": actividad["name"],
                 "Vencia_El": vence.strftime("%Y-%m-%d %H:%M") if vence else "",
-                "Nueva_Fecha_Inicio": inicio.strftime("%Y-%m-%d %H:%M"),
+                "Apertura": "Sin cambio",
                 "Nueva_Fecha_Fin": fin.strftime("%Y-%m-%d %H:%M"),
                 "Tenia_Override": "Sí" if actividad.get("tiene_override_personal") else "No",
                 "Intentos_Disponibles_Antes": actividad.get("intentos_disponibles"),
@@ -553,7 +689,7 @@ def aplicar(objetivos: List[Objetivo], inicio: datetime, fin: datetime) -> List[
 
 COLUMNAS_RESULTADO = [
     "PIDM", "Estudiante", "Canvas_User_ID", "ID_SIS", "Curso", "Canvas_Course_ID",
-    "Periodo", "Actividad_ID", "Actividad", "Vencia_El", "Nueva_Fecha_Inicio",
+    "Periodo", "Actividad_ID", "Actividad", "Vencia_El", "Apertura",
     "Nueva_Fecha_Fin", "Tenia_Override", "Intentos_Disponibles_Antes",
     "Intento_Extra", "Resultado", "Error",
 ]
@@ -567,7 +703,7 @@ def _a_dataframe(filas: List[dict], columnas: List[str]) -> pd.DataFrame:
 
 
 def generar_informe(resultados: List[dict], descartes: List[Descarte],
-                    inicio: datetime, fin: datetime, simulacion: bool) -> Optional[Path]:
+                    fin: datetime, simulacion: bool) -> Optional[Path]:
     if not resultados and not descartes:
         print(Fore.YELLOW + "\n  Nada que informar.")
         return None
@@ -590,7 +726,7 @@ def generar_informe(resultados: List[dict], descartes: List[Descarte],
         with pd.ExcelWriter(parcial, engine="openpyxl") as writer:
             pd.DataFrame({
                 "Métrica": [
-                    "Modo", "Fecha de ejecución", "Nueva fecha inicio", "Nueva fecha fin",
+                    "Modo", "Fecha de ejecución", "Apertura", "Nuevo cierre",
                     "Ampliaciones aplicadas", "Ampliaciones fallidas",
                     "Intentos extra concedidos", "Intentos extra fallidos",
                     "Estudiantes afectados", "Cursos afectados", "Filas descartadas",
@@ -598,7 +734,7 @@ def generar_informe(resultados: List[dict], descartes: List[Descarte],
                 "Valor": [
                     "SIMULACIÓN (sin cambios reales)" if simulacion else "Ejecución real",
                     datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    inicio.strftime("%Y-%m-%d %H:%M"),
+                    "Sin cambio (se conserva la de cada actividad)",
                     fin.strftime("%Y-%m-%d %H:%M"),
                     len(aplicadas), len(fallidas),
                     int((df["Intento_Extra"] == "Concedido").sum()) if not df.empty else 0,
@@ -647,13 +783,15 @@ def main() -> None:
         sys.exit(1)
 
     # ── Fase 1 ────────────────────────────────────────────────────────────
-    titulo(f"📖 Leyendo {ARCHIVO_ENTRADA.name}")
-    if not ARCHIVO_ENTRADA.is_file():
-        print(Fore.RED + f"\n❌ No se encontró {ARCHIVO_ENTRADA}")
+    archivo_entrada = _resolver_archivo_entrada()
+    titulo(f"📖 Leyendo {archivo_entrada.name}")
+    if not archivo_entrada.is_file():
+        print(Fore.RED + f"\n❌ No se encontró {archivo_entrada}")
+        print(Fore.YELLOW + "   Indica otro archivo con:  python 00_ampliacion_por_sis.py <ruta.xlsx>")
         sys.exit(1)
 
     try:
-        filas, descartes = leer_entrada(ARCHIVO_ENTRADA, df_terms)
+        filas, descartes = leer_entrada(archivo_entrada, df_terms)
     except (ValueError, OSError) as e:
         print(Fore.RED + f"\n❌ No se pudo leer el archivo: {e}")
         sys.exit(1)
@@ -662,6 +800,14 @@ def main() -> None:
     if not filas:
         print(Fore.RED + "\n❌ No quedó ninguna fila válida que procesar.")
         return
+
+    # Se pregunta antes de tocar Canvas: filtrar aquí ahorra las llamadas de
+    # los periodos que no se van a procesar.
+    filas = filtrar_por_periodo(filas)
+    if not filas:
+        print(Fore.RED + "\n❌ No quedó ninguna fila tras filtrar por periodo.")
+        return
+
     if not confirmar("\n¿Continuar y consultar estas filas en Canvas?"):
         print(Fore.YELLOW + "Cancelado.")
         return
@@ -670,14 +816,26 @@ def main() -> None:
     titulo("🔎 Resolviendo estudiantes y cursos en Canvas")
     cache_estudiantes, cache_cursos = _precargar(client, filas)
 
+    # La verificacion de matricula es una llamada por fila. En serie, con 4.262
+    # filas son ~14 minutos sin imprimir nada: indistinguible de un cuelgue. Se
+    # reparte en el mismo pool que _precargar y se reporta el avance.
     objetivos: List[Objetivo] = []
-    for fila in filas:
-        objetivo, descarte = resolver_objetivo(
-            client, fila, df_terms, cache_estudiantes, cache_cursos)
-        if descarte:
-            descartes.append(descarte)
-        else:
-            objetivos.append(objetivo)
+    print(Fore.WHITE + f"  Verificando matricula de {len(filas)} fila(s) "
+                       f"({HILOS} en paralelo)…")
+
+    def _resolver(fila: Fila):
+        return resolver_objetivo(client, fila, df_terms, cache_estudiantes, cache_cursos)
+
+    with ThreadPoolExecutor(max_workers=HILOS) as pool:
+        for hechas, (objetivo, descarte) in enumerate(pool.map(_resolver, filas), start=1):
+            if descarte:
+                descartes.append(descarte)
+            else:
+                objetivos.append(objetivo)
+            if hechas % 100 == 0 or hechas == len(filas):
+                print(Fore.WHITE + f"    {hechas}/{len(filas)} verificadas…",
+                      end="\r", flush=True)
+    print()
 
     print(Fore.WHITE + f"\n  {len(objetivos)} par(es) estudiante-curso válidos "
                        f"de {len(filas)} fila(s)")
@@ -708,19 +866,20 @@ def main() -> None:
 
     if not con_vencidas:
         print(Fore.GREEN + "\n  ✅ Ningún estudiante tiene quizzes vencidos. No hay nada que ampliar.")
-        generar_informe([], descartes, ahora, ahora, simulacion)
+        generar_informe([], descartes, ahora, simulacion)
         return
 
-    # ── Fechas de la ampliación ───────────────────────────────────────────
-    titulo("📅 FECHAS DE LA AMPLIACIÓN")
-    print(Fore.WHITE + "  Aplican a todas las actividades de la vista previa.")
-    inicio, fin, _ = motor.solicitar_fechas_extension(None)
-    if not inicio or not fin:
-        print(Fore.RED + "\n❌ No se establecieron las fechas. Cancelado.")
+    # ── Fecha de la ampliación ────────────────────────────────────────────
+    titulo("📅 FECHA DE CIERRE DE LA AMPLIACIÓN")
+    print(Fore.WHITE + "  Aplica a todas las actividades de la vista previa.")
+    print(Fore.YELLOW + "  La apertura de cada actividad se conserva tal como está.")
+    fin = solicitar_fecha_cierre()
+    if not fin:
+        print(Fore.RED + "\n❌ No se estableció la fecha. Cancelado.")
         return
 
     # ── Fase 4 ────────────────────────────────────────────────────────────
-    mostrar_vista_previa(con_vencidas, inicio, fin)
+    mostrar_vista_previa(con_vencidas, fin)
     if descartes:
         print(Fore.YELLOW + f"\n  ⚠️  {len(descartes)} fila(s) quedaron fuera "
                             "(van en la hoja 'Descartadas' del informe)")
@@ -734,7 +893,7 @@ def main() -> None:
         return
 
     # ── Fases 5 y 6 ───────────────────────────────────────────────────────
-    resultados = aplicar(con_vencidas, inicio, fin)
+    resultados = aplicar(con_vencidas, fin)
 
     aplicadas = sum(1 for r in resultados if r["Resultado"] == "Aplicada")
     fallidas = len(resultados) - aplicadas
@@ -754,7 +913,7 @@ def main() -> None:
     if simulacion:
         print(Fore.YELLOW + "\n  🧪 SIMULACIÓN: no se modificó nada en Canvas.")
 
-    generar_informe(resultados, descartes, inicio, fin, simulacion)
+    generar_informe(resultados, descartes, fin, simulacion)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ carga por ruta.
 import importlib.util
 import os
 import unittest
+from unittest import mock
 from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -286,6 +287,122 @@ class TestResolverFila(unittest.TestCase):
             amp._resolver_fila({"username": "a@b.co", "sis_course_id": "X",
                                 "nombre_examen": "Q"}, cache)
         self.assertEqual(len(llamadas), 1)
+
+
+class TestConservarInicioEnElOverride(unittest.TestCase):
+    """El override manda unlock_at solo cuando se quiere mover la apertura.
+
+    Es un solo campo, pero decide si al estudiante se le da mas plazo o se le
+    vuelve a esconder la actividad hasta la fecha de la corrida."""
+
+    def _payload(self, fecha_inicio="2026-09-01T00:00:00", override_existente=None):
+        capturado = {}
+
+        class Respuesta:
+            status_code = 201
+            text = ""
+
+        def request(metodo, endpoint, json=None, **kw):
+            capturado["payload"] = json
+            return Respuesta()
+
+        with mock.patch.object(amp, "obtener_override_del_estudiante",
+                               return_value=override_existente),              mock.patch.object(amp.client, "request", side_effect=request):
+            amp.extender_actividad_estudiante(
+                1, 2, 3, fecha_inicio, "2026-09-30T23:55:00",
+                "Quiz", {"name": "Estudiante"})
+        return capturado["payload"]["assignment_override"]
+
+    def test_con_inicio_none_no_se_manda_unlock_at(self):
+        """Un override solo afecta a las fechas que trae: sin unlock_at, la
+        apertura la sigue heredando de la actividad."""
+        override = self._payload(fecha_inicio=None)
+        self.assertNotIn("unlock_at", override)
+        self.assertEqual(override["due_at"], "2026-09-30T23:55:00")
+        self.assertEqual(override["lock_at"], "2026-09-30T23:55:00")
+
+    def test_con_inicio_none_se_reenvia_el_unlock_at_ya_existente(self):
+        """Al actualizar, omitir el campo dejaria la apertura a merced de como
+        trate Canvas un ausente en un PUT. Se reenvia tal cual."""
+        override = self._payload(
+            fecha_inicio=None,
+            override_existente={"id": 42, "unlock_at": "2026-08-15T00:00:00Z"})
+        self.assertEqual(override["unlock_at"], "2026-08-15T00:00:00Z")
+
+    def test_por_defecto_se_sigue_mandando_unlock_at(self):
+        """Las opciones 4, 5 y 6 comparten esta funcion: el default no cambia."""
+        override = self._payload()
+        self.assertEqual(override["unlock_at"], "2026-09-01T00:00:00")
+
+
+class TestCacheDeAssignments(unittest.TestCase):
+    """La lista de actividades de un curso se pide una vez, no una por alumno.
+
+    Con 7 estudiantes por curso de media, sin cache 6 de cada 7 llamadas son
+    identicas. Lo que hay que proteger es que cachearla no mezcle a los
+    estudiantes: el override personal se busca dentro de esa misma respuesta."""
+
+    ASSIGNMENTS = [{
+        "id": 10, "name": "Quiz A", "submission_types": ["online_quiz"],
+        "quiz_id": None, "allowed_attempts": 1, "points_possible": 10,
+        "due_at": "2026-08-01T05:00:00Z",
+        "all_dates": [{"base": True, "due_at": "2026-08-01T05:00:00Z"}],
+        "overrides": [{"id": 99, "student_ids": [777],
+                       "due_at": "2026-12-01T05:00:00Z"}],
+    }]
+
+    def setUp(self):
+        amp.limpiar_cache()
+        self.addCleanup(amp.limpiar_cache)
+
+    def _correr(self, estudiantes):
+        llamadas = []
+
+        def paginate(endpoint, params=None, **kw):
+            if endpoint.endswith("/assignments"):
+                llamadas.append(endpoint)
+                return iter(self.ASSIGNMENTS)
+            return iter([])
+
+        resultados = []
+        with mock.patch.object(amp.client, "paginate", side_effect=paginate), \
+             mock.patch.object(amp, "obtener_submissions_estudiante_bulk", return_value={}), \
+             mock.patch.object(amp, "obtener_submission_individual", return_value={}):
+            for estudiante in estudiantes:
+                resultados.append(
+                    amp.obtener_actividades_con_datos_completos(500, estudiante))
+        return resultados, llamadas
+
+    def test_el_curso_se_consulta_una_sola_vez(self):
+        _, llamadas = self._correr([555, 777, 555])
+        self.assertEqual(len(llamadas), 1)
+
+    def test_cada_estudiante_conserva_su_fecha_efectiva(self):
+        """777 tiene override propio a diciembre; 555 no y se queda con la base.
+        Si la cache devolviera lo ya calculado, 555 heredaria la fecha de 777."""
+        (a555, a777, a555_otra), _ = self._correr([555, 777, 555])
+        self.assertFalse(a555[0]["tiene_override_personal"])
+        self.assertTrue(a777[0]["tiene_override_personal"])
+        self.assertFalse(a555_otra[0]["tiene_override_personal"])
+        self.assertEqual(a777[0]["due_at"], "2026-12-01T05:00:00Z")
+        self.assertEqual(a555[0]["due_at"], "2026-08-01T05:00:00Z")
+
+    def test_escribir_un_override_invalida_la_cache(self):
+        """Tras aplicar una ampliacion la lista cacheada quedo vieja: si no se
+        invalida, una consulta posterior diria que la actividad sigue vencida."""
+        self._correr([555])
+        self.assertIn(500, amp._cache_assignments)
+
+        class Respuesta:
+            status_code = 200
+            text = ""
+
+        with mock.patch.object(amp, "obtener_override_del_estudiante", return_value=None), \
+             mock.patch.object(amp.client, "request", return_value=Respuesta()):
+            amp.extender_actividad_estudiante(
+                500, 10, 555, "2026-09-01T00:00:00", "2026-09-30T23:55:00",
+                "Quiz A", {"name": "Estudiante"})
+        self.assertNotIn(500, amp._cache_assignments)
 
 
 if __name__ == "__main__":

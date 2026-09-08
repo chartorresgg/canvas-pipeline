@@ -117,13 +117,19 @@ _cache_fechas_cursos   = {}
 _cache_quiz_settings   = {}
 _cache_overrides_curso = {}
 _cache_submissions     = {}
+# La lista de assignments de un curso es la misma para todos sus estudiantes,
+# pero se pedia una vez por par (estudiante, curso). En un lote con 7
+# estudiantes por curso de media, 6 de cada 7 llamadas eran identicas.
+_cache_assignments     = {}
 
 def limpiar_cache():
     global _cache_fechas_cursos, _cache_quiz_settings, _cache_overrides_curso, _cache_submissions
+    global _cache_assignments
     _cache_fechas_cursos   = {}
     _cache_quiz_settings   = {}
     _cache_overrides_curso = {}
     _cache_submissions     = {}
+    _cache_assignments     = {}
 
 
 # ==================== FUNCIONES BÁSICAS ====================
@@ -470,6 +476,8 @@ def eliminar_override(course_id, assignment_id, override_id, assignment_name, es
     if result is not None:
         print(f"✅ Override eliminado: '{assignment_name}'")
         _cache_overrides_curso.pop(course_id, None)
+        # El override cambio: la lista cacheada de assignments quedo vieja.
+        _cache_assignments.pop(course_id, None)
         log_ampliaciones.append({
             "curso_id":             course_id,
             "estudiante_canvas_id": estudiante_info['id'],
@@ -699,10 +707,18 @@ def gestionar_intentos_actividad(course_id, actividad_info, student_id, student_
 # ==================== BULK RETRIEVAL DE ACTIVIDADES ====================
 
 def obtener_actividades_con_datos_completos(course_id, student_id):
-    raw_assignments = list(client.paginate(
-        f"courses/{course_id}/assignments",
-        params={"include[]": "overrides", "per_page": 100}
-    ))
+    # La respuesta NO depende del estudiante: include[]=overrides trae todos
+    # los overrides de cada actividad, y mas abajo se busca en esa lista el del
+    # student_id. Por eso se puede cachear por curso; lo que sigue siendo por
+    # estudiante (submissions, override propio) se calcula despues.
+    if course_id in _cache_assignments:
+        raw_assignments = _cache_assignments[course_id]
+    else:
+        raw_assignments = list(client.paginate(
+            f"courses/{course_id}/assignments",
+            params={"include[]": "overrides", "per_page": 100}
+        ))
+        _cache_assignments[course_id] = raw_assignments
 
     raw_quizzes = [a for a in raw_assignments if 'online_quiz' in a.get('submission_types', [])]
     if not raw_quizzes:
@@ -838,6 +854,8 @@ def extender_actividad_estudiante(course_id, assignment_id, student_id, fecha_in
     if response.status_code in (200, 201):
         print(f"✅ Extensión {accion}: '{assignment_name}'")
         _cache_overrides_curso.pop(course_id, None)
+        # El override cambio: la lista cacheada de assignments quedo vieja.
+        _cache_assignments.pop(course_id, None)
         log_ampliaciones.append({
             "curso_id":             course_id,
             "estudiante_canvas_id": student_id,
