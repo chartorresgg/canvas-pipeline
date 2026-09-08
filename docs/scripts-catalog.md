@@ -335,6 +335,17 @@ Carga el catálogo del Sistema de Evaluación (3 modelos, 22 planes, 128 activid
 | **Cuota** | Ninguna: no habla con Canvas |
 | **Nota** | Idempotente. Imprime el cuadro de integridad y devuelve código 1 si alguna de las 14 reglas falla |
 
+### `scripts/07_warehouse/02_generar_diccionario_excel.py`
+
+Genera el Excel del diccionario de datos de Canvas Data 2: la matriz de tablas y campos a habilitar, con una hoja por informe (notas, fechas de actividades, almacenamiento). Es el entregable para tramitar el acceso ante Instructure. No consume la API de Canvas ni toca DuckDB: la fuente de verdad son los dos documentos de `docs/`, y este script produce la vista tabular de lo mismo para quien necesita marcar items en una hoja.
+
+| | |
+|---|---|
+| **Entrada** | Ninguna. El contenido vive en el propio script, transcrito de [`02_diccionario-datos-canvas-data.md`](02_diccionario-datos-canvas-data.md) y [`03_diccionario-campos-seguimiento.md`](03_diccionario-campos-seguimiento.md) |
+| **Salida** | `-o RUTA` (por defecto un `.xlsx` en `data/`), con una hoja por informe mas la hoja `Criticos` |
+| **Cuota** | Ninguna: no habla con Canvas |
+| **Nota** | Las advertencias van en columna propia y en la hoja `Criticos`: son la parte que se pierde al pasar de prosa a celdas |
+
 ---
 
 
