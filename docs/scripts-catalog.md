@@ -98,7 +98,7 @@ Matricula o desmatricula usuarios en masa en Canvas a partir de un Excel. Soport
 |---|---|
 | **Entrada** | `scripts/03_users/01_enrollments/matriculaciones.xlsx` |
 | **Columnas requeridas** | `Matriculación` (activo/inactivo), `role`, `id_user`, `url_course` |
-| **Salida** | Excel de reporte en `data/03_users/01_enrollments/` con estado de cada operación |
+| **Salida** | Excel de reporte en `data/01_enrollments/` con estado de cada operación |
 
 ---
 
