@@ -181,7 +181,8 @@ Amplía las fechas de entrega de actividades y gestiona intentos por estudiante 
 | | |
 |---|---|
 | **Entrada (opción 5 — lote)** | `scripts/04_activities/assignments/estudiantes_tardios.csv` con columnas `PIDM` y `curso_id` |
-| **Entrada (opciones 1–4)** | Interactiva: IDs de curso/período o SIS_ID del estudiante |
+| **Entrada (opciones 1–4)** | Interactiva: IDs de curso/período o, en la opción 4, PIDM o cédula del estudiante |
+| **Entrada (opción 4 — cédula)** | `Ambientes de Aprendizaje BI/Banner Data/Matriculados_con_Materias.xlsx` en OneDrive (`MATRICULADOS_FILE` para otra ruta): traduce `NUMERO_DOCUMENTO` → `PIDM` filtrando por `AÑO` (actual y anterior) |
 | **Salida** | Overrides aplicados en Canvas; Excel de informe de sesión |
 
 ---
