@@ -404,6 +404,39 @@ class TestCacheDeAssignments(unittest.TestCase):
                 "Quiz A", {"name": "Estudiante"})
         self.assertNotIn(500, amp._cache_assignments)
 
+    def test_la_fecha_base_no_la_mueve_el_override_de_otro(self):
+        """Regresion de la corrida del 08/09/2026 (opcion 5).
+
+        Al ampliarle a un estudiante, Canvas empieza a devolver all_dates con
+        una entrada mas. Leer la fecha base de ahi -- sobre una lista cacheada
+        por curso -- le mostraba a los COMPANEROS el calendario del ya
+        ampliado: los 21 restantes de MYE-41203-202660-B1-14991 quedaron en
+        'sin_vencidas' con la actividad todavia vencida para ellos.
+
+        Aqui all_dates trae la fecha corrida a diciembre y due_at conserva la
+        base de agosto. El estudiante sin override propio debe ver agosto."""
+        assignments = [{
+            "id": 10, "name": "Quiz A", "submission_types": ["online_quiz"],
+            "quiz_id": None, "allowed_attempts": 1, "points_possible": 10,
+            "due_at": "2026-08-01T05:00:00Z",
+            "all_dates": [{"base": True, "due_at": "2026-12-01T05:00:00Z"}],
+            "overrides": [{"id": 99, "student_ids": [777],
+                           "due_at": "2026-12-01T05:00:00Z"}],
+        }]
+
+        def paginate(endpoint, params=None, **kw):
+            if endpoint.endswith("/assignments"):
+                return iter(assignments)
+            return iter([])
+
+        with mock.patch.object(amp.client, "paginate", side_effect=paginate), \
+             mock.patch.object(amp, "obtener_submissions_estudiante_bulk", return_value={}), \
+             mock.patch.object(amp, "obtener_submission_individual", return_value={}):
+            companero = amp.obtener_actividades_con_datos_completos(500, 555)
+
+        self.assertFalse(companero[0]["tiene_override_personal"])
+        self.assertEqual(companero[0]["due_at"], "2026-08-01T05:00:00Z")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -757,15 +757,15 @@ def obtener_actividades_con_datos_completos(course_id, student_id):
                 tiene_override_personal = True
                 break
 
+        # Sin override propio manda la fecha BASE de la actividad, leida de
+        # assignment y NO de all_dates. all_dates crece con una entrada por
+        # cada override que exista en el curso, asi que su contenido depende
+        # de a quien se le amplio antes; como la lista de assignments se
+        # cachea por curso, leer de ahi le mostraba a los demas estudiantes
+        # el calendario de un companero ya ampliado y los dejaba en
+        # 'sin_vencidas'. assignment['due_at'] es la fecha base y no se
+        # mueve cuando se crea el override de otro.
         if not tiene_override_personal:
-            for date_obj in assignment.get('all_dates', []):
-                if date_obj.get('base'):
-                    target_due_at    = date_obj.get('due_at')
-                    target_unlock_at = date_obj.get('unlock_at')
-                    target_lock_at   = date_obj.get('lock_at')
-                    break
-
-        if target_due_at is None:
             target_due_at    = assignment.get('due_at')
             target_unlock_at = assignment.get('unlock_at')
             target_lock_at   = assignment.get('lock_at')
