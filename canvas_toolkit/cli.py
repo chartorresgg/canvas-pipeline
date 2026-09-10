@@ -93,12 +93,21 @@ def preguntar_modo() -> bool:
 
 
 def listar_cursos_por_termino(client: CanvasClient, term_id: Any,
-                               account_id: Any = None) -> List[Dict]:
-    """Todos los cursos de un término (una sola llamada paginada)."""
+                               account_id: Any = None,
+                               include: Optional[Sequence[str]] = None) -> List[Dict]:
+    """Todos los cursos de un término (una sola llamada paginada).
+
+    `include` son los include[] de la API (p. ej. ("term", "teachers",
+    "total_students")). Pedirlos aquí trae esos datos en la misma respuesta;
+    resolverlos después cuesta una petición por curso.
+    """
     account_id = account_id or config.CANVAS_ACCOUNT_ID
+    params: Dict[str, Any] = {"enrollment_term_id": term_id, "per_page": 100}
+    if include:
+        params["include[]"] = list(include)
     return list(client.paginate(
         f"accounts/{account_id}/courses",
-        params={"enrollment_term_id": term_id, "per_page": 100},
+        params=params,
         operation=f"Listar cursos del término {term_id}",
     ))
 
