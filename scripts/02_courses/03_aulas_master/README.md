@@ -36,7 +36,7 @@ tienen nada colgando:
 | Rama | Contesta | Opciones |
 |---|---|---|
 | 📚 Catálogo de aulas | ¿qué aulas hay y cuáles cumplen? | ✔ Inventario completo · ✔ Solo las activas · Nombres del aula |
-| ⚙️ Configuración del aula | ¿cómo está montada? | Configuraciones del curso · Permisos |
+| ⚙️ Configuración del aula | ¿cómo está montada? | ✔ Configuraciones del curso (informe pendiente · **✔ publicar / despublicar**) · Permisos |
 | 📦 Contenidos | ¿qué recursos tiene cada aula? | ✔ Simuladores (PLEXIN) · Actividades · Importación de contenidos |
 | 👥 Usuarios | ¿quién está dentro del aula? | Usuarios matriculados |
 | 📣 Comunicación | anuncios y foros | Anuncios · Foros |
@@ -54,6 +54,32 @@ cambiar `Opcion("📝 Actividades")` por `Opcion("📝 Actividades", lambda: ...
 Los menús son datos —listas de `Opcion` y `Grupo`—, así que agregar una
 función es una línea más en la rama que le toca, no otro `elif`. Los cursos
 se descargan una sola vez por corrida y los comparten todas las opciones.
+
+### Publicar y despublicar (lo único que escribe)
+
+`Configuración del aula → Configuraciones del curso → Publicar / Despublicar`.
+**Es la única parte del script que modifica Canvas**, y por eso va etiquetada
+como acción en el menú: quien entra a esa rama buscando un inventario no debe
+encontrarse un cambio masivo disfrazado de informe.
+
+Publicar es `course[event]=offer` y despublicar `claim`. Cuatro salvaguardas:
+
+1. **Se elige el alcance** —todas, o solo un periodo— y cada opción dice
+   cuántas aulas son antes de elegirla.
+2. **Solo se tocan las que hace falta.** De las 1231 aulas reales, 1226 ya
+   están publicadas: «publicar todas» son **5 escrituras, no 1231**. Las que
+   ya están como se quieren se reportan como `Ya estaba así` sin gastar una
+   llamada.
+3. **Simula por defecto** (`preguntar_modo`), y en ejecución real pide
+   confirmación con el número de aulas delante.
+4. **Un fallo no detiene el lote.** Canvas **rechaza despublicar un curso que
+   ya tenga entregas** de estudiantes; el script avisa antes de empezar
+   cuántas de las elegidas tienen estudiantes, deja que Canvas responda, y
+   anota su negativa por aula en la hoja `Fallidas` — esas aulas quedan como
+   estaban.
+
+El informe (`publicacion_<verbo>_<ts>.xlsx`, con sufijo `_simulado` en las
+simulaciones) trae el estado antes y después de cada aula.
 
 ### Simuladores (PLEXIN)
 

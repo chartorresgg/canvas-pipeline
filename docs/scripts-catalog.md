@@ -272,7 +272,7 @@ Migra los contenidos de un Aula Máster ya montada en Canvas a sus NRC hijos. **
 
 ### `scripts/02_courses/03_aulas_master/inventario_aulas_master.py` `canvas_toolkit`
 
-Censo y control de calidad de las Aulas Máster (cursos semilla / BluePrint) alojadas en los periodos de Canvas 105 y 106. **Solo lectura.** Menú jerárquico declarado entero —`Catálogo de aulas`, `Configuración del aula`, `Contenidos`, `Usuarios`, `Comunicación`— con las funciones aún no construidas visibles y marcadas `(pendiente)`, para que el propio menú sirva de mapa de lo previsto. Todo sale de una sola descarga de cursos por corrida.
+Censo, control de calidad y administracion de las Aulas Máster (cursos semilla / BluePrint) alojadas en los periodos de Canvas 105 y 106. **Solo lectura.** Menú jerárquico declarado entero —`Catálogo de aulas`, `Configuración del aula`, `Contenidos`, `Usuarios`, `Comunicación`— con las funciones aún no construidas visibles y marcadas `(pendiente)`, para que el propio menú sirva de mapa de lo previsto. Todo sale de una sola descarga de cursos por corrida.
 
 | | |
 |---|---|
@@ -281,6 +281,7 @@ Censo y control de calidad de las Aulas Máster (cursos semilla / BluePrint) alo
 | **Clasificación** | Aula máster activa (ID SIS `<CÓDIGO>-000000`, p. ej. `TIC-52650-000000`) · Termina en -000000 con código irregular · Curso con NRC · Sin ID SIS · ID SIS con otro formato |
 | **Reglas que verifica** | Un código, una sola aula (hoja `Codigos_Duplicados`) · el nivel del código concuerda con su periodo — 4=Pregrado→105, 5=Posgrado→106 (hoja `Periodo_Equivocado`) |
 | **E-Books** | Cuenta los enlaces a `ebooks.poligran.edu.co` incrustados en el HTML de las paginas `Inicio` y `Material de trabajo`, que es donde va el boton. Solo baja el cuerpo de esas dos (~3 llamadas por aula). Tres alcances: solo esas dos; esas dos y un barrido completo de las aulas donde no exista ninguna (recomendado); o todas las paginas de todas las aulas. El alcance de cada aula queda en su columna |
+| **Escribe en Canvas** | Solo la opcion `Configuracion del aula > Configuraciones del curso > Publicar / Despublicar` (`course[event]=offer`/`claim`). Simula por defecto, pide confirmacion con el numero de aulas delante, solo toca las que no estan ya en el estado pedido, y anota por aula la negativa de Canvas a despublicar cursos con entregas. Todo lo demas es solo lectura |
 | **Simuladores** | Busca la LTI **PLEXIN** (`apiplexin.poligran.edu.co`) en la herramienta instalada, los ítems de módulo, las actividades con entrega por LTI y la navegación del curso. El barrido del HTML de las páginas es **opcional** y se pregunta: cuesta una llamada por página |
 | **Paralelismo** | `CANVAS_HILOS` (por defecto 6), compartida con `03_informe_actividades.py` |
 | **Nota** | «Activa» lo define el ID SIS, no el `workflow_state`; y «tener el simulador» no es «que el estudiante lo vea» (ítem despublicado, pestaña oculta). Cada cosa va en su columna, y lo que no se pudo revisar sale en `revision_incompleta` para que un «No» por permisos no se lea como ausencia |

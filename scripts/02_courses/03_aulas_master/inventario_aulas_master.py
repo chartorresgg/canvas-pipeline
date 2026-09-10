@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-Inventario de Aulas Máster (cursos semilla / BluePrint) — SOLO LECTURA.
+Inventario y administración de Aulas Máster (cursos semilla / BluePrint).
+
+CASI TODO ES SOLO LECTURA. La única excepción es publicar/despublicar aulas
+(rama "Configuración del aula"), que escribe en Canvas y va marcada como tal
+en el menú: simula por defecto y pide confirmación con el número de aulas
+delante antes de tocar nada.
 
 Las Aulas Máster son los cursos plantilla de los que se copian, periodo tras
 periodo, los cursos con estudiantes. No se dictan: se administran. Este
@@ -70,7 +75,10 @@ no tienen nada colgando (✔ = hecho):
        ✔ Solo las Aulas Máster activas
          Nombres del aula
     ⚙️  Configuración del aula    ¿cómo está montada?
-         Configuraciones del curso
+       ✔ Configuraciones del curso
+           Informe de configuraciones
+         ✔ Publicar aulas        ✏️ escribe en Canvas
+         ✔ Despublicar aulas     ✏️ escribe en Canvas
          Permisos
     📦 Contenidos                ¿qué recursos tiene cada aula?
        ✔ Simuladores (LTI PLEXIN)
@@ -144,7 +152,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 import pandas as pd
-from colorama import Fore, init
+from colorama import Fore, Style, init
 from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -153,7 +161,7 @@ from canvas_toolkit import CanvasAPIError, CanvasClient, config
 from canvas_toolkit.asignaturas import PATRON_SIS_CURSO
 from canvas_toolkit.cli import (
     a_fecha_local, confirmar, contar as _n, elegir_opcion,
-    listar_cursos_por_termino, titulo,
+    listar_cursos_por_termino, preguntar_modo, titulo,
 )
 from canvas_toolkit.io_utils import generate_timestamp, get_output_dir
 
@@ -900,23 +908,25 @@ def _fila_simulador(revision: RevisionCurso, revisadas_paginas: bool) -> dict:
     }
 
 
-def _revisar_en_paralelo(revisar: Callable[[dict], RevisionCurso],
-                         aulas: Sequence[dict]) -> Tuple[List[RevisionCurso], List[dict]]:
+def _revisar_en_paralelo(revisar: Callable[[dict], Any], aulas: Sequence[dict],
+                         descripcion: str = "  Revisando aulas"
+                         ) -> Tuple[List[Any], List[dict]]:
     """Aplica `revisar(aula)` a cada aula en paralelo, aislando sus fallos.
 
-    Un aula que reviente entera se anota en la hoja 'Errores' y el barrido
-    sigue: perder cientos de aulas ya revisadas porque la mil doscientos uno
+    Un aula que reviente entera se anota en la hoja 'Errores' y el recorrido
+    sigue: perder cientos de aulas ya procesadas porque la mil doscientos uno
     falló no tiene arreglo salvo volver a empezar.
 
-    `revisar` recibe solo el aula y DEVUELVE su revisión; no acumula nada por
-    su cuenta. Es lo que hace segura la concurrencia — ningún hilo toca
-    estructuras compartidas — y sirve para cualquier inventario de
-    contenidos, no solo el de simuladores.
+    `revisar` recibe solo el aula y DEVUELVE lo que produjo; no acumula nada
+    por su cuenta. Es lo que hace segura la concurrencia —ningún hilo toca
+    estructuras compartidas— y lo que permite usar esto tanto para los
+    inventarios (que devuelven RevisionCurso) como para las acciones que
+    escriben en Canvas (que devuelven la fila de su resultado).
     """
-    revisiones: Dict[int, RevisionCurso] = {}
+    revisiones: Dict[int, Any] = {}
     errores: List[dict] = []
 
-    barra = tqdm(total=len(aulas), desc="  Revisando aulas", unit="aula",
+    barra = tqdm(total=len(aulas), desc=descripcion, unit="aula",
                  bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}")
     with ThreadPoolExecutor(max_workers=_hilos()) as pool:
         futuros = {pool.submit(revisar, aula): i for i, aula in enumerate(aulas)}
@@ -1361,6 +1371,206 @@ def _resumen_ebooks(inventario: Inventario, filas: Sequence[dict],
     return resumen
 
 
+# ── Configuración del aula: publicar y despublicar ───────────────────────
+#
+# LA ÚNICA PARTE DEL SCRIPT QUE ESCRIBE EN CANVAS. Todo lo demás son
+# informes, y por eso esta opción va etiquetada como acción en el menú: quien
+# entra a "Configuración del aula" buscando un inventario no debe encontrarse
+# con un cambio masivo disfrazado de informe.
+#
+# Publicar es `course[event]=offer` y despublicar `claim` (mismo endpoint que
+# usa duplicate_courses.py). Canvas SE NIEGA a despublicar un curso que ya
+# tenga entregas de estudiantes; eso no se adivina desde aquí, así que se deja
+# que Canvas responda y su negativa se reporta tal cual en vez de intentar
+# predecirla.
+
+EVENTO_PUBLICAR = "offer"
+EVENTO_DESPUBLICAR = "claim"
+
+ESTADO_OBJETIVO = {EVENTO_PUBLICAR: "Publicado", EVENTO_DESPUBLICAR: "Sin publicar"}
+VERBO = {EVENTO_PUBLICAR: "publicar", EVENTO_DESPUBLICAR: "despublicar"}
+# El participio va escrito y no derivado del infinitivo: recortar la 'r' y
+# pegar "ada" daba "publicaada" en los mensajes de la consola.
+PARTICIPIO = {EVENTO_PUBLICAR: "publicadas", EVENTO_DESPUBLICAR: "despublicadas"}
+
+RESULTADO_CAMBIADA = "Cambiada"
+RESULTADO_SIMULADA = "Se cambiaría (simulación)"
+RESULTADO_SIN_CAMBIO = "Ya estaba así"
+RESULTADO_ERROR = "Error"
+
+COLUMNAS_PUBLICACION = [
+    "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
+    "nombre_curso", "estado_antes", "resultado", "estado_despues",
+    "estudiantes", "detalle", "url",
+]
+
+
+def _fila_publicacion(aula: dict, resultado: str, estado_despues: str,
+                      detalle: str = "") -> dict:
+    return {
+        "periodo_id": aula["periodo_id"],
+        "periodo": aula["periodo"],
+        "curso_id": aula["curso_id"],
+        "sis_id": aula["sis_id"],
+        "codigo_materia": aula["codigo_materia"],
+        "nivel": aula["nivel"],
+        "nombre_curso": aula["nombre_curso"],
+        "estado_antes": aula["estado"],
+        "resultado": resultado,
+        "estado_despues": estado_despues,
+        "estudiantes": aula["estudiantes"],
+        "detalle": detalle,
+        "url": aula["url"],
+    }
+
+
+def cambiar_publicacion(client: CanvasClient, aula: dict, evento: str,
+                        simular: bool) -> dict:
+    """Publica o despublica UN aula. Devuelve la fila de su resultado.
+
+    No lanza: un fallo de Canvas —típicamente su negativa a despublicar un
+    curso con entregas— es un resultado que hay que reportar por aula, no un
+    motivo para tumbar el lote entero.
+    """
+    objetivo = ESTADO_OBJETIVO[evento]
+    if aula["estado"] == objetivo:
+        return _fila_publicacion(aula, RESULTADO_SIN_CAMBIO, aula["estado"])
+
+    if simular:
+        return _fila_publicacion(aula, RESULTADO_SIMULADA, objetivo)
+
+    respuesta = client.request("PUT", f"courses/{aula['curso_id']}",
+                               data={"course[event]": evento})
+    if 200 <= respuesta.status_code < 300:
+        return _fila_publicacion(aula, RESULTADO_CAMBIADA, objetivo)
+
+    return _fila_publicacion(
+        aula, RESULTADO_ERROR, aula["estado"],
+        detalle=f"HTTP {respuesta.status_code}: {(respuesta.text or '')[:200]}")
+
+
+def _elegir_alcance(inventario: Inventario, aulas: List[dict]) -> Optional[List[dict]]:
+    """Sobre qué aulas se va a actuar. None si el usuario se echa atrás.
+
+    Actuar sobre las 1200 de golpe es lo normal aquí, pero poder acotar a un
+    periodo es la diferencia entre probar y no probar antes de soltar el
+    lote."""
+    etiquetas = [f"Todas las aulas máster activas ({_n(len(aulas), 'aula')})"]
+    periodos = list(inventario.periodos.items())
+    for term_id, nombre in periodos:
+        cuantas = sum(1 for a in aulas if a["periodo_id"] == term_id)
+        etiquetas.append(f"Solo el periodo {term_id} — {nombre} ({_n(cuantas, 'aula')})")
+    etiquetas.append("Cancelar")
+
+    opcion = int(elegir_opcion("¿Sobre qué aulas?", etiquetas))
+    if opcion == len(etiquetas):
+        return None
+    if opcion == 1:
+        return aulas
+    term_id = periodos[opcion - 2][0]
+    return [a for a in aulas if a["periodo_id"] == term_id]
+
+
+def ejecutar_publicacion(client: CanvasClient, inventario: Inventario,
+                         evento: str) -> Optional[Path]:
+    """Publica o despublica en bloque las Aulas Máster elegidas."""
+    verbo = VERBO[evento]
+    objetivo = ESTADO_OBJETIVO[evento]
+
+    aulas = inventario.activas
+    if not aulas:
+        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
+        return None
+
+    titulo(f"🚦 {verbo.capitalize()} Aulas Máster — ESCRIBE EN CANVAS")
+
+    elegidas = _elegir_alcance(inventario, aulas)
+    if elegidas is None:
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    # Solo se tocan las que no están ya como se quiere: en la instancia real
+    # 1226 de 1231 están publicadas, así que "publicar todas" son 5 escrituras
+    # y no 1231. Menos cuota, menos riesgo y un informe que se lee.
+    por_cambiar = [a for a in elegidas if a["estado"] != objetivo]
+    ya_estaban = [a for a in elegidas if a["estado"] == objetivo]
+
+    print(Fore.WHITE + f"\n  Aulas elegidas:      {len(elegidas)}")
+    print(Fore.WHITE + f"  Ya están «{objetivo}»: {len(ya_estaban)} (no se tocan)")
+    print(Fore.CYAN + Style.BRIGHT + f"  Se van a {verbo}:    {len(por_cambiar)}")
+
+    if not por_cambiar:
+        print(Fore.GREEN + f"\n✅ No hay nada que hacer: todas están ya «{objetivo}».")
+        return None
+
+    if evento == EVENTO_DESPUBLICAR:
+        con_estudiantes = [a for a in por_cambiar if (a["estudiantes"] or 0) > 0]
+        if con_estudiantes:
+            print(Fore.YELLOW + f"\n⚠️  {_n(len(con_estudiantes), 'de esas aulas tiene', 'de esas aulas tienen')} "
+                                "estudiantes matriculados.")
+            print(Fore.WHITE + "   Canvas rechaza despublicar un curso que ya tenga entregas; "
+                               "esas\n   aulas fallarán y quedarán como están, anotadas en el informe.")
+
+    simular = preguntar_modo()
+    if not simular and not confirmar(
+            f"\n¿Confirmas {verbo.upper()} {_n(len(por_cambiar), 'aula')} en Canvas?"):
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    filas, errores = _revisar_en_paralelo(
+        lambda aula: cambiar_publicacion(client, aula, evento, simular),
+        por_cambiar, descripcion=f"  {verbo.capitalize()}")
+    filas += [_fila_publicacion(a, RESULTADO_SIN_CAMBIO, a["estado"]) for a in ya_estaban]
+
+    sufijo = "_simulado" if simular else ""
+    path = OUTPUT_DIR / f"publicacion_{verbo}_{generate_timestamp()}{sufijo}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen", _resumen_publicacion(filas, evento, simular, len(errores)),
+              ["indicador", "valor"])
+        _hoja(writer, "Resultado", filas, COLUMNAS_PUBLICACION)
+        _hoja(writer, "Fallidas",
+              [f for f in filas if f["resultado"] == RESULTADO_ERROR], COLUMNAS_PUBLICACION)
+        _hoja(writer, "Errores", errores, COLUMNAS_ERRORES)
+
+    cambiadas = [f for f in filas
+                 if f["resultado"] in (RESULTADO_CAMBIADA, RESULTADO_SIMULADA)]
+    fallidas = [f for f in filas if f["resultado"] == RESULTADO_ERROR]
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    if simular:
+        print(Fore.CYAN + f"   🧪 SIMULACIÓN: se habrían {PARTICIPIO[evento]} "
+                          f"{_n(len(cambiadas), 'aula')}. No se tocó nada en Canvas.")
+    else:
+        print(Fore.WHITE + f"   {_n(len(cambiadas), 'aula')} {PARTICIPIO[evento]} · "
+                           f"{_n(len(ya_estaban), 'aula')} sin cambio (ya estaban así)")
+    if fallidas:
+        print(Fore.RED + f"   ⚠️  {_n(len(fallidas), 'aula')} falló y quedó como estaba "
+                         "(hoja 'Fallidas').")
+    if errores:
+        print(Fore.RED + f"   ⚠️  {_n(len(errores), 'aula')} no se pudo procesar "
+                         "(hoja 'Errores').")
+    return path
+
+
+def _resumen_publicacion(filas: Sequence[dict], evento: str, simular: bool,
+                         errores: int) -> List[dict]:
+    def _cuenta(resultado) -> int:
+        return sum(1 for f in filas if f["resultado"] == resultado)
+
+    return [
+        {"indicador": "Acción", "valor": VERBO[evento].capitalize()},
+        {"indicador": "Modo", "valor": "Simulación (no se tocó Canvas)" if simular
+         else "Ejecución real"},
+        {"indicador": "Aulas consideradas", "valor": len(filas)},
+        {"indicador": "Cambiadas" if not simular else "Se cambiarían",
+         "valor": _cuenta(RESULTADO_SIMULADA if simular else RESULTADO_CAMBIADA)},
+        {"indicador": f"Ya estaban «{ESTADO_OBJETIVO[evento]}»",
+         "valor": _cuenta(RESULTADO_SIN_CAMBIO)},
+        {"indicador": "Rechazadas por Canvas", "valor": _cuenta(RESULTADO_ERROR)},
+        {"indicador": "No se pudieron procesar", "valor": errores},
+    ]
+
+
 # ── Sesión y menú ────────────────────────────────────────────────────────
 
 class Sesion:
@@ -1536,7 +1746,16 @@ def main() -> None:
               ]),
         Grupo("⚙️  Configuración del aula — cómo está montada",
               "⚙️  Configuración del aula", [
-                  Opcion("🔧 Configuraciones del curso"),
+                  Opcion("🔧 Configuraciones del curso",
+                         lambda: recorrer_menu("🔧 Configuraciones del curso", [
+                             Opcion("📋 Informe de configuraciones"),
+                             Opcion("🚦 Publicar aulas  ✏️ ESCRIBE EN CANVAS",
+                                    lambda: _generar(lambda: ejecutar_publicacion(
+                                        client, sesion.datos(), EVENTO_PUBLICAR))),
+                             Opcion("🚦 Despublicar aulas  ✏️ ESCRIBE EN CANVAS",
+                                    lambda: _generar(lambda: ejecutar_publicacion(
+                                        client, sesion.datos(), EVENTO_DESPUBLICAR))),
+                         ])),
                   Opcion("🔐 Permisos"),
               ]),
         Grupo("📦 Contenidos — qué recursos tiene cada aula",

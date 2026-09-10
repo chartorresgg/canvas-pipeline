@@ -631,6 +631,130 @@ class TestRescatarAulasCiegas(unittest.TestCase):
         self.assertEqual(len(client.pedidos), pedidos, "no debio pedir nada mas")
 
 
+class ClienteEscritura:
+    """Registra los PUT en vez de mandarlos. `rechaza` simula la negativa de
+    Canvas a despublicar un curso que ya tiene entregas."""
+
+    class _Resp:
+        def __init__(self, status, text=""):
+            self.status_code, self.text = status, text
+
+    def __init__(self, rechaza=()):
+        self.puts = []
+        self.rechaza = set(rechaza)
+
+    def request(self, metodo, endpoint, data=None, **kw):
+        self.puts.append((metodo, endpoint, dict(data or {})))
+        curso = int(endpoint.rsplit("/", 1)[1])
+        if curso in self.rechaza:
+            return self._Resp(401, "Can't unpublish if there are student submissions")
+        return self._Resp(200)
+
+
+def aula(curso_id, estado="Publicado", estudiantes=0, periodo="105"):
+    return {"periodo_id": periodo, "periodo": "MV", "curso_id": curso_id,
+            "sis_id": f"CSC-4{curso_id}-000000", "codigo_materia": f"CSC-4{curso_id}",
+            "nivel": "Pregrado", "nombre_curso": f"Curso {curso_id}",
+            "estado": estado, "estudiantes": estudiantes,
+            "url": f"https://poli.instructure.com/courses/{curso_id}"}
+
+
+class TestPublicacion(unittest.TestCase):
+    def test_publicar_manda_el_evento_offer(self):
+        client = ClienteEscritura()
+        fila = inv.cambiar_publicacion(client, aula(1, "Sin publicar"),
+                                       inv.EVENTO_PUBLICAR, simular=False)
+        self.assertEqual(client.puts,
+                         [("PUT", "courses/1", {"course[event]": "offer"})])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+        self.assertEqual(fila["estado_antes"], "Sin publicar")
+        self.assertEqual(fila["estado_despues"], "Publicado")
+
+    def test_despublicar_manda_claim(self):
+        client = ClienteEscritura()
+        inv.cambiar_publicacion(client, aula(2, "Publicado"),
+                                inv.EVENTO_DESPUBLICAR, simular=False)
+        self.assertEqual(client.puts[0][2], {"course[event]": "claim"})
+
+    def test_la_simulacion_no_manda_nada(self):
+        client = ClienteEscritura()
+        fila = inv.cambiar_publicacion(client, aula(3, "Sin publicar"),
+                                       inv.EVENTO_PUBLICAR, simular=True)
+        self.assertEqual(client.puts, [], "una simulación no debe escribir en Canvas")
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+
+    def test_no_toca_las_que_ya_estan_como_se_quiere(self):
+        # 1226 de 1231 aulas ya estan publicadas: sin esto, "publicar todas"
+        # serian 1231 escrituras inutiles en vez de 5.
+        client = ClienteEscritura()
+        fila = inv.cambiar_publicacion(client, aula(4, "Publicado"),
+                                       inv.EVENTO_PUBLICAR, simular=False)
+        self.assertEqual(client.puts, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+
+    def test_la_negativa_de_canvas_se_reporta_y_no_revienta(self):
+        # Canvas rechaza despublicar un curso con entregas; eso es un
+        # resultado por aula, no un motivo para tumbar el lote.
+        client = ClienteEscritura(rechaza=[5])
+        fila = inv.cambiar_publicacion(client, aula(5, "Publicado", estudiantes=30),
+                                       inv.EVENTO_DESPUBLICAR, simular=False)
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        # El aula queda como estaba, no como se pretendia dejarla.
+        self.assertEqual(fila["estado_despues"], "Publicado")
+        self.assertIn("401", fila["detalle"])
+
+    def test_un_fallo_no_detiene_el_lote(self):
+        client = ClienteEscritura(rechaza=[7])
+        aulas = [aula(6, "Publicado"), aula(7, "Publicado"), aula(8, "Publicado")]
+        filas, errores = inv._revisar_en_paralelo(
+            lambda a: inv.cambiar_publicacion(client, a, inv.EVENTO_DESPUBLICAR, False),
+            aulas)
+        self.assertEqual(errores, [])
+        por_curso = {f["curso_id"]: f["resultado"] for f in filas}
+        self.assertEqual(por_curso[6], inv.RESULTADO_CAMBIADA)
+        self.assertEqual(por_curso[7], inv.RESULTADO_ERROR)
+        self.assertEqual(por_curso[8], inv.RESULTADO_CAMBIADA)
+
+    def test_la_fila_lleva_todas_las_columnas(self):
+        fila = inv.cambiar_publicacion(ClienteEscritura(), aula(9, "Sin publicar"),
+                                       inv.EVENTO_PUBLICAR, simular=True)
+        self.assertEqual(set(fila), set(inv.COLUMNAS_PUBLICACION))
+
+
+class TestAlcancePublicacion(unittest.TestCase):
+    def setUp(self):
+        self.inventario = inv.Inventario(periodos={"105": "MV", "106": "MVE"})
+        self.aulas = [aula(1, periodo="105"), aula(2, periodo="105"),
+                      aula(3, periodo="106")]
+        self._original = inv.elegir_opcion
+        self.addCleanup(setattr, inv, "elegir_opcion", self._original)
+
+    def _responder(self, opcion):
+        self.vistas = []
+        inv.elegir_opcion = lambda enc, ets: (self.vistas.append(list(ets)), opcion)[1]
+
+    def test_todas(self):
+        self._responder("1")
+        self.assertEqual(inv._elegir_alcance(self.inventario, self.aulas), self.aulas)
+
+    def test_acotar_a_un_periodo(self):
+        self._responder("3")   # 1=todas, 2=periodo 105, 3=periodo 106
+        elegidas = inv._elegir_alcance(self.inventario, self.aulas)
+        self.assertEqual([a["curso_id"] for a in elegidas], [3])
+
+    def test_cancelar_devuelve_none(self):
+        self._responder("4")
+        self.assertIsNone(inv._elegir_alcance(self.inventario, self.aulas))
+
+    def test_el_menu_dice_cuantas_aulas_hay_en_cada_opcion(self):
+        # Antes de una escritura masiva, el numero tiene que estar delante.
+        self._responder("1")
+        inv._elegir_alcance(self.inventario, self.aulas)
+        self.assertIn("3 aulas", self.vistas[0][0])
+        self.assertIn("2 aulas", self.vistas[0][1])
+        self.assertIn("1 aula", self.vistas[0][2])
+
+
 class TestMenu(unittest.TestCase):
     def test_la_salida_va_de_ultima_y_devuelve_el_control(self):
         elegidas = []
