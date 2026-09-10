@@ -74,6 +74,7 @@ no tienen nada colgando (✔ = hecho):
          Permisos
     📦 Contenidos                ¿qué recursos tiene cada aula?
        ✔ Simuladores (LTI PLEXIN)
+       ✔ E-Books
          Actividades
          Importación de contenidos
     👥 Usuarios                  ¿quién está dentro del aula?
@@ -110,6 +111,23 @@ devuelve el cuerpo en el listado y cuesta una llamada POR PÁGINA.
 despublicado, o una pestaña oculta, es un aula que SÍ tiene el simulador y
 que NO lo muestra, y son dos arreglos distintos.
 
+LOS E-BOOKS
+-----------
+No son una LTI: son un botón de HTML pegado dentro del cuerpo de una página,
+con un enlace a ebooks.poligran.edu.co. Canvas no indexa eso, así que hay que
+leer el HTML — lo mismo que en los simuladores sale carísimo.
+
+Aquí sale barato porque solo viven en DOS páginas: "Inicio" y "Material de
+trabajo". Se pide el listado de páginas (una llamada, y ahí vienen los
+títulos) y solo se descarga el cuerpo de esas dos: ~3 llamadas por aula en
+vez de ~26. Los títulos se comparan normalizados (sin tildes, sin la
+numeración de delante) porque el mismo nombre aparece escrito de varias
+formas, y el slug de la URL sirve de respaldo.
+
+Un aula donde esas páginas no existan sale con
+'paginas_esperadas_ausentes': ahí un "No tiene E-Book" no es concluyente y
+no debe leerse como tal.
+
 Requisitos:
 - pip install requests pandas openpyxl colorama
 - Variable de entorno ACCESS_TOKEN configurada
@@ -118,6 +136,7 @@ Requisitos:
 import os
 import re
 import sys
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -669,6 +688,11 @@ class RevisionCurso:
     aula: dict
     hallazgos: List[Hallazgo] = field(default_factory=list)
     avisos: List[str] = field(default_factory=list)
+    # Qué se miró y qué se esperaba encontrar y no estaba. Lo usa el
+    # inventario de E-Books, donde el "No" solo vale si las páginas donde
+    # debía estar el recurso existen de verdad.
+    revisadas: List[str] = field(default_factory=list)
+    ausentes: List[str] = field(default_factory=list)
 
     def de_tipo(self, tipo: str) -> List[Hallazgo]:
         return [h for h in self.hallazgos if h.tipo == tipo]
@@ -874,13 +898,18 @@ def _fila_simulador(revision: RevisionCurso, revisadas_paginas: bool) -> dict:
     }
 
 
-def _revisar_en_paralelo(client: CanvasClient, aulas: Sequence[dict],
-                         revisar_paginas: bool) -> Tuple[List[RevisionCurso], List[dict]]:
-    """Recorre las aulas en paralelo, aislando el fallo de cada una.
+def _revisar_en_paralelo(revisar: Callable[[dict], RevisionCurso],
+                         aulas: Sequence[dict]) -> Tuple[List[RevisionCurso], List[dict]]:
+    """Aplica `revisar(aula)` a cada aula en paralelo, aislando sus fallos.
 
     Un aula que reviente entera se anota en la hoja 'Errores' y el barrido
     sigue: perder cientos de aulas ya revisadas porque la mil doscientos uno
     falló no tiene arreglo salvo volver a empezar.
+
+    `revisar` recibe solo el aula y DEVUELVE su revisión; no acumula nada por
+    su cuenta. Es lo que hace segura la concurrencia — ningún hilo toca
+    estructuras compartidas — y sirve para cualquier inventario de
+    contenidos, no solo el de simuladores.
     """
     revisiones: Dict[int, RevisionCurso] = {}
     errores: List[dict] = []
@@ -888,8 +917,7 @@ def _revisar_en_paralelo(client: CanvasClient, aulas: Sequence[dict],
     barra = tqdm(total=len(aulas), desc="  Revisando aulas", unit="aula",
                  bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}")
     with ThreadPoolExecutor(max_workers=_hilos()) as pool:
-        futuros = {pool.submit(revisar_simulador, client, aula, revisar_paginas): i
-                   for i, aula in enumerate(aulas)}
+        futuros = {pool.submit(revisar, aula): i for i, aula in enumerate(aulas)}
         try:
             for futuro in as_completed(futuros):
                 indice = futuros[futuro]
@@ -934,7 +962,8 @@ def generar_informe_simuladores(client: CanvasClient, inventario: Inventario) ->
                         "pasa de minutos a horas.")
     revisar_paginas = confirmar("¿Revisar también el HTML de las páginas?")
 
-    revisiones, errores = _revisar_en_paralelo(client, aulas, revisar_paginas)
+    revisiones, errores = _revisar_en_paralelo(
+        lambda aula: revisar_simulador(client, aula, revisar_paginas), aulas)
 
     filas = [_fila_simulador(r, revisar_paginas) for r in revisiones]
     con_simulador = [f for f in filas if f["tiene_simulador"] == "Sí"]
@@ -1002,6 +1031,274 @@ def _resumen_simuladores(inventario: Inventario, filas: Sequence[dict],
             "indicador": f"Con simulador — periodo {periodo_id} ({periodo})",
             "valor": _cuenta(lambda f: f["periodo_id"] == periodo_id
                              and f["tiene_simulador"] == "Sí"),
+        })
+    return resumen
+
+
+# ── Inventario de contenidos: E-Books ────────────────────────────────────
+#
+# A diferencia del simulador, el E-Book no es una LTI: es un botón de HTML
+# pegado dentro del cuerpo de una página, con un enlace a
+# ebooks.poligran.edu.co. Canvas no indexa eso, así que hay que leer el HTML.
+#
+# Lo que lo hace barato es que solo vive en DOS páginas: "Inicio" y "Material
+# de trabajo". En vez de pedir el cuerpo de las ~25 páginas de cada aula, se
+# pide el listado (una llamada, y ahí vienen los títulos) y solo se descarga
+# el cuerpo de esas dos. Son ~3 llamadas por aula en vez de ~26.
+
+DOMINIO_EBOOKS = "ebooks.poligran.edu.co"
+
+# Los caracteres excluidos son los que cierran una URL dentro de un atributo
+# HTML; sin ellos la captura se comería la comilla de cierre y la etiqueta.
+PATRON_EBOOK = re.compile(r"https?://ebooks\.poligran\.edu\.co/[^\s\"'<>)]+", re.I)
+
+# Las dos páginas donde se inserta el botón, ya normalizadas.
+PAGINAS_EBOOK = ("inicio", "material de trabajo")
+
+COLUMNAS_EBOOKS = [
+    "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
+    "nombre_curso", "estado", "tiene_ebook", "ebooks", "paginas_con_ebook",
+    "urls_ebooks", "paginas_revisadas", "paginas_esperadas_ausentes",
+    "revision_incompleta", "url",
+]
+
+COLUMNAS_DETALLE_EBOOKS = [
+    "sis_id", "codigo_materia", "curso_id", "nombre_curso", "pagina",
+    "pagina_publicada", "url_ebook", "url",
+]
+
+
+def normalizar_titulo(texto: Any) -> str:
+    """Título de página comparable: sin tildes, sin mayúsculas, sin la
+    numeración de delante y con los separadores unificados.
+
+    El mismo título aparece escrito de varias formas según quién montó el
+    aula —"3. Material de trabajo", "Material de Trabajo",
+    "material-de-trabajo"—, y comparar en crudo dejaría fuera la mayoría.
+    Unificar '-' y '_' con el espacio hace además que el slug de la URL de la
+    página sirva de respaldo cuando el título no coincide.
+    """
+    limpio = unicodedata.normalize("NFD", str(texto or ""))
+    limpio = "".join(c for c in limpio if unicodedata.category(c) != "Mn").lower()
+    limpio = re.sub(r"^\s*\d+\s*[.\-)]\s*", "", limpio)   # "3. ", "3- ", "3) "
+    limpio = re.sub(r"[_\-]+", " ", limpio)
+    return re.sub(r"\s+", " ", limpio).strip()
+
+
+def es_pagina_de_ebooks(pagina: dict) -> bool:
+    """Si la página es una de las dos donde se insertan los E-Books.
+
+    Se mira el título y, como respaldo, el slug de la URL: son dos formas de
+    escribir lo mismo y basta con que una coincida.
+    """
+    return (normalizar_titulo(pagina.get("title")) in PAGINAS_EBOOK
+            or normalizar_titulo(pagina.get("url")) in PAGINAS_EBOOK)
+
+
+def extraer_ebooks(html: Any) -> List[str]:
+    """Las URLs de E-Book del HTML, sin repetir y en orden de aparición.
+
+    El botón suele traer la misma URL dos veces (el href y el data-api-
+    endpoint que Canvas añade solo), así que contar coincidencias en bruto
+    duplicaría todos los E-Books del informe. Se compara sin la barra final
+    ni mayúsculas, que es la misma dirección escrita de otro modo.
+    """
+    urls: List[str] = []
+    vistas: set = set()
+    for encontrada in PATRON_EBOOK.findall(str(html or "")):
+        # Una URL escapada en un atributo ("...Algoritmos&quot;") arrastra el
+        # resto de la entidad, que no es parte de la dirección.
+        limpia = re.split(r"&quot|&#|&amp;quot", encontrada)[0].rstrip(".,;")
+        clave = limpia.rstrip("/").lower()
+        if clave in vistas:
+            continue
+        vistas.add(clave)
+        urls.append(limpia)
+    return urls
+
+
+def revisar_ebooks(client: CanvasClient, aula: dict,
+                   todas_las_paginas: bool = False) -> RevisionCurso:
+    """Busca los E-Books de un aula en sus páginas.
+
+    Por defecto solo mira "Inicio" y "Material de trabajo", que es donde se
+    insertan. Con `todas_las_paginas` recorre el curso entero: sirve para
+    comprobar una vez si hay E-Books colocados fuera de sitio, y cuesta una
+    llamada por página en vez de dos por aula.
+    """
+    revision = RevisionCurso(aula=aula)
+    course_id = aula["curso_id"]
+
+    def sonda() -> List[Hallazgo]:
+        paginas = list(client.paginate(
+            f"courses/{course_id}/pages", params={"per_page": 100},
+            operation=f"Páginas del curso {course_id}"))
+
+        elegidas = paginas if todas_las_paginas else [
+            p for p in paginas if es_pagina_de_ebooks(p)]
+
+        # Qué páginas se miraron y cuáles de las esperadas no existen: sin
+        # esto, un aula cuya página "Inicio" se llama de otra forma sale como
+        # "no tiene E-Book" en vez de "no se pudo comprobar".
+        revision.revisadas = [str(p.get("title") or p.get("url") or "") for p in elegidas]
+        if not todas_las_paginas:
+            presentes = {normalizar_titulo(p.get("title")) for p in elegidas}
+            presentes |= {normalizar_titulo(p.get("url")) for p in elegidas}
+            revision.ausentes = [p for p in PAGINAS_EBOOK if p not in presentes]
+
+        hallazgos = []
+        for pagina in elegidas:
+            url_pagina = str(pagina.get("url") or "").strip()
+            if not url_pagina:
+                continue
+            detalle = client.get(f"courses/{course_id}/pages/{url_pagina}",
+                                 operation=f"Página {url_pagina} del curso {course_id}")
+            if not isinstance(detalle, dict):
+                continue
+            titulo_pagina = str(detalle.get("title") or url_pagina).strip()
+            for url_ebook in extraer_ebooks(detalle.get("body")):
+                hallazgos.append(Hallazgo(
+                    tipo=TIPO_PAGINA, titulo=titulo_pagina, url_lti=url_ebook,
+                    publicado=_booleano(detalle.get("published")),
+                    donde=titulo_pagina))
+        return hallazgos
+
+    _sondear(revision, "páginas", sonda)
+    return revision
+
+
+def _fila_ebooks(revision: RevisionCurso) -> dict:
+    """La revisión de E-Books de un aula como fila del informe."""
+    aula = revision.aula
+    # Un mismo E-Book puede estar enlazado en las dos páginas; como recurso
+    # del aula es UNO, así que el conteo va sobre direcciones distintas.
+    urls = []
+    vistas = set()
+    for hallazgo in revision.hallazgos:
+        clave = hallazgo.url_lti.rstrip("/").lower()
+        if clave not in vistas:
+            vistas.add(clave)
+            urls.append(hallazgo.url_lti)
+
+    paginas = sorted({h.donde for h in revision.hallazgos if h.donde})
+    return {
+        "periodo_id": aula["periodo_id"],
+        "periodo": aula["periodo"],
+        "curso_id": aula["curso_id"],
+        "sis_id": aula["sis_id"],
+        "codigo_materia": aula["codigo_materia"],
+        "nivel": aula["nivel"],
+        "nombre_curso": aula["nombre_curso"],
+        "estado": aula["estado"],
+        "tiene_ebook": "Sí" if urls else "No",
+        "ebooks": len(urls),
+        "paginas_con_ebook": "; ".join(paginas),
+        "urls_ebooks": "; ".join(urls),
+        "paginas_revisadas": "; ".join(revision.revisadas),
+        "paginas_esperadas_ausentes": "; ".join(revision.ausentes),
+        "revision_incompleta": "; ".join(revision.avisos),
+        "url": aula["url"],
+    }
+
+
+def generar_informe_ebooks(client: CanvasClient, inventario: Inventario) -> Optional[Path]:
+    """Informe de qué Aulas Máster tienen E-Books, cuántos y en qué página."""
+    aulas = inventario.activas
+    if not aulas:
+        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas que revisar.")
+        return None
+
+    titulo(f"📚 E-Books — {_n(len(aulas), 'aula')} por revisar")
+    print(Fore.WHITE + f"Se buscan enlaces a {DOMINIO_EBOOKS} dentro del HTML de las páginas\n"
+                       "'Inicio' y 'Material de trabajo', que es donde se inserta el botón.")
+
+    print(Fore.YELLOW + "\nOpcionalmente se puede revisar el HTML de TODAS las páginas del curso, "
+                        "para\ncomprobar si hay E-Books colocados fuera de esas dos. Cuesta una "
+                        "llamada por\npágina en vez de dos por aula, así que tarda bastante más.")
+    todas = confirmar("¿Revisar todas las páginas del curso?")
+
+    revisiones, errores = _revisar_en_paralelo(
+        lambda aula: revisar_ebooks(client, aula, todas), aulas)
+
+    filas = [_fila_ebooks(r) for r in revisiones]
+    con_ebook = [f for f in filas if f["tiene_ebook"] == "Sí"]
+    detalle = [
+        {"sis_id": r.aula["sis_id"], "codigo_materia": r.aula["codigo_materia"],
+         "curso_id": r.aula["curso_id"], "nombre_curso": r.aula["nombre_curso"],
+         "pagina": h.donde, "pagina_publicada": h.publicado,
+         "url_ebook": h.url_lti, "url": r.aula["url"]}
+        for r in revisiones for h in r.hallazgos
+    ]
+
+    path = OUTPUT_DIR / f"ebooks_{generate_timestamp()}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen", _resumen_ebooks(inventario, filas, todas, len(errores)),
+              ["indicador", "valor"])
+        _hoja(writer, "Aulas", filas, COLUMNAS_EBOOKS)
+        _hoja(writer, "Con_EBook", con_ebook, COLUMNAS_EBOOKS)
+        _hoja(writer, "Sin_EBook",
+              [f for f in filas if f["tiene_ebook"] == "No"], COLUMNAS_EBOOKS)
+        _hoja(writer, "Detalle_EBooks", detalle, COLUMNAS_DETALLE_EBOOKS)
+        _hoja(writer, "Errores", errores, COLUMNAS_ERRORES)
+
+    total = sum(f["ebooks"] for f in filas)
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    print(Fore.WHITE + f"   {_n(len(con_ebook), 'aula')} con E-Book de "
+                       f"{_n(len(filas), 'aula revisada', 'aulas revisadas')} · "
+                       f"{_n(total, 'E-Book', 'E-Books')} en total")
+
+    ciegas = [f for f in filas if _sin_paginas_donde_mirar(f)]
+    if ciegas:
+        print(Fore.YELLOW + f"   ⚠️  {_n(len(ciegas), 'aula')} sin NINGUNA de las dos páginas: "
+                            "ahí no se miró nada y el 'No' no dice nada.")
+    if errores:
+        print(Fore.RED + f"   ⚠️  {_n(len(errores), 'aula')} no se pudo revisar "
+                         "(hoja 'Errores') y queda FUERA del conteo.")
+    return path
+
+
+def _sin_paginas_donde_mirar(fila: dict) -> bool:
+    """Si en esa aula no se llegó a mirar NINGUNA página.
+
+    Es lo único que hace que un "No tiene E-Book" no signifique nada. Que
+    falte una de las dos páginas no basta: hay aulas que solo tienen
+    "Inicio", y avisar de todas ellas ahoga el aviso que sí importa. El
+    detalle de cuál falta sigue en 'paginas_esperadas_ausentes'.
+    """
+    return not fila["paginas_revisadas"]
+
+
+def _resumen_ebooks(inventario: Inventario, filas: Sequence[dict],
+                    todas: bool, errores: int) -> List[dict]:
+    def _cuenta(condicion) -> int:
+        return sum(1 for f in filas if condicion(f))
+
+    con = _cuenta(lambda f: f["tiene_ebook"] == "Sí")
+    total = sum(f["ebooks"] for f in filas)
+    resumen = [
+        {"indicador": "Aulas máster activas", "valor": len(inventario.activas)},
+        {"indicador": "Aulas revisadas", "valor": len(filas)},
+        {"indicador": "Aulas que no se pudieron revisar", "valor": errores},
+        {"indicador": "Con E-Book", "valor": con},
+        {"indicador": "Sin E-Book", "valor": len(filas) - con},
+        {"indicador": "E-Books en total", "valor": total},
+        {"indicador": "E-Books distintos (por URL)",
+         "valor": len({u for f in filas for u in f["urls_ebooks"].split("; ") if u})},
+        {"indicador": "Aulas con más de un E-Book",
+         "valor": _cuenta(lambda f: f["ebooks"] > 1)},
+        {"indicador": "Aulas donde faltaba alguna de las dos páginas",
+         "valor": _cuenta(lambda f: bool(f["paginas_esperadas_ausentes"]))},
+        {"indicador": "Aulas sin NINGUNA página que mirar (el 'No' no concluye)",
+         "valor": _cuenta(_sin_paginas_donde_mirar)},
+        {"indicador": "Con revisión incompleta (permisos o error)",
+         "valor": _cuenta(lambda f: bool(f["revision_incompleta"]))},
+        {"indicador": "¿Se revisaron todas las páginas del curso?",
+         "valor": "Sí" if todas else "No, solo Inicio y Material de trabajo"},
+    ]
+    for periodo_id, periodo in inventario.periodos.items():
+        resumen.append({
+            "indicador": f"E-Books — periodo {periodo_id} ({periodo})",
+            "valor": sum(f["ebooks"] for f in filas if f["periodo_id"] == periodo_id),
         })
     return resumen
 
@@ -1188,6 +1485,9 @@ def main() -> None:
               "📦 Contenidos de las aulas", [
                   Opcion("🎮 Simuladores (LTI PLEXIN)",
                          lambda: _generar(lambda: generar_informe_simuladores(
+                             client, sesion.datos()))),
+                  Opcion("📚 E-Books",
+                         lambda: _generar(lambda: generar_informe_ebooks(
                              client, sesion.datos()))),
                   Opcion("📝 Actividades"),
                   Opcion("📥 Importación de contenidos"),

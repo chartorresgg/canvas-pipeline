@@ -86,6 +86,37 @@ que **no** lo muestra, y son dos arreglos distintos. Y lo que no se pudo
 mirar (un 403 de permisos) queda en `revision_incompleta`, para que ese «No»
 nunca se lea como ausencia.
 
+### E-Books
+
+No son una LTI: son un **botón de HTML** pegado dentro del cuerpo de una
+página, con un enlace a `ebooks.poligran.edu.co`. Canvas no indexa eso, así
+que hay que leer el HTML — lo mismo que en los simuladores sale carísimo.
+
+Aquí sale barato porque solo viven en **dos páginas**: `Inicio` y `Material
+de trabajo`. Se pide el listado de páginas (una llamada, y ahí vienen los
+títulos) y solo se descarga el cuerpo de esas dos:
+
+| | Llamadas por aula | Sobre ~1200 aulas |
+|---|---|---|
+| Las dos páginas conocidas | ~3 | minutos |
+| Todas las páginas (opcional) | ~26 | horas |
+
+Los títulos se comparan **normalizados** —sin tildes, sin mayúsculas y sin la
+numeración de delante— porque el mismo nombre aparece escrito de varias
+formas (`3. Material de trabajo`, `Material de Trabajo`, `material de
+trabajo`); el slug de la URL sirve de respaldo cuando el título no coincide.
+
+El conteo va por **URL distinta**: el botón trae la misma dirección en el
+`href` y en el `data-api-endpoint` que Canvas añade solo, y contar las dos
+duplicaría todos los E-Books del informe. Un mismo E-Book enlazado desde las
+dos páginas también cuenta una vez — como recurso del aula es uno.
+
+Un aula donde **no exista ninguna** de las dos páginas sale marcada: ahí no
+se miró nada y el «No tiene E-Book» no significa nada. Que falte solo una de
+las dos se anota en `paginas_esperadas_ausentes` pero no dispara el aviso —
+hay aulas que solo tienen `Inicio`, y avisar de todas ahogaría el caso que sí
+importa.
+
 Cuidado con dos "activo" distintos: la **clasificación** la da el ID SIS, y el
 **estado** (publicado / sin publicar) es el `workflow_state` de Canvas. Van en
 columnas separadas para que un aula bien codificada pero despublicada no

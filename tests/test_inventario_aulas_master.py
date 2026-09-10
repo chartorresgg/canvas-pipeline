@@ -264,8 +264,12 @@ class RegistroFalso:
     def __init__(self, respuestas, fallan=()):
         self.respuestas = respuestas
         self.fallan = fallan
+        # Se anota lo que se pidió: parte de lo que hay que probar es que el
+        # barrido NO baje el cuerpo de páginas que no toca.
+        self.pedidos = []
 
     def _buscar(self, endpoint):
+        self.pedidos.append(endpoint)
         for fragmento in self.fallan:
             if fragmento in endpoint:
                 raise inv.CanvasAPIError(endpoint, status_code=403, operation="prueba")
@@ -391,6 +395,164 @@ class TestRevisarSimulador(unittest.TestCase):
         revision = inv.revisar_simulador(RegistroFalso(paginas), AULA,
                                          revisar_paginas=True)
         self.assertEqual(revision.hallazgos, [])
+
+
+EBOOK_1 = "https://ebooks.poligran.edu.co/2023_e109_Analisis_de_Algoritmos"
+EBOOK_2 = "https://ebooks.poligran.edu.co/2023_e110_Rutas_para_Emprender"
+EBOOK_3 = "https://ebooks.poligran.edu.co/2023_e111_Ruta_del_Emprendedor"
+
+
+class TestNormalizarTitulo(unittest.TestCase):
+    def test_las_variantes_del_mismo_titulo_coinciden(self):
+        for variante in ("Material de trabajo", "Material de Trabajo",
+                         "3. Material de trabajo", "3- MATERIAL DE TRABAJO",
+                         "material-de-trabajo", "material_de_trabajo"):
+            self.assertEqual(inv.normalizar_titulo(variante), "material de trabajo",
+                             f"falló con {variante!r}")
+
+    def test_quita_tildes(self):
+        self.assertEqual(inv.normalizar_titulo("Introducción"), "introduccion")
+
+    def test_reconoce_las_dos_paginas_por_titulo_o_por_slug(self):
+        self.assertTrue(inv.es_pagina_de_ebooks({"title": "Inicio", "url": "inicio"}))
+        self.assertTrue(inv.es_pagina_de_ebooks(
+            {"title": "3. Material de trabajo", "url": "material-de-trabajo"}))
+        # El slug salva el caso en que el título se escribió de otra forma.
+        self.assertTrue(inv.es_pagina_de_ebooks(
+            {"title": "Materiales", "url": "material-de-trabajo"}))
+        self.assertFalse(inv.es_pagina_de_ebooks(
+            {"title": "Unidad 1", "url": "unidad-1"}))
+
+
+class TestExtraerEbooks(unittest.TestCase):
+    def test_extrae_el_enlace_de_un_boton(self):
+        html = f'<p><a class="boton" href="{EBOOK_1}" target="_blank">E-Book</a></p>'
+        self.assertEqual(inv.extraer_ebooks(html), [EBOOK_1])
+
+    def test_extrae_varios_en_orden(self):
+        html = f'<a href="{EBOOK_2}">A</a><a href="{EBOOK_3}">B</a>'
+        self.assertEqual(inv.extraer_ebooks(html), [EBOOK_2, EBOOK_3])
+
+    def test_no_duplica_el_href_y_el_data_api_endpoint(self):
+        # Canvas añade solo el data-api-endpoint con la misma URL; contarlas
+        # las dos duplicaría todos los E-Books del informe.
+        html = f'<a href="{EBOOK_1}" data-api-endpoint="{EBOOK_1}">E-Book</a>'
+        self.assertEqual(inv.extraer_ebooks(html), [EBOOK_1])
+
+    def test_la_barra_final_no_hace_un_ebook_nuevo(self):
+        self.assertEqual(inv.extraer_ebooks(f'<a href="{EBOOK_1}/">x</a>'
+                                            f'<a href="{EBOOK_1}">y</a>'),
+                         [f"{EBOOK_1}/"])
+
+    def test_no_se_come_la_comilla_ni_la_etiqueta(self):
+        urls = inv.extraer_ebooks(f'<iframe src="{EBOOK_1}"></iframe>')
+        self.assertEqual(urls, [EBOOK_1])
+
+    def test_url_escapada_en_un_atributo(self):
+        self.assertEqual(inv.extraer_ebooks(f'data-x="{EBOOK_1}&quot;"'), [EBOOK_1])
+
+    def test_ignora_otros_dominios(self):
+        self.assertEqual(inv.extraer_ebooks(
+            '<a href="https://poli.instructure.com/x">no</a>'), [])
+
+    def test_sin_cuerpo(self):
+        self.assertEqual(inv.extraer_ebooks(None), [])
+
+
+class TestRevisarEbooks(unittest.TestCase):
+    """Los dos casos reales que reportó el usuario."""
+
+    def test_un_ebook_en_la_pagina_inicio(self):
+        client = RegistroFalso({
+            "pages": [{"title": "Inicio", "url": "inicio"},
+                      {"title": "Unidad 1", "url": "unidad-1"}],
+            "pages/inicio": {"title": "Inicio", "published": True,
+                             "body": f'<a href="{EBOOK_1}">E-Book</a>'},
+        })
+        fila = inv._fila_ebooks(inv.revisar_ebooks(client, AULA))
+        self.assertEqual(fila["tiene_ebook"], "Sí")
+        self.assertEqual(fila["ebooks"], 1)
+        self.assertEqual(fila["paginas_con_ebook"], "Inicio")
+        self.assertEqual(fila["urls_ebooks"], EBOOK_1)
+
+    def test_dos_ebooks_en_material_de_trabajo(self):
+        client = RegistroFalso({
+            "pages": [{"title": "3. Material de trabajo", "url": "material-de-trabajo"}],
+            "pages/material-de-trabajo": {
+                "title": "3. Material de trabajo", "published": True,
+                "body": f'<a href="{EBOOK_2}">A</a><a href="{EBOOK_3}">B</a>'},
+        })
+        fila = inv._fila_ebooks(inv.revisar_ebooks(client, AULA))
+        self.assertEqual(fila["ebooks"], 2)
+        self.assertEqual(fila["urls_ebooks"], f"{EBOOK_2}; {EBOOK_3}")
+
+    def test_no_baja_el_cuerpo_de_las_paginas_que_no_toca(self):
+        # Lo que hace barato el barrido: de las 4 páginas solo se pide el
+        # cuerpo de las dos que pueden llevar E-Book.
+        client = RegistroFalso({
+            "pages": [{"title": "Inicio", "url": "inicio"},
+                      {"title": "Unidad 1", "url": "unidad-1"},
+                      {"title": "Unidad 2", "url": "unidad-2"},
+                      {"title": "Material de trabajo", "url": "material-de-trabajo"}],
+        })
+        inv.revisar_ebooks(client, AULA)
+        cuerpos = [e for e in client.pedidos if e.startswith("courses/777/pages/")]
+        self.assertEqual(sorted(cuerpos), ["courses/777/pages/inicio",
+                                           "courses/777/pages/material-de-trabajo"])
+
+    def test_el_mismo_ebook_en_las_dos_paginas_cuenta_una_vez(self):
+        client = RegistroFalso({
+            "pages": [{"title": "Inicio", "url": "inicio"},
+                      {"title": "Material de trabajo", "url": "material-de-trabajo"}],
+            "pages/inicio": {"title": "Inicio", "body": f'<a href="{EBOOK_1}">x</a>'},
+            "pages/material-de-trabajo": {"title": "Material de trabajo",
+                                          "body": f'<a href="{EBOOK_1}">x</a>'},
+        })
+        fila = inv._fila_ebooks(inv.revisar_ebooks(client, AULA))
+        # Como recurso del aula es UNO, aunque esté enlazado desde dos sitios.
+        self.assertEqual(fila["ebooks"], 1)
+        self.assertEqual(fila["paginas_con_ebook"], "Inicio; Material de trabajo")
+
+    def test_declara_las_paginas_esperadas_que_faltan(self):
+        # Sin esto, un aula sin la página "Inicio" saldría como "no tiene
+        # E-Book" en vez de "no se pudo comprobar".
+        client = RegistroFalso({"pages": [{"title": "Unidad 1", "url": "unidad-1"}]})
+        fila = inv._fila_ebooks(inv.revisar_ebooks(client, AULA))
+        self.assertEqual(fila["tiene_ebook"], "No")
+        self.assertEqual(fila["paginas_esperadas_ausentes"],
+                         "inicio; material de trabajo")
+
+    def test_revisar_todas_las_paginas_encuentra_los_de_fuera_de_sitio(self):
+        client = RegistroFalso({
+            "pages": [{"title": "Unidad 3", "url": "unidad-3"}],
+            "pages/unidad-3": {"title": "Unidad 3", "body": f'<a href="{EBOOK_1}">x</a>'},
+        })
+        self.assertEqual(inv.revisar_ebooks(client, AULA).hallazgos, [])
+
+        fila = inv._fila_ebooks(inv.revisar_ebooks(client, AULA, todas_las_paginas=True))
+        self.assertEqual(fila["ebooks"], 1)
+        self.assertEqual(fila["paginas_con_ebook"], "Unidad 3")
+        # Con el barrido completo no aplica el aviso de páginas ausentes.
+        self.assertEqual(fila["paginas_esperadas_ausentes"], "")
+
+    def test_solo_es_no_concluyente_si_no_habia_donde_mirar(self):
+        # Que falte UNA de las dos paginas no invalida el 'No': hay aulas que
+        # solo tienen "Inicio", y avisar de todas ahoga el aviso que importa.
+        con_una = inv._fila_ebooks(inv.revisar_ebooks(RegistroFalso({
+            "pages": [{"title": "Inicio", "url": "inicio"}],
+            "pages/inicio": {"title": "Inicio", "body": "<p>nada</p>"}}), AULA))
+        self.assertEqual(con_una["paginas_esperadas_ausentes"], "material de trabajo")
+        self.assertFalse(inv._sin_paginas_donde_mirar(con_una))
+
+        sin_ninguna = inv._fila_ebooks(inv.revisar_ebooks(RegistroFalso({
+            "pages": [{"title": "Unidad 1", "url": "unidad-1"}]}), AULA))
+        self.assertTrue(inv._sin_paginas_donde_mirar(sin_ninguna))
+
+    def test_un_fallo_de_la_api_no_se_lee_como_ausencia(self):
+        client = RegistroFalso({}, fallan=("pages",))
+        fila = inv._fila_ebooks(inv.revisar_ebooks(client, AULA))
+        self.assertEqual(fila["tiene_ebook"], "No")
+        self.assertIn("páginas", fila["revision_incompleta"])
 
 
 class TestMenu(unittest.TestCase):
