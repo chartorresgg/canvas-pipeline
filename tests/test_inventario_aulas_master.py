@@ -755,6 +755,366 @@ class TestAlcancePublicacion(unittest.TestCase):
         self.assertIn("1 aula", self.vistas[0][2])
 
 
+class ClienteSettings:
+    """courses/:id/settings de mentira. `settings` es el estado por curso;
+    los PUT lo modifican, para poder comprobar que se escribio lo justo."""
+
+    class _Resp:
+        def __init__(self, status, cuerpo=None, text=""):
+            self.status_code, self._cuerpo, self.text = status, cuerpo, text
+
+        def json(self):
+            return self._cuerpo
+
+    def __init__(self, settings, rechaza_put=(), rechaza_get=()):
+        self.settings = settings
+        self.rechaza_put, self.rechaza_get = set(rechaza_put), set(rechaza_get)
+        self.puts, self.gets = [], []
+
+    def request(self, metodo, endpoint, json=None, **kw):
+        curso = int(endpoint.split("/")[1])
+        if metodo == "GET":
+            self.gets.append(curso)
+            if curso in self.rechaza_get:
+                return self._Resp(403, text="Forbidden")
+            return self._Resp(200, dict(self.settings[curso]))
+        self.puts.append((curso, dict(json or {})))
+        if curso in self.rechaza_put:
+            return self._Resp(400, text="Invalid setting")
+        self.settings[curso].update(json or {})
+        return self._Resp(200, dict(self.settings[curso]))
+
+
+SG = "filter_speed_grader_by_student_group"
+SHOW = "show_announcements_on_home_page"
+LIMITE = "home_page_announcement_limit"
+
+
+class TestAjustes(unittest.TestCase):
+    def test_speedgrader_usa_el_mismo_campo_que_forums(self):
+        # Si los dos scripts no coinciden en el campo, discreparian sobre que
+        # significa "SpeedGrader activado".
+        self.assertEqual(list(inv.ajuste_speedgrader(True).objetivo), [SG])
+        self.assertIs(inv.ajuste_speedgrader(True).objetivo[SG], True)
+        self.assertIs(inv.ajuste_speedgrader(False).objetivo[SG], False)
+
+    def test_activar_anuncios_lleva_el_limite(self):
+        objetivo = inv.ajuste_anuncios(True, 5).objetivo
+        self.assertEqual(objetivo, {SHOW: True, LIMITE: 5})
+
+    def test_desactivar_anuncios_no_toca_el_limite(self):
+        # Canvas conserva el numero configurado; pisarlo borraria el que el
+        # aula ya tenia para cuando se vuelva a activar.
+        self.assertEqual(inv.ajuste_anuncios(False).objetivo, {SHOW: False})
+
+    def test_ya_esta_exige_que_coincidan_todos_los_campos(self):
+        ajuste = inv.ajuste_anuncios(True, 5)
+        self.assertTrue(ajuste.ya_esta({SHOW: True, LIMITE: 5}))
+        # Activado pero con otro numero: NO esta como se quiere.
+        self.assertFalse(ajuste.ya_esta({SHOW: True, LIMITE: 3}))
+        self.assertFalse(ajuste.ya_esta({SHOW: False, LIMITE: 5}))
+
+
+class TestAplicarAjuste(unittest.TestCase):
+    def _client(self, **kw):
+        return ClienteSettings({
+            1: {SG: False, SHOW: False, LIMITE: 3},
+            2: {SG: True, SHOW: True, LIMITE: 3},
+        }, **kw)
+
+    def test_escribe_solo_los_campos_del_ajuste(self):
+        client = self._client()
+        fila = inv.aplicar_ajuste(client, aula(1), inv.ajuste_speedgrader(True),
+                                  simular=False)
+        self.assertEqual(client.puts, [(1, {SG: True})])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+        # Los demas ajustes del curso quedan intactos.
+        self.assertEqual(client.settings[1][LIMITE], 3)
+
+    def test_no_escribe_si_ya_esta_asi(self):
+        client = self._client()
+        fila = inv.aplicar_ajuste(client, aula(2), inv.ajuste_speedgrader(True),
+                                  simular=False)
+        self.assertEqual(client.puts, [])
+        self.assertEqual(client.gets, [2], "debe leer para poder decidirlo")
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+
+    def test_la_simulacion_lee_pero_no_escribe(self):
+        client = self._client()
+        fila = inv.aplicar_ajuste(client, aula(1), inv.ajuste_speedgrader(True),
+                                  simular=True)
+        self.assertEqual(client.gets, [1])
+        self.assertEqual(client.puts, [], "una simulación no debe escribir")
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+
+    def test_cambiar_solo_el_numero_de_anuncios_cuenta_como_cambio(self):
+        # El curso 2 ya muestra anuncios, pero con 3 y se piden 8.
+        client = self._client()
+        fila = inv.aplicar_ajuste(client, aula(2), inv.ajuste_anuncios(True, 8),
+                                  simular=False)
+        self.assertEqual(client.puts, [(2, {SHOW: True, LIMITE: 8})])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+
+    def test_un_get_fallido_no_se_lee_como_ya_estaba(self):
+        # Si no se pudo leer la configuración, no se sabe nada: ni se escribe
+        # ni se da por buena.
+        client = self._client(rechaza_get=[1])
+        fila = inv.aplicar_ajuste(client, aula(1), inv.ajuste_speedgrader(True),
+                                  simular=False)
+        self.assertEqual(client.puts, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("no se pudo leer", fila["detalle"])
+
+    def test_un_put_rechazado_se_reporta(self):
+        client = self._client(rechaza_put=[1])
+        fila = inv.aplicar_ajuste(client, aula(1), inv.ajuste_speedgrader(True),
+                                  simular=False)
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("400", fila["detalle"])
+
+    def test_la_fila_lleva_todas_las_columnas_y_el_antes(self):
+        client = self._client()
+        fila = inv.aplicar_ajuste(client, aula(1), inv.ajuste_anuncios(True, 5),
+                                  simular=True)
+        self.assertEqual(set(fila), set(inv.COLUMNAS_AJUSTE))
+        self.assertIn("False", fila["valor_antes"])
+        self.assertIn("5", fila["valor_objetivo"])
+
+    def test_un_fallo_no_detiene_el_lote(self):
+        client = ClienteSettings({n: {SG: False} for n in (1, 2, 3)},
+                                 rechaza_put=[2])
+        filas, errores = inv._revisar_en_paralelo(
+            lambda a: inv.aplicar_ajuste(client, a, inv.ajuste_speedgrader(True), False),
+            [aula(1), aula(2), aula(3)])
+        self.assertEqual(errores, [])
+        por_curso = {f["curso_id"]: f["resultado"] for f in filas}
+        self.assertEqual(por_curso[1], inv.RESULTADO_CAMBIADA)
+        self.assertEqual(por_curso[2], inv.RESULTADO_ERROR)
+        self.assertEqual(por_curso[3], inv.RESULTADO_CAMBIADA)
+
+
+class TestLimiteAnuncios(unittest.TestCase):
+    def _responder(self, *respuestas):
+        it = iter(respuestas)
+        inv.input = lambda _: next(it)
+        self.addCleanup(lambda: hasattr(inv, "input") and delattr(inv, "input"))
+
+    def test_acepta_un_numero_del_rango(self):
+        self._responder("5")
+        self.assertEqual(inv.pedir_limite_anuncios(), 5)
+
+    def test_enter_cancela(self):
+        self._responder("")
+        self.assertIsNone(inv.pedir_limite_anuncios())
+
+    def test_reintenta_con_lo_que_no_vale(self):
+        self._responder("cero", "0", "99", "15")
+        self.assertEqual(inv.pedir_limite_anuncios(), 15)
+
+
+URL_VAL = "https://academico.poligran.edu.co/encuesta/lticanvas"
+URL_PREG = "https://academico.poligran.edu.co/pregunta/lticanvas"
+
+
+def actividad_lti(aid, nombre, url, grupo_id, publicada=False):
+    return {"id": aid, "name": nombre, "published": publicada,
+            "assignment_group_id": grupo_id, "points_possible": 0.0,
+            "submission_types": ["external_tool"],
+            "external_tool_tag_attributes": {"url": url}}
+
+
+class ClienteLTI:
+    """Curso de mentira con actividades y grupos de tareas."""
+
+    class _Resp:
+        def __init__(self, status, cuerpo=None, text=""):
+            self.status_code, self._c, self.text = status, cuerpo, text
+
+        def json(self):
+            return self._c
+
+    def __init__(self, actividades, grupos, falla=()):
+        self.actividades, self.grupos = actividades, grupos
+        self.falla = set(falla)
+        self.escrituras = []
+
+    def paginate(self, endpoint, params=None, operation="", strict=True):
+        if endpoint.endswith("/assignment_groups"):
+            return iter(list(self.grupos))
+        if endpoint.endswith("/assignments"):
+            return iter(list(self.actividades))
+        return iter([])
+
+    def request(self, metodo, endpoint, data=None, json=None, **kw):
+        self.escrituras.append((metodo, endpoint, dict(data or {})))
+        if endpoint.split("/")[-1] in self.falla or metodo in self.falla:
+            return self._Resp(400, text="rechazado")
+        if metodo == "POST" and endpoint.endswith("/assignment_groups"):
+            nuevo = {"id": 900, "name": (data or {}).get("name")}
+            self.grupos.append(nuevo)
+            return self._Resp(200, nuevo)
+        if metodo == "POST" and endpoint.endswith("/assignments"):
+            return self._Resp(200, {"id": 999})
+        return self._Resp(200, {})
+
+
+
+class TestLeerEstadoLTI(unittest.TestCase):
+    def _client(self, *actividades):
+        return ClienteLTI(list(actividades),
+                          [{"id": 10, "name": "Tareas"},
+                           {"id": 20, "name": "Herramientas profesor"}])
+
+    def test_se_identifica_por_la_URL_y_no_por_el_nombre(self):
+        # El nombre es justo lo que puede estar mal: buscar por nombre
+        # dejaria fuera exactamente las aulas que hay que arreglar.
+        client = self._client(actividad_lti(1, "Validación del módulo", URL_VAL, 20))
+        estado = inv.leer_estado_lti(client, aula(7), inv.VALIDACION_MODULO)
+        self.assertTrue(estado.existe)
+        self.assertEqual(estado.actividad["name"], "Validación del módulo")
+        self.assertEqual(estado.grupo["name"], "Herramientas profesor")
+
+    def test_no_confunde_la_LTI_hermana(self):
+        # "Creación de preguntas" vive en el mismo grupo y tiene la misma
+        # forma, pero es otra URL.
+        client = self._client(actividad_lti(2, "Creación de preguntas", URL_PREG, 20))
+        self.assertFalse(inv.leer_estado_lti(client, aula(7),
+                                             inv.VALIDACION_MODULO).existe)
+
+    def test_recoge_lo_que_mas_vive_en_el_grupo(self):
+        # Renombrar el grupo los arrastra a todos: hay que poder verlos.
+        client = self._client(actividad_lti(1, "Validación de módulo", URL_VAL, 20),
+                              actividad_lti(2, "Creación de preguntas", URL_PREG, 20),
+                              actividad_lti(3, "Otra cosa", "https://x", 10))
+        estado = inv.leer_estado_lti(client, aula(7), inv.VALIDACION_MODULO)
+        self.assertEqual(estado.hermanas, ["Creación de preguntas"])
+
+    def test_curso_sin_la_LTI(self):
+        estado = inv.leer_estado_lti(self._client(), aula(7), inv.VALIDACION_MODULO)
+        self.assertFalse(estado.existe)
+        self.assertEqual(estado.aviso, "")
+
+    def test_la_fila_marca_lo_que_esta_mal(self):
+        client = self._client(actividad_lti(1, "Validación del módulo", URL_VAL, 20))
+        fila = inv._fila_lti(inv.leer_estado_lti(client, aula(7), inv.VALIDACION_MODULO),
+                             inv.VALIDACION_MODULO)
+        self.assertEqual(set(fila), set(inv.COLUMNAS_LTI))
+        self.assertEqual(fila["tiene_lti"], "Sí")
+        self.assertEqual(fila["nombre_ok"], "No")     # "del" sobra
+        self.assertEqual(fila["grupo_ok"], "No")      # falta "del"
+        self.assertEqual(fila["url_ok"], "Sí")
+        self.assertEqual(fila["publicada"], "No")
+
+
+class TestAccionesLTI(unittest.TestCase):
+    def _client(self, nombre="Validación del módulo", grupo="Herramientas profesor",
+                publicada=False, falla=()):
+        return ClienteLTI([actividad_lti(1, nombre, URL_VAL, 20, publicada)],
+                          [{"id": 20, "name": grupo}], falla=falla)
+
+    def test_renombrar_la_lti(self):
+        client = self._client()
+        fila = inv.accion_renombrar_lti(client, aula(7), inv.VALIDACION_MODULO, False)
+        self.assertEqual(client.escrituras,
+                         [("PUT", "courses/7/assignments/1",
+                           {"assignment[name]": "Validación de módulo"})])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+        self.assertEqual(fila["valor_antes"], "Validación del módulo")
+
+    def test_no_renombra_la_que_ya_esta_bien(self):
+        client = self._client(nombre="Validación de módulo")
+        fila = inv.accion_renombrar_lti(client, aula(7), inv.VALIDACION_MODULO, False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+
+    def test_renombrar_el_grupo_declara_a_quien_arrastra(self):
+        client = ClienteLTI(
+            [actividad_lti(1, "Validación de módulo", URL_VAL, 20),
+             actividad_lti(2, "Creación de preguntas", URL_PREG, 20)],
+            [{"id": 20, "name": "Herramientas profesor"}])
+        fila = inv.accion_renombrar_grupo(client, aula(7), inv.VALIDACION_MODULO, True)
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+        self.assertIn("Creación de preguntas", fila["detalle"])
+        self.assertEqual(client.escrituras, [], "la simulación no escribe")
+
+    def test_renombrar_el_grupo_de_verdad(self):
+        client = self._client()
+        inv.accion_renombrar_grupo(client, aula(7), inv.VALIDACION_MODULO, False)
+        self.assertEqual(client.escrituras,
+                         [("PUT", "courses/7/assignment_groups/20",
+                           {"name": "Herramientas del profesor"})])
+
+    def test_publicar_y_despublicar(self):
+        client = self._client(publicada=False)
+        inv.accion_publicacion_lti(client, aula(7), inv.VALIDACION_MODULO, True, False)
+        self.assertEqual(client.escrituras[0][2], {"assignment[published]": "true"})
+
+        client = self._client(publicada=True)
+        fila = inv.accion_publicacion_lti(client, aula(7), inv.VALIDACION_MODULO,
+                                          True, False)
+        self.assertEqual(client.escrituras, [], "ya estaba publicada")
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+
+    def test_una_accion_sobre_un_curso_sin_la_LTI_es_error_no_silencio(self):
+        client = ClienteLTI([], [{"id": 20, "name": "Tareas"}])
+        for accion in (inv.accion_renombrar_lti, inv.accion_renombrar_grupo):
+            fila = accion(client, aula(7), inv.VALIDACION_MODULO, False)
+            self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+            self.assertIn("no tiene esta LTI", fila["detalle"])
+
+
+class TestCrearLTI(unittest.TestCase):
+    def test_crea_replicando_el_patron(self):
+        client = ClienteLTI([], [{"id": 20, "name": "Herramientas del profesor"}])
+        fila = inv.accion_crear_lti(client, aula(7), inv.VALIDACION_MODULO, False)
+        metodo, endpoint, datos = client.escrituras[-1]
+        self.assertEqual((metodo, endpoint), ("POST", "courses/7/assignments"))
+        self.assertEqual(datos["assignment[name]"], "Validación de módulo")
+        self.assertEqual(datos["assignment[submission_types][]"], "external_tool")
+        self.assertEqual(datos["assignment[external_tool_tag_attributes][url]"], URL_VAL)
+        self.assertEqual(datos["assignment[points_possible]"], "0")
+        self.assertEqual(datos["assignment[published]"], "false")
+        self.assertEqual(datos["assignment[assignment_group_id]"], "20")
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+
+    def test_crea_el_grupo_si_no_existe(self):
+        client = ClienteLTI([], [{"id": 10, "name": "Tareas"}])
+        inv.accion_crear_lti(client, aula(7), inv.VALIDACION_MODULO, False)
+        creaciones = [e for e in client.escrituras if e[1].endswith("assignment_groups")]
+        self.assertEqual(creaciones[0][2], {"name": "Herramientas del profesor"})
+        # Y la actividad va al grupo recien creado.
+        self.assertEqual(client.escrituras[-1][2]["assignment[assignment_group_id]"], "900")
+
+    def test_no_duplica_si_ya_existe(self):
+        client = ClienteLTI([actividad_lti(1, "Validación de módulo", URL_VAL, 20)],
+                            [{"id": 20, "name": "Herramientas del profesor"}])
+        fila = inv.accion_crear_lti(client, aula(7), inv.VALIDACION_MODULO, False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+        self.assertIn("ya la tiene", fila["detalle"])
+
+    def test_la_simulacion_no_crea_ni_el_grupo(self):
+        client = ClienteLTI([], [{"id": 10, "name": "Tareas"}])
+        fila = inv.accion_crear_lti(client, aula(7), inv.VALIDACION_MODULO, True)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+        self.assertIn("habría que crear el grupo", fila["detalle"])
+
+    def test_url_a_medida_para_cualquier_curso(self):
+        # El punto 6: crear la LTI apuntando a otra URL.
+        client = ClienteLTI([], [{"id": 20, "name": "Herramientas del profesor"}])
+        inv.accion_crear_lti(client, aula(7), inv.VALIDACION_MODULO, False, url=URL_PREG)
+        datos = client.escrituras[-1][2]
+        self.assertEqual(datos["assignment[external_tool_tag_attributes][url]"], URL_PREG)
+
+    def test_un_rechazo_de_canvas_se_reporta(self):
+        client = ClienteLTI([], [{"id": 20, "name": "Herramientas del profesor"}],
+                            falla=["assignments"])
+        fila = inv.accion_crear_lti(client, aula(7), inv.VALIDACION_MODULO, False)
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("400", fila["detalle"])
+
+
 class TestMenu(unittest.TestCase):
     def test_la_salida_va_de_ultima_y_devuelve_el_control(self):
         elegidas = []

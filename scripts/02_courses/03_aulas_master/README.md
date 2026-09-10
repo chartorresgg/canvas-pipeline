@@ -55,14 +55,36 @@ Los menús son datos —listas de `Opcion` y `Grupo`—, así que agregar una
 función es una línea más en la rama que le toca, no otro `elif`. Los cursos
 se descargan una sola vez por corrida y los comparten todas las opciones.
 
-### Publicar y despublicar (lo único que escribe)
+### Lo que escribe en Canvas
 
-`Configuración del aula → Configuraciones del curso → Publicar / Despublicar`.
-**Es la única parte del script que modifica Canvas**, y por eso va etiquetada
-como acción en el menú: quien entra a esa rama buscando un inventario no debe
-encontrarse un cambio masivo disfrazado de informe.
+Todo vive en `Configuración del aula → Configuraciones del curso`, va
+etiquetado como acción en el menú —quien entra a esa rama buscando un
+inventario no debe encontrarse un cambio masivo disfrazado de informe— y
+comparte las mismas salvaguardas:
 
-Publicar es `course[event]=offer` y despublicar `claim`. Cuatro salvaguardas:
+| Acción | Endpoint | Campos |
+|---|---|---|
+| Publicar / despublicar | `PUT courses/:id` | `course[event]` = `offer` / `claim` |
+| SpeedGrader filtrado por grupo | `PUT courses/:id/settings` | `filter_speed_grader_by_student_group` |
+| Anuncios recientes en la portada | `PUT courses/:id/settings` | `show_announcements_on_home_page` + `home_page_announcement_limit` |
+
+El campo del SpeedGrader es **el mismo que usa `01_forums.py`**, para que los
+dos scripts no discrepen sobre qué significa "SpeedGrader activado".
+
+Al **desactivar** los anuncios no se toca el número configurado: Canvas lo
+conserva, y pisarlo borraría el valor que el aula ya tenía para cuando se
+vuelva a activar. Al activarlos, cambiar solo el número (de 3 a 8, con la
+opción ya activa) **sí cuenta como cambio** — el ajuste está "como se quiere"
+únicamente cuando coinciden *todos* sus campos.
+
+Una diferencia de coste entre las dos familias: el estado de publicación
+viene gratis en el listado de cursos, así que se filtra **antes** de tocar
+nada. Los ajustes de `settings` hay que preguntárselos a Canvas curso por
+curso (1 GET por aula), y el "ya estaba así" se decide dentro. Por eso la
+simulación es especialmente útil ahí: hace los GET y dice cuántas cambiarían,
+sin escribir ni una.
+
+Cuatro salvaguardas:
 
 1. **Se elige el alcance** —todas, o solo un periodo— y cada opción dice
    cuántas aulas son antes de elegirla.
@@ -76,10 +98,54 @@ Publicar es `course[event]=offer` y despublicar `claim`. Cuatro salvaguardas:
    ya tenga entregas** de estudiantes; el script avisa antes de empezar
    cuántas de las elegidas tienen estudiantes, deja que Canvas responda, y
    anota su negativa por aula en la hoja `Fallidas` — esas aulas quedan como
-   estaban.
+   estaban. Y si no se pudo *leer* la configuración de un aula, eso tampoco
+   se lee como «ya estaba así»: sale como error y no se escribe.
 
-El informe (`publicacion_<verbo>_<ts>.xlsx`, con sufijo `_simulado` en las
-simulaciones) trae el estado antes y después de cada aula.
+El informe (`publicacion_<verbo>_<ts>.xlsx` o `ajuste_<slug>_<ts>.xlsx`, con
+sufijo `_simulado` en las simulaciones) trae el valor antes y después de cada
+aula.
+
+Agregar un ajuste nuevo de esta familia es declarar un `Ajuste` —su nombre y
+el diccionario de campos que hay que dejar puestos— y colgarlo del menú. El
+motor (leer, comparar, escribir solo si difiere, reportar) ya está.
+
+### Herramientas del profesor: la LTI de la página de Tareas
+
+`Validación de módulo` **no es una herramienta suelta**: es una actividad con
+`submission_types=["external_tool"]`, 0 puntos, apuntando a
+`academico.poligran.edu.co/encuesta/lticanvas`. Lo que en la interfaz se ve
+como "el bloque donde está" es su **grupo de tareas**.
+
+**Se identifica por la URL, nunca por el nombre.** El nombre es justamente lo
+que puede estar mal: en la instancia real hay aulas que la llaman `Validación
+del módulo`. Buscarla por nombre dejaría fuera exactamente las que hay que
+arreglar.
+
+Seis operaciones: informe · renombrar la LTI · renombrar su grupo ·
+publicar · despublicar · crearla donde falte · crearla en cursos por ID
+(cualquier curso, no solo aulas máster, y con la URL que se indique).
+
+Lo que se ve hoy en la instancia:
+
+| | Periodo 105 | Periodo 106 |
+|---|---|---|
+| Nombre de la LTI | 57/60 correcto, 3 `Validación del módulo` | 40/40 correcto |
+| Nombre del grupo | 59/60 `Herramientas profesor` | 38/40 `Herramientas Profesor` |
+| Publicada | 0/60 | 1/40 |
+
+Dos variantes distintas del grupo, ninguna igual a `Herramientas del
+profesor`, así que renombrarlo toca prácticamente todo el corpus.
+
+**Renombrar el grupo lo arrastra entero**: se lleva a todas las actividades
+que vivan dentro. Se comprobó antes de construirlo — en la muestra la LTI
+está sola o acompañada solo de `Creación de preguntas` (otra LTI docente),
+con **cero actividades con nota** en ese grupo. Aun así, el informe trae la
+columna `otras_en_el_grupo` y la acción declara en su detalle a quién
+arrastra, para que la comprobación se pueda repetir antes de cada corrida.
+
+`Creación de preguntas` (`.../pregunta/lticanvas`) tiene exactamente la misma
+forma: darle el mismo tratamiento es declarar otra `HerramientaLTI` y
+colgarla del menú.
 
 ### Simuladores (PLEXIN)
 

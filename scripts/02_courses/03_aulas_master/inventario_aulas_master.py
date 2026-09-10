@@ -2,10 +2,11 @@
 """
 Inventario y administración de Aulas Máster (cursos semilla / BluePrint).
 
-CASI TODO ES SOLO LECTURA. La única excepción es publicar/despublicar aulas
-(rama "Configuración del aula"), que escribe en Canvas y va marcada como tal
-en el menú: simula por defecto y pide confirmación con el número de aulas
-delante antes de tocar nada.
+CASI TODO ES SOLO LECTURA. Las excepciones viven todas en la rama
+"Configuración del aula" —publicar/despublicar, el filtro del SpeedGrader y
+los anuncios de la portada—, van marcadas como tales en el menú, simulan por
+defecto y piden confirmación con el número de aulas delante antes de tocar
+nada.
 
 Las Aulas Máster son los cursos plantilla de los que se copian, periodo tras
 periodo, los cursos con estudiantes. No se dictan: se administran. Este
@@ -77,8 +78,14 @@ no tienen nada colgando (✔ = hecho):
     ⚙️  Configuración del aula    ¿cómo está montada?
        ✔ Configuraciones del curso
            Informe de configuraciones
-         ✔ Publicar aulas        ✏️ escribe en Canvas
-         ✔ Despublicar aulas     ✏️ escribe en Canvas
+         ✔ Publicar / despublicar aulas          ✏️ escribe en Canvas
+         ✔ SpeedGrader: filtro por grupo         ✏️ escribe en Canvas
+         ✔ Anuncios recientes en la portada      ✏️ escribe en Canvas
+       ✔ Herramientas del profesor: Validación de módulo
+         ✔ Informe (nombre, grupo, publicación, URL)
+         ✔ Renombrar la LTI / renombrar su grupo ✏️ escribe en Canvas
+         ✔ Publicar / despublicar la LTI         ✏️ escribe en Canvas
+         ✔ Crearla donde falte, o en cursos por ID ✏️ escribe en Canvas
          Permisos
     📦 Contenidos                ¿qué recursos tiene cada aula?
        ✔ Simuladores (LTI PLEXIN)
@@ -161,7 +168,7 @@ from canvas_toolkit import CanvasAPIError, CanvasClient, config
 from canvas_toolkit.asignaturas import PATRON_SIS_CURSO
 from canvas_toolkit.cli import (
     a_fecha_local, confirmar, contar as _n, elegir_opcion,
-    listar_cursos_por_termino, preguntar_modo, titulo,
+    listar_cursos_por_termino, pedir_cursos_por_id, preguntar_modo, titulo,
 )
 from canvas_toolkit.io_utils import generate_timestamp, get_output_dir
 
@@ -1571,6 +1578,771 @@ def _resumen_publicacion(filas: Sequence[dict], evento: str, simular: bool,
     ]
 
 
+# ── Configuración del aula: ajustes de courses/:id/settings ──────────────
+#
+# ESCRIBE EN CANVAS. Los ajustes de esta familia comparten mecánica —leer
+# courses/:id/settings, comparar con lo que se quiere, y hacer PUT solo si
+# difiere—, así que se declaran como datos (`Ajuste`) y el motor es uno.
+#
+# La diferencia con publicar/despublicar no es cosmética: allí el estado
+# venía gratis en el listado de cursos, así que se podía filtrar ANTES de
+# tocar nada. Aquí hay que preguntarle a Canvas curso por curso, de modo que
+# el barrido visita todas las aulas elegidas (1 GET cada una) y el "ya estaba
+# así" se decide dentro. Por eso la simulación es especialmente útil: hace
+# los GET y dice cuántas cambiarían, sin escribir.
+
+# El selector de la interfaz de Canvas ofrece de 1 a 15 anuncios.
+LIMITE_ANUNCIOS_MIN = 1
+LIMITE_ANUNCIOS_MAX = 15
+
+COLUMNAS_AJUSTE = [
+    "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
+    "nombre_curso", "ajuste", "valor_antes", "valor_objetivo", "resultado",
+    "detalle", "url",
+]
+
+
+@dataclass(frozen=True)
+class Ajuste:
+    """Un ajuste de courses/:id/settings que se cambia en bloque.
+
+    `objetivo` es el cuerpo del PUT, y puede llevar VARIOS campos: "mostrar
+    anuncios recientes" no se entiende sin "cuántos", y Canvas los guarda
+    como dos campos distintos. Que sea un diccionario hace que la comparación
+    "¿ya está como se quiere?" salga sola: lo está cuando todos sus campos ya
+    coinciden.
+    """
+    nombre: str
+    slug: str
+    objetivo: Dict[str, Any]
+
+    def ya_esta(self, actual: dict) -> bool:
+        return all(actual.get(campo) == valor for campo, valor in self.objetivo.items())
+
+    def describir(self, valores: dict) -> str:
+        """Los campos del ajuste, leídos de un diccionario de settings."""
+        return " · ".join(f"{campo}={valores.get(campo)}" for campo in self.objetivo)
+
+
+def ajuste_speedgrader(activar: bool) -> Ajuste:
+    """El filtro del SpeedGrader por grupo de estudiantes.
+
+    Mismo campo que usa 01_forums.py, para que los dos scripts no discrepen
+    sobre qué significa "SpeedGrader activado".
+    """
+    return Ajuste(
+        nombre=f"SpeedGrader filtrado por grupo — {'activar' if activar else 'desactivar'}",
+        slug=f"speedgrader_{'on' if activar else 'off'}",
+        objetivo={"filter_speed_grader_by_student_group": activar})
+
+
+def ajuste_anuncios(activar: bool, limite: Optional[int] = None) -> Ajuste:
+    """Mostrar anuncios recientes en la página de inicio, y cuántos.
+
+    Al desactivar no se toca el límite: Canvas lo conserva, y cambiarlo de
+    paso borraría el número que el aula ya tenía configurado para cuando se
+    vuelva a activar.
+    """
+    objetivo: Dict[str, Any] = {"show_announcements_on_home_page": activar}
+    if activar and limite is not None:
+        objetivo["home_page_announcement_limit"] = limite
+    return Ajuste(
+        nombre=("Anuncios recientes en la página de inicio — "
+                + (f"activar, mostrando {_n(limite or 0, 'anuncio')}" if activar
+                   else "desactivar")),
+        slug=f"anuncios_{'on' if activar else 'off'}",
+        objetivo=objetivo)
+
+
+def aplicar_ajuste(client: CanvasClient, aula: dict, ajuste: Ajuste,
+                   simular: bool) -> dict:
+    """Aplica un ajuste a UN aula. Devuelve la fila de su resultado.
+
+    No lanza: un fallo de Canvas es un resultado que hay que reportar por
+    aula, no un motivo para tumbar el lote entero.
+    """
+    def fila(resultado, antes, detalle=""):
+        return {
+            "periodo_id": aula["periodo_id"], "periodo": aula["periodo"],
+            "curso_id": aula["curso_id"], "sis_id": aula["sis_id"],
+            "codigo_materia": aula["codigo_materia"], "nivel": aula["nivel"],
+            "nombre_curso": aula["nombre_curso"], "ajuste": ajuste.nombre,
+            "valor_antes": antes,
+            "valor_objetivo": ajuste.describir(ajuste.objetivo),
+            "resultado": resultado, "detalle": detalle, "url": aula["url"],
+        }
+
+    respuesta = client.request("GET", f"courses/{aula['curso_id']}/settings")
+    if not 200 <= respuesta.status_code < 300:
+        return fila(RESULTADO_ERROR, "",
+                    f"no se pudo leer la configuración — HTTP {respuesta.status_code}")
+    actual = respuesta.json() or {}
+    antes = ajuste.describir(actual)
+
+    if ajuste.ya_esta(actual):
+        return fila(RESULTADO_SIN_CAMBIO, antes)
+    if simular:
+        return fila(RESULTADO_SIMULADA, antes)
+
+    escritura = client.request("PUT", f"courses/{aula['curso_id']}/settings",
+                               json=ajuste.objetivo)
+    if 200 <= escritura.status_code < 300:
+        return fila(RESULTADO_CAMBIADA, antes)
+    return fila(RESULTADO_ERROR, antes,
+                f"HTTP {escritura.status_code}: {(escritura.text or '')[:200]}")
+
+
+def ejecutar_ajuste(client: CanvasClient, inventario: Inventario,
+                    ajuste: Ajuste) -> Optional[Path]:
+    """Aplica un ajuste de configuración a las Aulas Máster elegidas."""
+    aulas = inventario.activas
+    if not aulas:
+        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
+        return None
+
+    titulo(f"🔧 {ajuste.nombre} — ESCRIBE EN CANVAS")
+
+    elegidas = _elegir_alcance(inventario, aulas)
+    if elegidas is None:
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    print(Fore.WHITE + f"\n  Se va a dejar: {ajuste.describir(ajuste.objetivo)}")
+    print(Fore.WHITE + f"  Aulas elegidas: {len(elegidas)}")
+    # A diferencia de publicar, aquí no se sabe de antemano cuántas cambian:
+    # el estado hay que leerlo curso por curso.
+    print(Fore.WHITE + "  Hay que consultar la configuración de cada una para saber "
+                       "cuáles\n  ya están así, de modo que se visitan todas.")
+
+    simular = preguntar_modo()
+    if not simular and not confirmar(
+            f"\n¿Confirmas aplicar «{ajuste.nombre}» sobre {_n(len(elegidas), 'aula')}?"):
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    filas, errores = _revisar_en_paralelo(
+        lambda aula: aplicar_ajuste(client, aula, ajuste, simular),
+        elegidas, descripcion="  Aplicando")
+
+    sufijo = "_simulado" if simular else ""
+    path = OUTPUT_DIR / f"ajuste_{ajuste.slug}_{generate_timestamp()}{sufijo}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen", _resumen_ajuste(ajuste, filas, simular, len(errores)),
+              ["indicador", "valor"])
+        _hoja(writer, "Resultado", filas, COLUMNAS_AJUSTE)
+        _hoja(writer, "Fallidas",
+              [f for f in filas if f["resultado"] == RESULTADO_ERROR], COLUMNAS_AJUSTE)
+        _hoja(writer, "Errores", errores, COLUMNAS_ERRORES)
+
+    cambiadas = [f for f in filas
+                 if f["resultado"] in (RESULTADO_CAMBIADA, RESULTADO_SIMULADA)]
+    sin_cambio = [f for f in filas if f["resultado"] == RESULTADO_SIN_CAMBIO]
+    fallidas = [f for f in filas if f["resultado"] == RESULTADO_ERROR]
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    if simular:
+        print(Fore.CYAN + f"   🧪 SIMULACIÓN: cambiarían {_n(len(cambiadas), 'aula')} · "
+                          f"{_n(len(sin_cambio), 'aula')} ya está(n) así. "
+                          "No se tocó nada en Canvas.")
+    else:
+        print(Fore.WHITE + f"   {_n(len(cambiadas), 'aula')} cambiada(s) · "
+                           f"{_n(len(sin_cambio), 'aula')} sin cambio (ya estaban así)")
+    if fallidas:
+        print(Fore.RED + f"   ⚠️  {_n(len(fallidas), 'aula')} falló y quedó como estaba "
+                         "(hoja 'Fallidas').")
+    if errores:
+        print(Fore.RED + f"   ⚠️  {_n(len(errores), 'aula')} no se pudo procesar "
+                         "(hoja 'Errores').")
+    return path
+
+
+def _resumen_ajuste(ajuste: Ajuste, filas: Sequence[dict], simular: bool,
+                    errores: int) -> List[dict]:
+    def _cuenta(resultado) -> int:
+        return sum(1 for f in filas if f["resultado"] == resultado)
+
+    return [
+        {"indicador": "Ajuste", "valor": ajuste.nombre},
+        {"indicador": "Se deja en", "valor": ajuste.describir(ajuste.objetivo)},
+        {"indicador": "Modo", "valor": "Simulación (no se tocó Canvas)" if simular
+         else "Ejecución real"},
+        {"indicador": "Aulas revisadas", "valor": len(filas)},
+        {"indicador": "Cambiadas" if not simular else "Cambiarían",
+         "valor": _cuenta(RESULTADO_SIMULADA if simular else RESULTADO_CAMBIADA)},
+        {"indicador": "Ya estaban así", "valor": _cuenta(RESULTADO_SIN_CAMBIO)},
+        {"indicador": "Rechazadas por Canvas", "valor": _cuenta(RESULTADO_ERROR)},
+        {"indicador": "No se pudieron procesar", "valor": errores},
+    ]
+
+
+def pedir_limite_anuncios() -> Optional[int]:
+    """Cuántos anuncios recientes mostrar. None si se cancela."""
+    while True:
+        crudo = input(Fore.YELLOW + f"\n¿Cuántos anuncios mostrar? "
+                                    f"[{LIMITE_ANUNCIOS_MIN}-{LIMITE_ANUNCIOS_MAX}, "
+                                    f"Enter para cancelar]: " + Style.RESET_ALL).strip()
+        if not crudo:
+            return None
+        try:
+            valor = int(crudo)
+        except ValueError:
+            print(Fore.RED + "Escribe un número.")
+            continue
+        if LIMITE_ANUNCIOS_MIN <= valor <= LIMITE_ANUNCIOS_MAX:
+            return valor
+        print(Fore.RED + f"El selector de Canvas admite de {LIMITE_ANUNCIOS_MIN} "
+                         f"a {LIMITE_ANUNCIOS_MAX}.")
+
+
+def aulas_para_lti(inventario: Inventario, solo_sin_lti: bool = False,
+                   client: Optional[CanvasClient] = None,
+                   herramienta: Optional[HerramientaLTI] = None) -> Optional[List[dict]]:
+    """Las aulas máster sobre las que actuar. None si se cancela.
+
+    Con `solo_sin_lti` hace primero una pasada de lectura y se queda con las
+    que no tienen la herramienta: crearla es lo único donde el alcance no se
+    puede elegir a ojo, porque cuáles faltan no se sabe hasta preguntarlo.
+    """
+    elegidas = _elegir_alcance(inventario, inventario.activas)
+    if elegidas is None or not solo_sin_lti:
+        return elegidas
+
+    print(Fore.WHITE + f"\n  Buscando cuáles de las {len(elegidas)} no tienen la LTI...")
+    estados, _ = _revisar_en_paralelo(
+        lambda aula: leer_estado_lti(client, aula, herramienta), elegidas,
+        descripcion="  Revisando")
+    faltan = [e.aula for e in estados if not e.existe and not e.aviso]
+    print(Fore.CYAN + f"  {_n(len(faltan), 'aula')} sin la LTI.")
+    return faltan
+
+
+def cursos_por_id_como_aulas(client: CanvasClient) -> Optional[List[dict]]:
+    """Cursos pegados por ID, en el mismo formato de fila que las aulas máster.
+
+    Es la vía del punto 6: crear la LTI en CUALQUIER curso, no solo en los de
+    los periodos 105/106. Se reutiliza `pedir_cursos_por_id` del toolkit, que
+    ya tolera un ID mal pegado sin perder los demás, y `fila_de_curso` para
+    que el resto del motor no note la diferencia.
+    """
+    seleccion = pedir_cursos_por_id(client)
+    if not seleccion:
+        return None
+    return [fila_de_curso(curso, periodo.term_id, periodo.etiqueta)
+            for periodo, cursos in seleccion for curso in cursos]
+
+
+def pedir_url_lti(herramienta: HerramientaLTI) -> Optional[str]:
+    """La URL de la LTI a crear. ENTER acepta la de la herramienta."""
+    print(Fore.CYAN + f"\n  URL de la LTI. ENTER usa la de «{herramienta.nombre}»:")
+    print(Fore.WHITE + f"  {herramienta.url}")
+    escrita = input(Fore.YELLOW + "\nURL: " + Style.RESET_ALL).strip()
+    if not escrita:
+        return herramienta.url
+    if not escrita.lower().startswith(("http://", "https://")):
+        print(Fore.RED + "  Eso no parece una URL. Cancelado.")
+        return None
+    return escrita
+
+
+def menu_lti(client: CanvasClient, sesion: "Sesion",
+             herramienta: HerramientaLTI) -> None:
+    """Las seis operaciones sobre la LTI de la página de Tareas."""
+
+    def _con_alcance(accion, hacer, aviso="", solo_sin_lti=False):
+        aulas = aulas_para_lti(sesion.datos(), solo_sin_lti, client, herramienta)
+        if aulas is None:
+            print(Fore.YELLOW + "Cancelado.")
+            return
+        ejecutar_accion_lti(client, aulas, herramienta, accion, hacer, aviso)
+
+    def _crear_por_id():
+        aulas = cursos_por_id_como_aulas(client)
+        if not aulas:
+            print(Fore.YELLOW + "Cancelado.")
+            return
+        url = pedir_url_lti(herramienta)
+        if url is None:
+            return
+        ejecutar_accion_lti(
+            client, aulas, herramienta, ACCION_CREAR,
+            lambda aula, simular: accion_crear_lti(client, aula, herramienta,
+                                                   simular, url),
+            aviso=f"Se creará apuntando a: {url}")
+
+    recorrer_menu(f"🧰 {herramienta.nombre}", [
+        Opcion("📋 Informe: nombre, grupo, publicación y URL",
+               lambda: _generar(lambda: generar_informe_lti(
+                   client, sesion.datos(), herramienta))),
+        Opcion(f"✏️  Renombrar la LTI a «{herramienta.nombre}»  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_NOMBRE,
+                   lambda aula, sim: accion_renombrar_lti(client, aula, herramienta, sim)))),
+        Opcion(f"✏️  Renombrar el grupo a «{herramienta.grupo}»  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_GRUPO,
+                   lambda aula, sim: accion_renombrar_grupo(client, aula, herramienta, sim),
+                   aviso="⚠️  El grupo se renombra ENTERO: arrastra a todas las "
+                         "actividades que vivan dentro (ver 'otras_en_el_grupo' "
+                         "en el informe)."))),
+        Opcion("✏️  Publicar la LTI  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_PUBLICAR,
+                   lambda aula, sim: accion_publicacion_lti(client, aula, herramienta,
+                                                            True, sim)))),
+        Opcion("✏️  Despublicar la LTI  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_DESPUBLICAR,
+                   lambda aula, sim: accion_publicacion_lti(client, aula, herramienta,
+                                                            False, sim)))),
+        Opcion("✏️  Crear la LTI en las aulas que no la tengan  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_CREAR,
+                   lambda aula, sim: accion_crear_lti(client, aula, herramienta, sim),
+                   solo_sin_lti=True))),
+        Opcion("✏️  Crear la LTI en cursos por ID (cualquier curso)  ESCRIBE",
+               lambda: _generar(_crear_por_id)),
+    ])
+
+
+def menu_anuncios(client: CanvasClient, sesion: "Sesion") -> None:
+    """Activar (preguntando cuántos) o desactivar los anuncios de la portada."""
+    opcion = elegir_opcion("📢 Anuncios recientes en la página de inicio", [
+        "Activar y fijar cuántos anuncios se muestran",
+        "Desactivar (no se toca el número configurado)",
+        "Volver",
+    ])
+    if opcion == "3":
+        return
+    if opcion == "2":
+        _generar(lambda: ejecutar_ajuste(client, sesion.datos(), ajuste_anuncios(False)))
+        return
+
+    limite = pedir_limite_anuncios()
+    if limite is None:
+        print(Fore.YELLOW + "Cancelado.")
+        return
+    _generar(lambda: ejecutar_ajuste(client, sesion.datos(),
+                                     ajuste_anuncios(True, limite)))
+
+
+# ── Herramientas del profesor: la LTI de la página de Tareas ─────────────
+#
+# "Validación de módulo" no es una herramienta suelta: es una ACTIVIDAD con
+# submission_types=["external_tool"], 0 puntos, que apunta a la URL de la
+# encuesta. Lo que en la interfaz se ve como "el bloque donde está" es su
+# GRUPO DE TAREAS (assignment_group). Por eso vive aquí y no en Contenidos:
+# lo que se hace con ella —normalizar su nombre, su grupo y su publicación—
+# es configuración del aula, no material de estudio.
+#
+# SE IDENTIFICA POR LA URL, NUNCA POR EL NOMBRE. El nombre es justamente lo
+# que está mal y hay que corregir: en la muestra real hay aulas que la llaman
+# "Validación del módulo". Buscarla por nombre dejaría fuera exactamente las
+# que hay que arreglar.
+
+@dataclass(frozen=True)
+class HerramientaLTI:
+    """Una LTI de la página de Tareas, con el nombre y el grupo que debe tener.
+
+    Está parametrizado porque hay más de una con esta forma: junto a
+    "Validación de módulo" convive "Creación de preguntas"
+    (.../pregunta/lticanvas), en el mismo grupo y con el mismo patrón. Darle
+    el mismo tratamiento es añadir una constante, no reescribir el motor.
+    """
+    nombre: str
+    url: str
+    grupo: str
+    slug: str
+
+
+VALIDACION_MODULO = HerramientaLTI(
+    nombre="Validación de módulo",
+    url="https://academico.poligran.edu.co/encuesta/lticanvas",
+    grupo="Herramientas del profesor",
+    slug="validacion_modulo")
+
+# Cómo se crea una que falta: igual que las que ya existen (0 puntos y
+# DESPUBLICADA). Crearla distinta dejaría el aula nueva fuera de línea con
+# las demás justo en el proceso que existe para uniformarlas.
+PUNTOS_LTI = 0
+PUBLICADA_AL_CREAR = False
+
+COLUMNAS_LTI = [
+    "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
+    "nombre_curso", "tiene_lti", "nombre_actual", "nombre_ok", "grupo_actual",
+    "grupo_ok", "publicada", "url_ok", "url_actual", "otras_en_el_grupo",
+    "actividad_id", "grupo_id", "aviso", "url",
+]
+
+COLUMNAS_ACCION_LTI = [
+    "periodo_id", "curso_id", "sis_id", "nombre_curso", "accion",
+    "valor_antes", "valor_despues", "resultado", "detalle", "url",
+]
+
+
+@dataclass
+class EstadoLTI:
+    """Lo que un curso tiene hoy de esa herramienta."""
+    aula: dict
+    actividad: Optional[dict] = None
+    grupo: Optional[dict] = None
+    hermanas: List[str] = field(default_factory=list)
+    aviso: str = ""
+
+    @property
+    def existe(self) -> bool:
+        return self.actividad is not None
+
+
+def leer_estado_lti(client: CanvasClient, aula: dict,
+                    herramienta: HerramientaLTI) -> EstadoLTI:
+    """Busca la LTI en un curso y devuelve su estado. No lanza."""
+    estado = EstadoLTI(aula=aula)
+    course_id = aula["curso_id"]
+    try:
+        actividades = list(client.paginate(
+            f"courses/{course_id}/assignments", params={"per_page": 100},
+            operation=f"Actividades del curso {course_id}"))
+        grupos = {g["id"]: g for g in client.paginate(
+            f"courses/{course_id}/assignment_groups", params={"per_page": 100},
+            operation=f"Grupos de tareas del curso {course_id}")}
+    except Exception as e:  # noqa: BLE001
+        estado.aviso = f"no se pudo leer: {type(e).__name__}"
+        return estado
+
+    for actividad in actividades:
+        url = str((actividad.get("external_tool_tag_attributes") or {}).get("url") or "")
+        if herramienta.url in url:
+            estado.actividad = actividad
+            break
+
+    if estado.actividad is None:
+        return estado
+
+    grupo_id = estado.actividad.get("assignment_group_id")
+    estado.grupo = grupos.get(grupo_id)
+    # Qué más vive en ese grupo: renombrarlo los arrastra a todos, así que
+    # quien decide hacerlo tiene que poder ver a quién se lleva por delante.
+    estado.hermanas = [str(a.get("name") or "") for a in actividades
+                       if a.get("assignment_group_id") == grupo_id
+                       and a["id"] != estado.actividad["id"]]
+    return estado
+
+
+def _fila_lti(estado: EstadoLTI, herramienta: HerramientaLTI) -> dict:
+    aula = estado.aula
+    actividad = estado.actividad or {}
+    grupo = estado.grupo or {}
+    nombre = str(actividad.get("name") or "")
+    grupo_nombre = str(grupo.get("name") or "")
+    url_actual = str((actividad.get("external_tool_tag_attributes") or {}).get("url") or "")
+
+    return {
+        "periodo_id": aula["periodo_id"], "periodo": aula["periodo"],
+        "curso_id": aula["curso_id"], "sis_id": aula["sis_id"],
+        "codigo_materia": aula["codigo_materia"], "nivel": aula["nivel"],
+        "nombre_curso": aula["nombre_curso"],
+        "tiene_lti": "Sí" if estado.existe else "No",
+        "nombre_actual": nombre,
+        "nombre_ok": _booleano(nombre == herramienta.nombre) if estado.existe else "",
+        "grupo_actual": grupo_nombre,
+        "grupo_ok": _booleano(grupo_nombre == herramienta.grupo) if estado.existe else "",
+        "publicada": _booleano(actividad.get("published")) if estado.existe else "",
+        "url_ok": _booleano(herramienta.url in url_actual) if estado.existe else "",
+        "url_actual": url_actual,
+        "otras_en_el_grupo": "; ".join(estado.hermanas),
+        "actividad_id": actividad.get("id", ""),
+        "grupo_id": grupo.get("id", ""),
+        "aviso": estado.aviso,
+        "url": aula["url"],
+    }
+
+
+def generar_informe_lti(client: CanvasClient, inventario: Inventario,
+                        herramienta: HerramientaLTI) -> Optional[Path]:
+    """Informe 1: qué aulas tienen la LTI, cómo se llama y dónde está."""
+    aulas = inventario.activas
+    if not aulas:
+        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
+        return None
+
+    titulo(f"🧰 {herramienta.nombre} — inventario (solo lectura)")
+    print(Fore.WHITE + f"Se busca por URL ({herramienta.url}),\nno por nombre: el nombre "
+                       "es justo lo que puede estar mal.")
+
+    estados, errores = _revisar_en_paralelo(
+        lambda aula: leer_estado_lti(client, aula, herramienta), aulas)
+    filas = [_fila_lti(e, herramienta) for e in estados]
+
+    con = [f for f in filas if f["tiene_lti"] == "Sí"]
+    path = OUTPUT_DIR / f"lti_{herramienta.slug}_{generate_timestamp()}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen", _resumen_lti(filas, herramienta, len(errores)),
+              ["indicador", "valor"])
+        _hoja(writer, "Aulas", filas, COLUMNAS_LTI)
+        _hoja(writer, "Sin_La_LTI",
+              [f for f in filas if f["tiene_lti"] == "No"], COLUMNAS_LTI)
+        _hoja(writer, "Nombre_Distinto",
+              [f for f in con if f["nombre_ok"] == "No"], COLUMNAS_LTI)
+        _hoja(writer, "Grupo_Distinto",
+              [f for f in con if f["grupo_ok"] == "No"], COLUMNAS_LTI)
+        _hoja(writer, "Errores", errores, COLUMNAS_ERRORES)
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    print(Fore.WHITE + f"   {_n(len(con), 'aula')} con la LTI de {len(filas)} · "
+                       f"{sum(1 for f in con if f['nombre_ok'] == 'No')} con otro nombre · "
+                       f"{sum(1 for f in con if f['grupo_ok'] == 'No')} con otro grupo")
+    return path
+
+
+def _resumen_lti(filas: Sequence[dict], herramienta: HerramientaLTI,
+                 errores: int) -> List[dict]:
+    con = [f for f in filas if f["tiene_lti"] == "Sí"]
+
+    def _cuenta(campo, valor):
+        return sum(1 for f in con if f[campo] == valor)
+
+    return [
+        {"indicador": "Herramienta", "valor": herramienta.nombre},
+        {"indicador": "URL con la que se identifica", "valor": herramienta.url},
+        {"indicador": "Aulas revisadas", "valor": len(filas)},
+        {"indicador": "Con la LTI", "valor": len(con)},
+        {"indicador": "SIN la LTI", "valor": len(filas) - len(con)},
+        {"indicador": f"Se llaman «{herramienta.nombre}»", "valor": _cuenta("nombre_ok", "Sí")},
+        {"indicador": "Se llaman de otra forma", "valor": _cuenta("nombre_ok", "No")},
+        {"indicador": f"En el grupo «{herramienta.grupo}»", "valor": _cuenta("grupo_ok", "Sí")},
+        {"indicador": "En un grupo con otro nombre", "valor": _cuenta("grupo_ok", "No")},
+        {"indicador": "Publicadas", "valor": _cuenta("publicada", "Sí")},
+        {"indicador": "Despublicadas", "valor": _cuenta("publicada", "No")},
+        {"indicador": "Con avisos de lectura", "valor": sum(1 for f in filas if f["aviso"])},
+        {"indicador": "No se pudieron revisar", "valor": errores},
+    ]
+
+
+# ── Acciones sobre la LTI ────────────────────────────────────────────────
+
+ACCION_NOMBRE = "Renombrar la LTI"
+ACCION_GRUPO = "Renombrar el grupo"
+ACCION_PUBLICAR = "Publicar la LTI"
+ACCION_DESPUBLICAR = "Despublicar la LTI"
+ACCION_CREAR = "Crear la LTI"
+
+
+def _fila_accion(aula: dict, accion: str, resultado: str, antes: Any = "",
+                 despues: Any = "", detalle: str = "") -> dict:
+    return {
+        "periodo_id": aula["periodo_id"], "curso_id": aula["curso_id"],
+        "sis_id": aula["sis_id"], "nombre_curso": aula["nombre_curso"],
+        "accion": accion, "valor_antes": antes, "valor_despues": despues,
+        "resultado": resultado, "detalle": detalle, "url": aula["url"],
+    }
+
+
+def _put(client: CanvasClient, endpoint: str, datos: dict) -> Tuple[bool, str]:
+    respuesta = client.request("PUT", endpoint, data=datos)
+    if 200 <= respuesta.status_code < 300:
+        return True, ""
+    return False, f"HTTP {respuesta.status_code}: {(respuesta.text or '')[:200]}"
+
+
+def accion_renombrar_lti(client, aula, herramienta, simular) -> dict:
+    estado = leer_estado_lti(client, aula, herramienta)
+    if not estado.existe:
+        return _fila_accion(aula, ACCION_NOMBRE, RESULTADO_ERROR,
+                            detalle=estado.aviso or "el curso no tiene esta LTI")
+    actual = str(estado.actividad.get("name") or "")
+    if actual == herramienta.nombre:
+        return _fila_accion(aula, ACCION_NOMBRE, RESULTADO_SIN_CAMBIO, actual, actual)
+    if simular:
+        return _fila_accion(aula, ACCION_NOMBRE, RESULTADO_SIMULADA, actual, herramienta.nombre)
+
+    ok, detalle = _put(client,
+                       f"courses/{aula['curso_id']}/assignments/{estado.actividad['id']}",
+                       {"assignment[name]": herramienta.nombre})
+    return _fila_accion(aula, ACCION_NOMBRE,
+                        RESULTADO_CAMBIADA if ok else RESULTADO_ERROR,
+                        actual, herramienta.nombre if ok else actual, detalle)
+
+
+def accion_renombrar_grupo(client, aula, herramienta, simular) -> dict:
+    estado = leer_estado_lti(client, aula, herramienta)
+    if not estado.existe or not estado.grupo:
+        return _fila_accion(aula, ACCION_GRUPO, RESULTADO_ERROR,
+                            detalle=estado.aviso or "el curso no tiene esta LTI")
+    actual = str(estado.grupo.get("name") or "")
+    # Se arrastra a todo lo que viva en el grupo; queda anotado en el detalle
+    # para que el informe diga a quién se llevó por delante.
+    arrastra = f"arrastra: {'; '.join(estado.hermanas)}" if estado.hermanas else ""
+    if actual == herramienta.grupo:
+        return _fila_accion(aula, ACCION_GRUPO, RESULTADO_SIN_CAMBIO, actual, actual, arrastra)
+    if simular:
+        return _fila_accion(aula, ACCION_GRUPO, RESULTADO_SIMULADA, actual,
+                            herramienta.grupo, arrastra)
+
+    ok, detalle = _put(client,
+                       f"courses/{aula['curso_id']}/assignment_groups/{estado.grupo['id']}",
+                       {"name": herramienta.grupo})
+    return _fila_accion(aula, ACCION_GRUPO,
+                        RESULTADO_CAMBIADA if ok else RESULTADO_ERROR,
+                        actual, herramienta.grupo if ok else actual, detalle or arrastra)
+
+
+def accion_publicacion_lti(client, aula, herramienta, publicar, simular) -> dict:
+    accion = ACCION_PUBLICAR if publicar else ACCION_DESPUBLICAR
+    estado = leer_estado_lti(client, aula, herramienta)
+    if not estado.existe:
+        return _fila_accion(aula, accion, RESULTADO_ERROR,
+                            detalle=estado.aviso or "el curso no tiene esta LTI")
+    actual = _booleano(estado.actividad.get("published"))
+    objetivo = _booleano(publicar)
+    if actual == objetivo:
+        return _fila_accion(aula, accion, RESULTADO_SIN_CAMBIO, actual, actual)
+    if simular:
+        return _fila_accion(aula, accion, RESULTADO_SIMULADA, actual, objetivo)
+
+    ok, detalle = _put(client,
+                       f"courses/{aula['curso_id']}/assignments/{estado.actividad['id']}",
+                       {"assignment[published]": "true" if publicar else "false"})
+    return _fila_accion(aula, accion, RESULTADO_CAMBIADA if ok else RESULTADO_ERROR,
+                        actual, objetivo if ok else actual, detalle)
+
+
+def _grupo_destino(client: CanvasClient, course_id: Any, nombre: str,
+                   simular: bool) -> Tuple[Optional[Any], str]:
+    """El id del grupo donde crear la LTI, creándolo si no existe.
+
+    Devuelve (id, detalle). En simulación no crea nada: si el grupo falta,
+    devuelve None con la nota de que habría que crearlo.
+    """
+    grupos = list(client.paginate(f"courses/{course_id}/assignment_groups",
+                                  params={"per_page": 100},
+                                  operation=f"Grupos del curso {course_id}"))
+    for grupo in grupos:
+        if str(grupo.get("name") or "").strip() == nombre:
+            return grupo["id"], ""
+    if simular:
+        return None, f"habría que crear el grupo «{nombre}»"
+
+    respuesta = client.request("POST", f"courses/{course_id}/assignment_groups",
+                               data={"name": nombre})
+    if 200 <= respuesta.status_code < 300:
+        return (respuesta.json() or {}).get("id"), f"grupo «{nombre}» creado"
+    return None, (f"no se pudo crear el grupo: HTTP {respuesta.status_code}")
+
+
+def accion_crear_lti(client, aula, herramienta, simular, url: Optional[str] = None) -> dict:
+    """Crea la LTI en un curso que no la tiene, replicando el patrón existente."""
+    url = url or herramienta.url
+    estado = leer_estado_lti(client, aula, herramienta)
+    if estado.aviso:
+        return _fila_accion(aula, ACCION_CREAR, RESULTADO_ERROR, detalle=estado.aviso)
+    if estado.existe:
+        return _fila_accion(aula, ACCION_CREAR, RESULTADO_SIN_CAMBIO,
+                            str(estado.actividad.get("name") or ""), "",
+                            "ya la tiene; no se crea otra")
+
+    grupo_id, detalle = _grupo_destino(client, aula["curso_id"], herramienta.grupo, simular)
+    if simular:
+        return _fila_accion(aula, ACCION_CREAR, RESULTADO_SIMULADA, "",
+                            herramienta.nombre, detalle)
+    if grupo_id is None:
+        return _fila_accion(aula, ACCION_CREAR, RESULTADO_ERROR, detalle=detalle)
+
+    datos = {
+        "assignment[name]": herramienta.nombre,
+        "assignment[submission_types][]": "external_tool",
+        "assignment[external_tool_tag_attributes][url]": url,
+        "assignment[external_tool_tag_attributes][new_tab]": "false",
+        "assignment[points_possible]": str(PUNTOS_LTI),
+        "assignment[published]": "true" if PUBLICADA_AL_CREAR else "false",
+        "assignment[assignment_group_id]": str(grupo_id),
+        "assignment[omit_from_final_grade]": "true",
+    }
+    respuesta = client.request("POST", f"courses/{aula['curso_id']}/assignments", data=datos)
+    if 200 <= respuesta.status_code < 300:
+        creada = respuesta.json() or {}
+        return _fila_accion(aula, ACCION_CREAR, RESULTADO_CAMBIADA, "",
+                            herramienta.nombre,
+                            f"{detalle} · actividad {creada.get('id')}".strip(" ·"))
+    return _fila_accion(aula, ACCION_CREAR, RESULTADO_ERROR, "", "",
+                        f"HTTP {respuesta.status_code}: {(respuesta.text or '')[:200]}")
+
+
+def ejecutar_accion_lti(client: CanvasClient, aulas: Sequence[dict],
+                        herramienta: HerramientaLTI, accion: str,
+                        hacer: Callable[[dict, bool], dict],
+                        aviso: str = "") -> Optional[Path]:
+    """Tronco común de las acciones sobre la LTI: confirmar, aplicar, informar."""
+    if not aulas:
+        print(Fore.YELLOW + "\n⚠️  No hay cursos sobre los que actuar.")
+        return None
+
+    titulo(f"🧰 {accion} «{herramienta.nombre}» — ESCRIBE EN CANVAS")
+    print(Fore.WHITE + f"  Cursos elegidos: {len(aulas)}")
+    if aviso:
+        print(Fore.YELLOW + f"  {aviso}")
+    print(Fore.WHITE + "  Hay que leer las actividades de cada curso para saber cuáles\n"
+                       "  hay que tocar, así que se visitan todos.")
+
+    simular = preguntar_modo()
+    if not simular and not confirmar(
+            f"\n¿Confirmas «{accion}» sobre {_n(len(aulas), 'curso')}?"):
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    filas, errores = _revisar_en_paralelo(lambda aula: hacer(aula, simular), aulas,
+                                          descripcion="  Aplicando")
+
+    sufijo = "_simulado" if simular else ""
+    nombre_archivo = accion.lower().replace(" ", "_").replace("la_", "")
+    path = OUTPUT_DIR / f"lti_{herramienta.slug}_{nombre_archivo}_{generate_timestamp()}{sufijo}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen",
+              _resumen_accion_lti(accion, herramienta, filas, simular, len(errores)),
+              ["indicador", "valor"])
+        _hoja(writer, "Resultado", filas, COLUMNAS_ACCION_LTI)
+        _hoja(writer, "Fallidas",
+              [f for f in filas if f["resultado"] == RESULTADO_ERROR], COLUMNAS_ACCION_LTI)
+        _hoja(writer, "Errores", errores, COLUMNAS_ERRORES)
+
+    cambiadas = [f for f in filas
+                 if f["resultado"] in (RESULTADO_CAMBIADA, RESULTADO_SIMULADA)]
+    sin_cambio = [f for f in filas if f["resultado"] == RESULTADO_SIN_CAMBIO]
+    fallidas = [f for f in filas if f["resultado"] == RESULTADO_ERROR]
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    verbo = "cambiarían" if simular else "cambiadas"
+    print(Fore.WHITE + f"   {_n(len(cambiadas), 'curso')} {verbo} · "
+                       f"{_n(len(sin_cambio), 'curso')} sin cambio")
+    if simular:
+        print(Fore.CYAN + "   🧪 SIMULACIÓN: no se tocó nada en Canvas.")
+    if fallidas:
+        print(Fore.RED + f"   ⚠️  {_n(len(fallidas), 'curso')} falló (hoja 'Fallidas').")
+    if errores:
+        print(Fore.RED + f"   ⚠️  {_n(len(errores), 'curso')} no se pudo procesar "
+                         "(hoja 'Errores').")
+    return path
+
+
+def _resumen_accion_lti(accion: str, herramienta: HerramientaLTI,
+                        filas: Sequence[dict], simular: bool,
+                        errores: int) -> List[dict]:
+    def _cuenta(resultado) -> int:
+        return sum(1 for f in filas if f["resultado"] == resultado)
+
+    return [
+        {"indicador": "Acción", "valor": accion},
+        {"indicador": "Herramienta", "valor": herramienta.nombre},
+        {"indicador": "Modo", "valor": "Simulación (no se tocó Canvas)" if simular
+         else "Ejecución real"},
+        {"indicador": "Cursos procesados", "valor": len(filas)},
+        {"indicador": "Cambiados" if not simular else "Cambiarían",
+         "valor": _cuenta(RESULTADO_SIMULADA if simular else RESULTADO_CAMBIADA)},
+        {"indicador": "Sin cambio", "valor": _cuenta(RESULTADO_SIN_CAMBIO)},
+        {"indicador": "Fallidos", "valor": _cuenta(RESULTADO_ERROR)},
+        {"indicador": "No se pudieron procesar", "valor": errores},
+    ]
+
+
 # ── Sesión y menú ────────────────────────────────────────────────────────
 
 class Sesion:
@@ -1755,7 +2527,17 @@ def main() -> None:
                              Opcion("🚦 Despublicar aulas  ✏️ ESCRIBE EN CANVAS",
                                     lambda: _generar(lambda: ejecutar_publicacion(
                                         client, sesion.datos(), EVENTO_DESPUBLICAR))),
+                             Opcion("🎯 SpeedGrader: activar filtro por grupo  ✏️ ESCRIBE",
+                                    lambda: _generar(lambda: ejecutar_ajuste(
+                                        client, sesion.datos(), ajuste_speedgrader(True)))),
+                             Opcion("🎯 SpeedGrader: desactivar filtro por grupo  ✏️ ESCRIBE",
+                                    lambda: _generar(lambda: ejecutar_ajuste(
+                                        client, sesion.datos(), ajuste_speedgrader(False)))),
+                             Opcion("📢 Anuncios recientes en la portada  ✏️ ESCRIBE",
+                                    lambda: menu_anuncios(client, sesion)),
                          ])),
+                  Opcion("🧰 Herramientas del profesor: Validación de módulo",
+                         lambda: menu_lti(client, sesion, VALIDACION_MODULO)),
                   Opcion("🔐 Permisos"),
               ]),
         Grupo("📦 Contenidos — qué recursos tiene cada aula",
