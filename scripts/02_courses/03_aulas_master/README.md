@@ -94,12 +94,24 @@ que hay que leer el HTML — lo mismo que en los simuladores sale carísimo.
 
 Aquí sale barato porque solo viven en **dos páginas**: `Inicio` y `Material
 de trabajo`. Se pide el listado de páginas (una llamada, y ahí vienen los
-títulos) y solo se descarga el cuerpo de esas dos:
+títulos) y solo se descarga el cuerpo de esas dos. El menú ofrece tres
+alcances:
 
-| | Llamadas por aula | Sobre ~1200 aulas |
+| Modo | Coste | Sobre ~1200 aulas |
 |---|---|---|
-| Las dos páginas conocidas | ~3 | minutos |
-| Todas las páginas (opcional) | ~26 | horas |
+| 1. Solo esas dos páginas | ~3 llamadas/aula | minutos |
+| 2. Esas dos + barrido completo de las que queden ciegas **(recomendado)** | ~3, más ~26 sobre las pocas ciegas | minutos |
+| 3. Todas las páginas de todas las aulas | ~26 llamadas/aula | horas |
+
+El **modo 2** es el que cierra el único agujero real del inventario sin pagar
+el precio del 3: un aula sin ninguna de las dos páginas sale de la primera
+pasada con un "No tiene E-Book" que no significa nada, así que se repasa
+entera solo a esas. En la instancia real son 135 de 1231 — ~3.500 llamadas en
+vez de las ~32.000 del modo 3.
+
+Como el alcance puede variar entre aulas dentro de una misma corrida, cada
+fila lleva el suyo en la columna `alcance` y el resumen cuenta por aula: un
+"modo global" mentiría.
 
 Los títulos se comparan **normalizados** —sin tildes, sin mayúsculas y sin la
 numeración de delante— porque el mismo nombre aparece escrito de varias
@@ -114,7 +126,8 @@ dos páginas también cuenta una vez — como recurso del aula es uno.
 Un aula donde **no exista ninguna** de las dos páginas sale marcada: ahí no
 se miró nada y el «No tiene E-Book» no significa nada. Que falte solo una de
 las dos se anota en `paginas_esperadas_ausentes` pero no dispara el aviso —
-hay aulas que solo tienen `Inicio`, y avisar de todas ahogaría el caso que sí
+en la instancia real casi ninguna aula tiene las dos (718 solo `Inicio`, 365
+solo `Material de trabajo`), así que avisar de todas ahogaría el caso que sí
 importa.
 
 Cuidado con dos "activo" distintos: la **clasificación** la da el ID SIS, y el

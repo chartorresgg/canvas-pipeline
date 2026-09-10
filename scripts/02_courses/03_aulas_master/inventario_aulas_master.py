@@ -688,11 +688,13 @@ class RevisionCurso:
     aula: dict
     hallazgos: List[Hallazgo] = field(default_factory=list)
     avisos: List[str] = field(default_factory=list)
-    # Qué se miró y qué se esperaba encontrar y no estaba. Lo usa el
-    # inventario de E-Books, donde el "No" solo vale si las páginas donde
-    # debía estar el recurso existen de verdad.
+    # Qué se miró, qué se esperaba encontrar y no estaba, y hasta dónde se
+    # llegó a mirar. Lo usa el inventario de E-Books, donde el "No" solo vale
+    # si las páginas donde debía estar el recurso existen de verdad, y donde
+    # una misma corrida puede revisar unas aulas a fondo y otras no.
     revisadas: List[str] = field(default_factory=list)
     ausentes: List[str] = field(default_factory=list)
+    alcance: str = ""
 
     def de_tipo(self, tipo: str) -> List[Hallazgo]:
         return [h for h in self.hallazgos if h.tipo == tipo]
@@ -1055,10 +1057,13 @@ PATRON_EBOOK = re.compile(r"https?://ebooks\.poligran\.edu\.co/[^\s\"'<>)]+", re
 # Las dos páginas donde se inserta el botón, ya normalizadas.
 PAGINAS_EBOOK = ("inicio", "material de trabajo")
 
+ALCANCE_CLAVE = "Inicio y Material de trabajo"
+ALCANCE_TODAS = "Todas las páginas"
+
 COLUMNAS_EBOOKS = [
     "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
     "nombre_curso", "estado", "tiene_ebook", "ebooks", "paginas_con_ebook",
-    "urls_ebooks", "paginas_revisadas", "paginas_esperadas_ausentes",
+    "urls_ebooks", "alcance", "paginas_revisadas", "paginas_esperadas_ausentes",
     "revision_incompleta", "url",
 ]
 
@@ -1126,7 +1131,8 @@ def revisar_ebooks(client: CanvasClient, aula: dict,
     comprobar una vez si hay E-Books colocados fuera de sitio, y cuesta una
     llamada por página en vez de dos por aula.
     """
-    revision = RevisionCurso(aula=aula)
+    revision = RevisionCurso(
+        aula=aula, alcance=ALCANCE_TODAS if todas_las_paginas else ALCANCE_CLAVE)
     course_id = aula["curso_id"]
 
     def sonda() -> List[Hallazgo]:
@@ -1194,6 +1200,7 @@ def _fila_ebooks(revision: RevisionCurso) -> dict:
         "ebooks": len(urls),
         "paginas_con_ebook": "; ".join(paginas),
         "urls_ebooks": "; ".join(urls),
+        "alcance": revision.alcance,
         "paginas_revisadas": "; ".join(revision.revisadas),
         "paginas_esperadas_ausentes": "; ".join(revision.ausentes),
         "revision_incompleta": "; ".join(revision.avisos),
@@ -1212,13 +1219,19 @@ def generar_informe_ebooks(client: CanvasClient, inventario: Inventario) -> Opti
     print(Fore.WHITE + f"Se buscan enlaces a {DOMINIO_EBOOKS} dentro del HTML de las páginas\n"
                        "'Inicio' y 'Material de trabajo', que es donde se inserta el botón.")
 
-    print(Fore.YELLOW + "\nOpcionalmente se puede revisar el HTML de TODAS las páginas del curso, "
-                        "para\ncomprobar si hay E-Books colocados fuera de esas dos. Cuesta una "
-                        "llamada por\npágina en vez de dos por aula, así que tarda bastante más.")
-    todas = confirmar("¿Revisar todas las páginas del curso?")
+    modo = elegir_opcion("¿Hasta dónde mirar?", [
+        f"Solo esas dos páginas — ~3 llamadas por aula, minutos",
+        f"Esas dos y, en las aulas donde no exista ninguna, todas las páginas "
+        f"(recomendado)",
+        f"Todas las páginas de todas las aulas — ~26 llamadas por aula, horas",
+    ])
 
     revisiones, errores = _revisar_en_paralelo(
-        lambda aula: revisar_ebooks(client, aula, todas), aulas)
+        lambda aula: revisar_ebooks(client, aula, todas_las_paginas=(modo == "3")),
+        aulas)
+
+    if modo == "2":
+        revisiones, errores = _rescatar_aulas_ciegas(client, revisiones, errores)
 
     filas = [_fila_ebooks(r) for r in revisiones]
     con_ebook = [f for f in filas if f["tiene_ebook"] == "Sí"]
@@ -1232,7 +1245,7 @@ def generar_informe_ebooks(client: CanvasClient, inventario: Inventario) -> Opti
 
     path = OUTPUT_DIR / f"ebooks_{generate_timestamp()}.xlsx"
     with _excel(path) as writer:
-        _hoja(writer, "Resumen", _resumen_ebooks(inventario, filas, todas, len(errores)),
+        _hoja(writer, "Resumen", _resumen_ebooks(inventario, filas, len(errores)),
               ["indicador", "valor"])
         _hoja(writer, "Aulas", filas, COLUMNAS_EBOOKS)
         _hoja(writer, "Con_EBook", con_ebook, COLUMNAS_EBOOKS)
@@ -1257,6 +1270,46 @@ def generar_informe_ebooks(client: CanvasClient, inventario: Inventario) -> Opti
     return path
 
 
+def _rescatar_aulas_ciegas(client: CanvasClient, revisiones: List[RevisionCurso],
+                           errores: List[dict]
+                           ) -> Tuple[List[RevisionCurso], List[dict]]:
+    """Segunda pasada, a fondo, solo sobre las aulas donde no había nada que mirar.
+
+    Un aula sin ninguna de las dos páginas esperadas sale de la primera pasada
+    con un "No tiene E-Book" que no significa nada: puede no tenerlo, o
+    tenerlo en una página que se llama de otra forma. Barrer TODAS sus páginas
+    lo resuelve, y sale barato porque son unas pocas: en la instancia real,
+    135 de 1231 aulas — ~3.500 llamadas en vez de las ~32.000 que costaría
+    hacerlo con el corpus entero.
+
+    Las aulas rescatadas sustituyen a su versión ciega; el resto se queda como
+    estaba, y cada fila lleva en 'alcance' hasta dónde se miró.
+    """
+    ciegas = [r for r in revisiones if not r.revisadas]
+    if not ciegas:
+        print(Fore.GREEN + "\n✔️  Todas las aulas tenían alguna de las dos páginas: "
+                           "no hace falta la segunda pasada.")
+        return revisiones, errores
+
+    print(Fore.CYAN + f"\n🔎 {_n(len(ciegas), 'aula')} sin ninguna de las dos páginas. "
+                      "Revisando TODAS sus páginas...")
+    rescatadas, errores_rescate = _revisar_en_paralelo(
+        lambda aula: revisar_ebooks(client, aula, todas_las_paginas=True),
+        [r.aula for r in ciegas])
+
+    por_curso = {r.aula["curso_id"]: r for r in rescatadas}
+    resultado = [por_curso.get(r.aula["curso_id"], r) for r in revisiones]
+
+    encontrados = sum(1 for r in rescatadas if r.hallazgos)
+    if encontrados:
+        print(Fore.GREEN + f"   ✅ {_n(encontrados, 'aula')} tenía E-Books fuera de las "
+                           "dos páginas habituales.")
+    else:
+        print(Fore.WHITE + "   Ninguna de ellas tiene E-Books: ahora su 'No' sí concluye.")
+
+    return resultado, errores + errores_rescate
+
+
 def _sin_paginas_donde_mirar(fila: dict) -> bool:
     """Si en esa aula no se llegó a mirar NINGUNA página.
 
@@ -1269,7 +1322,7 @@ def _sin_paginas_donde_mirar(fila: dict) -> bool:
 
 
 def _resumen_ebooks(inventario: Inventario, filas: Sequence[dict],
-                    todas: bool, errores: int) -> List[dict]:
+                    errores: int) -> List[dict]:
     def _cuenta(condicion) -> int:
         return sum(1 for f in filas if condicion(f))
 
@@ -1292,8 +1345,13 @@ def _resumen_ebooks(inventario: Inventario, filas: Sequence[dict],
          "valor": _cuenta(_sin_paginas_donde_mirar)},
         {"indicador": "Con revisión incompleta (permisos o error)",
          "valor": _cuenta(lambda f: bool(f["revision_incompleta"]))},
-        {"indicador": "¿Se revisaron todas las páginas del curso?",
-         "valor": "Sí" if todas else "No, solo Inicio y Material de trabajo"},
+        # El alcance puede variar entre aulas dentro de una misma corrida (el
+        # modo de rescate barre a fondo solo las que quedaron ciegas), así que
+        # se cuenta por aula en vez de declarar un modo global que mentiría.
+        {"indicador": f"Aulas revisadas en «{ALCANCE_CLAVE}»",
+         "valor": _cuenta(lambda f: f["alcance"] == ALCANCE_CLAVE)},
+        {"indicador": f"Aulas revisadas en «{ALCANCE_TODAS}»",
+         "valor": _cuenta(lambda f: f["alcance"] == ALCANCE_TODAS)},
     ]
     for periodo_id, periodo in inventario.periodos.items():
         resumen.append({

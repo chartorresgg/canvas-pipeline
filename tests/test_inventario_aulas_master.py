@@ -548,11 +548,87 @@ class TestRevisarEbooks(unittest.TestCase):
             "pages": [{"title": "Unidad 1", "url": "unidad-1"}]}), AULA))
         self.assertTrue(inv._sin_paginas_donde_mirar(sin_ninguna))
 
+    def test_el_alcance_queda_declarado_en_la_fila(self):
+        client = RegistroFalso({"pages": [{"title": "Inicio", "url": "inicio"}],
+                                "pages/inicio": {"title": "Inicio", "body": ""}})
+        self.assertEqual(inv._fila_ebooks(inv.revisar_ebooks(client, AULA))["alcance"],
+                         inv.ALCANCE_CLAVE)
+        self.assertEqual(
+            inv._fila_ebooks(inv.revisar_ebooks(client, AULA, True))["alcance"],
+            inv.ALCANCE_TODAS)
+
     def test_un_fallo_de_la_api_no_se_lee_como_ausencia(self):
         client = RegistroFalso({}, fallan=("pages",))
         fila = inv._fila_ebooks(inv.revisar_ebooks(client, AULA))
         self.assertEqual(fila["tiene_ebook"], "No")
         self.assertIn("páginas", fila["revision_incompleta"])
+
+
+class TestRescatarAulasCiegas(unittest.TestCase):
+    """La segunda pasada a fondo, solo sobre las aulas donde no habia nada
+    que mirar. Es lo que convierte su 'No' de vacio en concluyente."""
+
+    def _aula(self, curso_id):
+        return dict(AULA, curso_id=curso_id, sis_id=f"XXX-4{curso_id}-000000")
+
+    def _cliente(self):
+        # 1: tiene "Inicio" con E-Book. 2 y 3: ninguna de las dos paginas,
+        # pero la 2 esconde un E-Book en "Unidad 3".
+        return RegistroFalso({
+            "courses/1/pages": [{"title": "Inicio", "url": "inicio"}],
+            "courses/1/pages/inicio": {"title": "Inicio",
+                                       "body": f'<a href="{EBOOK_1}">x</a>'},
+            "courses/2/pages": [{"title": "Unidad 3", "url": "unidad-3"}],
+            "courses/2/pages/unidad-3": {"title": "Unidad 3",
+                                         "body": f'<a href="{EBOOK_2}">x</a>'},
+            "courses/3/pages": [{"title": "Unidad 1", "url": "unidad-1"}],
+            "courses/3/pages/unidad-1": {"title": "Unidad 1", "body": "<p>nada</p>"},
+        })
+
+    def test_solo_repasa_las_ciegas_y_encuentra_lo_escondido(self):
+        client = self._cliente()
+        aulas = [self._aula(1), self._aula(2), self._aula(3)]
+        primera, _ = inv._revisar_en_paralelo(
+            lambda a: inv.revisar_ebooks(client, a), aulas)
+        primera.sort(key=lambda r: r.aula["curso_id"])
+
+        # De la primera pasada, la 1 concluye y las otras dos quedan ciegas.
+        self.assertEqual([bool(r.revisadas) for r in primera], [True, False, False])
+
+        rescatadas, errores = inv._rescatar_aulas_ciegas(client, primera, [])
+        rescatadas.sort(key=lambda r: r.aula["curso_id"])
+        filas = [inv._fila_ebooks(r) for r in rescatadas]
+
+        # El aula que ya concluia conserva su alcance: no se repasa de balde.
+        self.assertEqual(filas[0]["alcance"], inv.ALCANCE_CLAVE)
+        self.assertEqual(filas[0]["ebooks"], 1)
+        # La 2 tenia un E-Book fuera de sitio y ahora aparece.
+        self.assertEqual(filas[1]["alcance"], inv.ALCANCE_TODAS)
+        self.assertEqual(filas[1]["ebooks"], 1)
+        self.assertEqual(filas[1]["paginas_con_ebook"], "Unidad 3")
+        # La 3 sigue sin E-Book, pero ahora su 'No' si concluye.
+        self.assertEqual(filas[2]["alcance"], inv.ALCANCE_TODAS)
+        self.assertEqual(filas[2]["ebooks"], 0)
+        self.assertFalse(inv._sin_paginas_donde_mirar(filas[2]))
+        self.assertEqual(errores, [])
+
+    def test_conserva_el_orden_y_no_pierde_aulas(self):
+        client = self._cliente()
+        aulas = [self._aula(3), self._aula(1), self._aula(2)]
+        primera, _ = inv._revisar_en_paralelo(
+            lambda a: inv.revisar_ebooks(client, a), aulas)
+        rescatadas, _ = inv._rescatar_aulas_ciegas(client, primera, [])
+        self.assertEqual([r.aula["curso_id"] for r in rescatadas],
+                         [r.aula["curso_id"] for r in primera])
+
+    def test_sin_aulas_ciegas_no_hay_segunda_pasada(self):
+        client = self._cliente()
+        primera, _ = inv._revisar_en_paralelo(
+            lambda a: inv.revisar_ebooks(client, a), [self._aula(1)])
+        pedidos = len(client.pedidos)
+        rescatadas, _ = inv._rescatar_aulas_ciegas(client, primera, [])
+        self.assertEqual(rescatadas, primera)
+        self.assertEqual(len(client.pedidos), pedidos, "no debio pedir nada mas")
 
 
 class TestMenu(unittest.TestCase):
