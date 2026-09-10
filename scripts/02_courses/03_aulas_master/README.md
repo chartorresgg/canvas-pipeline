@@ -1,6 +1,99 @@
 # Aulas Máster
 
-Dos scripts que suenan parecido y no lo son. Ambos terminan llamando al mismo
+`inventario_aulas_master.py` dice **cuáles son** las aulas. Los otros dos las
+**construyen** y las **reparten**.
+
+## `inventario_aulas_master.py` — saber qué hay
+
+Solo lectura. Recorre los periodos de Canvas donde viven las aulas máster
+(términos `105` y `106`, no subcuentas) y clasifica cada curso por su ID SIS.
+Un aula máster **activa** es la que cumple la codificación `<CÓDIGO>-000000`
+(`TIC-52650-000000`); lo demás que viva en esos periodos —cursos con NRC,
+cursos sin ID SIS, códigos con dedazo— se reporta aparte en vez de omitirse.
+
+Genera dos Excel en `data/03_aulas_master/`: el inventario completo del
+periodo y el de solo las aulas activas, que es el universo de trabajo de
+cualquier revisión de calidad.
+
+Además comprueba las dos reglas duras del catálogo:
+
+- **Un código, una sola aula.** Dos aulas activas con el mismo código dejan a
+  quien copia contenido eligiendo entre dos semillas igual de válidas.
+- **Cada nivel en su periodo.** El dígito que sigue al guion dice el nivel
+  (`CSC-42239` → 4 → Pregrado; `TIC-52650` → 5 → Posgrado) y cada nivel tiene
+  su periodo (105 y 106). Un aula de posgrado alojada en el periodo de
+  pregrado queda fuera del alcance de todo proceso que recorra su periodo.
+
+Los incumplimientos salen en la consola al terminar, no solo enterrados en
+una hoja del Excel.
+
+### El menú
+
+Las funciones se agrupan por lo que contestan, no por el orden en que se
+escribieron. El árbol está declarado **entero**, con las ramas que todavía no
+tienen nada colgando:
+
+| Rama | Contesta | Opciones |
+|---|---|---|
+| 📚 Catálogo de aulas | ¿qué aulas hay y cuáles cumplen? | ✔ Inventario completo · ✔ Solo las activas · Nombres del aula |
+| ⚙️ Configuración del aula | ¿cómo está montada? | Configuraciones del curso · Permisos |
+| 📦 Contenidos | ¿qué recursos tiene cada aula? | ✔ Simuladores (PLEXIN) · Actividades · Importación de contenidos |
+| 👥 Usuarios | ¿quién está dentro del aula? | Usuarios matriculados |
+| 📣 Comunicación | anuncios y foros | Anuncios · Foros |
+
+Declararlo entero es lo que fija **dónde** entra cada función que venga, para
+que la próxima no invente una rama ni acabe colgada de la primera que le
+quedaba a mano.
+
+**Lo que falta se muestra**, marcado como `· (pendiente)` y con la cuenta en
+la rama (`(2 de 3)`); elegirlo avisa y devuelve al menú. El menú es también
+el mapa de lo previsto, y un mapa que solo se puede leer abriendo el código
+no le sirve a quien usa el script. Construir una función pendiente es
+cambiar `Opcion("📝 Actividades")` por `Opcion("📝 Actividades", lambda: ...)`.
+
+Los menús son datos —listas de `Opcion` y `Grupo`—, así que agregar una
+función es una línea más en la rama que le toca, no otro `elif`. Los cursos
+se descargan una sola vez por corrida y los comparten todas las opciones.
+
+### Simuladores (PLEXIN)
+
+El simulador es una LTI llamada PLEXIN que apunta a
+`apiplexin.poligran.edu.co`. Canvas deja huella de ella en sitios distintos y
+ninguno es *el* sitio, así que se miran todos y el informe dice en cuál
+apareció —de eso depende qué hay que arreglar:
+
+| Dónde | Qué significa el «publicado» |
+|---|---|
+| Herramienta instalada en el curso | no aplica: se instala, no se publica |
+| Ítem de módulo | el botón publicar/despublicar de la interfaz |
+| Actividad con entrega por LTI | idem, sobre la actividad |
+| Navegación del curso | la pestaña oculta existe pero el estudiante no la ve |
+| HTML de una página | **opcional**, se pregunta antes (ver abajo) |
+
+Se compara por **dominio**, no por la URL completa: la ruta cambia entre
+instalaciones y atarse a ella daría «no lo tiene» en aulas que sí lo tienen.
+Las URLs encontradas se reportan tal cual, para poder confirmar cuál se usa.
+
+**El barrido del HTML de las páginas es opcional** porque Canvas no devuelve
+el cuerpo de la página en el listado: hay que pedir cada página por separado,
+una llamada por página. Sobre ~1200 aulas eso son decenas de miles de
+llamadas y el barrido pasa de minutos a horas. El script lo pregunta antes de
+empezar.
+
+Dos columnas que no hay que confundir: `tiene_simulador` y
+`visible_estudiantes`. Un ítem despublicado es un aula que **sí** lo tiene y
+que **no** lo muestra, y son dos arreglos distintos. Y lo que no se pudo
+mirar (un 403 de permisos) queda en `revision_incompleta`, para que ese «No»
+nunca se lea como ausencia.
+
+Cuidado con dos "activo" distintos: la **clasificación** la da el ID SIS, y el
+**estado** (publicado / sin publicar) es el `workflow_state` de Canvas. Van en
+columnas separadas para que un aula bien codificada pero despublicada no
+desaparezca del informe.
+
+## Los otros dos: construir y repartir
+
+Suenan parecido y no lo son. Ambos terminan llamando al mismo
 endpoint de Canvas (`content_migrations` con `course_copy_importer`), pero
 resuelven momentos distintos del ciclo de vida de un aula.
 
@@ -12,7 +105,7 @@ resuelven momentos distintos del ciclo de vida de un aula.
 | **Cuándo se usa** | Al recibir el material de un aula | Cada periodo, al abrir los NRC |
 | **Destinos por corrida** | Uno | Decenas |
 
-## `script_cargue_contenidos.py` — construir el aula
+### `script_cargue_contenidos.py` — construir el aula
 
 El insumo es un **ZIP** que llega del proveedor de contenidos. El script lo
 extrae, normaliza la estructura de carpetas, sube los archivos, detecta el
@@ -22,7 +115,7 @@ actividades. Al terminar hay un aula máster lista.
 Se ejecuta **una vez por aula**, cuando el contenido es nuevo. El ZIP se busca
 en `AULAS_MASTER_ZIP_DIR`.
 
-## `contents_migration.py` — repartir el aula
+### `contents_migration.py` — repartir el aula
 
 El insumo es el **ID de Canvas de un aula máster** que ya existe. Del
 `sis_course_id` (`MYE-42734-000000`) extrae el código de materia y encuentra
@@ -40,6 +133,8 @@ tiene dos salvaguardas que el otro no necesita:
 ## En qué orden se usan
 
 ```
+inventario_aulas_master.py        (¿qué aulas hay y cuáles están bien?)
+
 ZIP del proveedor
       │
       ▼  script_cargue_contenidos.py   (una vez, al recibir el material)

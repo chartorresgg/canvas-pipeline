@@ -270,6 +270,22 @@ Migra los contenidos de un Aula Máster ya montada en Canvas a sus NRC hijos. **
 
 ---
 
+### `scripts/02_courses/03_aulas_master/inventario_aulas_master.py` `canvas_toolkit`
+
+Censo y control de calidad de las Aulas Máster (cursos semilla / BluePrint) alojadas en los periodos de Canvas 105 y 106. **Solo lectura.** Menú jerárquico declarado entero —`Catálogo de aulas`, `Configuración del aula`, `Contenidos`, `Usuarios`, `Comunicación`— con las funciones aún no construidas visibles y marcadas `(pendiente)`, para que el propio menú sirva de mapa de lo previsto. Todo sale de una sola descarga de cursos por corrida.
+
+| | |
+|---|---|
+| **Entrada** | Ninguna: los periodos son constantes del script (`105`, `106`), configurables con `AULAS_MASTER_TERM_IDS` |
+| **Salida** | `data/03_aulas_master/`: `inventario_aulas_master_<ts>.xlsx`, `aulas_master_activas_<ts>.xlsx` y `simuladores_plexin_<ts>.xlsx` |
+| **Clasificación** | Aula máster activa (ID SIS `<CÓDIGO>-000000`, p. ej. `TIC-52650-000000`) · Termina en -000000 con código irregular · Curso con NRC · Sin ID SIS · ID SIS con otro formato |
+| **Reglas que verifica** | Un código, una sola aula (hoja `Codigos_Duplicados`) · el nivel del código concuerda con su periodo — 4=Pregrado→105, 5=Posgrado→106 (hoja `Periodo_Equivocado`) |
+| **Simuladores** | Busca la LTI **PLEXIN** (`apiplexin.poligran.edu.co`) en la herramienta instalada, los ítems de módulo, las actividades con entrega por LTI y la navegación del curso. El barrido del HTML de las páginas es **opcional** y se pregunta: cuesta una llamada por página |
+| **Paralelismo** | `CANVAS_HILOS` (por defecto 6), compartida con `03_informe_actividades.py` |
+| **Nota** | «Activa» lo define el ID SIS, no el `workflow_state`; y «tener el simulador» no es «que el estudiante lo vea» (ítem despublicado, pestaña oculta). Cada cosa va en su columna, y lo que no se pudo revisar sale en `revision_incompleta` para que un «No» por permisos no se lea como ausencia |
+
+---
+
 ### `scripts/04_activities/discussions/01_forums.py` `canvas_toolkit`
 
 Audita y gestiona foros de Ciencias Básicas en Canvas: verifica publicación, rúbrica, imagen institucional, grupos SUBGRUPOS y SpeedGrader. Permite corregir la configuración desde el menú.

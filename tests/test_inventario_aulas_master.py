@@ -1,0 +1,506 @@
+"""Pruebas del inventario de Aulas Máster.
+
+Lo que se prueba es la clasificación por ID SIS y el armado de los informes,
+que es donde se decide qué entra y qué queda fuera. La descarga no se prueba
+contra Canvas: se le pasan cursos ya en forma de diccionario, igual que los
+devuelve la API.
+"""
+
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+import pandas as pd
+
+os.environ.setdefault("ACCESS_TOKEN", "token-de-prueba")
+
+RAIZ = Path(__file__).resolve().parent.parent
+SCRIPT = RAIZ / "scripts" / "02_courses" / "03_aulas_master" / "inventario_aulas_master.py"
+_spec = importlib.util.spec_from_file_location("inventario_aulas_master", SCRIPT)
+inv = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(inv)
+
+
+def curso(sis_id, curso_id=1, **extra):
+    base = {"id": curso_id, "sis_course_id": sis_id, "name": f"Curso {curso_id}",
+            "workflow_state": "available"}
+    base.update(extra)
+    return base
+
+
+class TestClasificar(unittest.TestCase):
+    def test_aula_master_activa(self):
+        self.assertEqual(inv.clasificar("TIC-52650-000000"),
+                         (inv.CLASIF_ACTIVA, "TIC-52650"))
+
+    def test_codigo_en_minusculas_se_normaliza(self):
+        # Canvas devuelve el ID SIS tal como lo cargó el SIS; el código se usa
+        # después para emparejar con otras fuentes, así que va en mayúsculas.
+        self.assertEqual(inv.clasificar("tic-52650-000000"),
+                         (inv.CLASIF_ACTIVA, "TIC-52650"))
+
+    def test_prefijo_de_cualquier_longitud(self):
+        # No se exige un total de 16 caracteres: el prefijo de programa cambia
+        # de longitud entre facultades y atarse al total dejaría fuera aulas
+        # correctas.
+        self.assertEqual(inv.clasificar("MYE-42734-000000")[0], inv.CLASIF_ACTIVA)
+        self.assertEqual(inv.clasificar("A-1-000000")[0], inv.CLASIF_ACTIVA)
+
+    def test_curso_con_nrc_no_es_aula_master(self):
+        clasificacion, codigo = inv.clasificar("TIC-52650-202680-E1-10639")
+        self.assertEqual(clasificacion, inv.CLASIF_CURSO_NRC)
+        self.assertEqual(codigo, "TIC-52650")
+
+    def test_sufijo_correcto_con_codigo_irregular(self):
+        # Un dedazo en el código deja el aula invisible para todo proceso que
+        # la busque por código: se reporta aparte, no como "otro formato".
+        clasificacion, codigo = inv.clasificar("TIC52650-000000")
+        self.assertEqual(clasificacion, inv.CLASIF_SUFIJO_IRREGULAR)
+        self.assertEqual(codigo, "")
+
+    def test_sin_id_sis(self):
+        self.assertEqual(inv.clasificar(None), (inv.CLASIF_SIN_SIS, ""))
+        self.assertEqual(inv.clasificar("   "), (inv.CLASIF_SIN_SIS, ""))
+
+    def test_otro_formato(self):
+        self.assertEqual(inv.clasificar("SANDBOX_PRUEBAS"), (inv.CLASIF_OTRO, ""))
+
+    def test_sufijo_parecido_no_cuenta(self):
+        # -00000 (cinco ceros) y -0000000 (siete) no son el sufijo.
+        self.assertNotEqual(inv.clasificar("TIC-52650-00000")[0], inv.CLASIF_ACTIVA)
+        self.assertNotEqual(inv.clasificar("TIC-52650-0000000")[0], inv.CLASIF_ACTIVA)
+
+
+class TestNivel(unittest.TestCase):
+    """El dígito que sigue al guion: 4 Pregrado, 5 Posgrado."""
+
+    def test_pregrado_y_posgrado(self):
+        self.assertEqual(inv.nivel_de("CSC-42239"), "Pregrado")
+        self.assertEqual(inv.nivel_de("TIC-52650"), "Posgrado")
+
+    def test_digito_desconocido_no_se_adivina(self):
+        # 'MV-2324-000000' existe en los datos reales y no es ni lo uno ni lo
+        # otro. Un nivel adivinado haría que la coherencia lo diera por bueno.
+        self.assertEqual(inv.nivel_de("MV-2324"), "")
+        self.assertEqual(inv.nivel_de(""), "")
+        self.assertEqual(inv.nivel_de(None), "")
+
+    def test_coherencia_con_el_periodo(self):
+        self.assertEqual(inv.coherencia_nivel("Pregrado", "105"), "Sí")
+        self.assertEqual(inv.coherencia_nivel("Posgrado", "106"), "Sí")
+        self.assertEqual(inv.coherencia_nivel("Posgrado", "105"), "No")
+        self.assertEqual(inv.coherencia_nivel("Pregrado", "106"), "No")
+
+    def test_lo_que_no_se_puede_evaluar_no_se_marca_como_incumplimiento(self):
+        # Ni un código sin nivel legible, ni un periodo ajeno al mapa (llega
+        # cuando se pasa otro término por AULAS_MASTER_TERM_IDS).
+        self.assertEqual(inv.coherencia_nivel("", "105"), "")
+        self.assertEqual(inv.coherencia_nivel("Pregrado", "210"), "")
+
+
+class TestFilaDeCurso(unittest.TestCase):
+    def test_columnas_completas_y_marcaje(self):
+        fila = inv.fila_de_curso(
+            curso("TIC-52650-000000", 501, blueprint=True, total_students=0,
+                  teachers=[{"display_name": "Ada Lovelace"}],
+                  account_name="Virtual", course_code="TIC-52650"),
+            "105", "AULAS MASTER")
+        self.assertEqual(set(fila), set(inv.COLUMNAS))
+        self.assertEqual(fila["es_aula_master"], "Sí")
+        self.assertEqual(fila["codigo_materia"], "TIC-52650")
+        self.assertEqual(fila["blueprint"], "Sí")
+        self.assertEqual(fila["docentes"], "Ada Lovelace")
+        self.assertEqual(fila["estado"], "Publicado")
+        self.assertTrue(fila["url"].endswith("/courses/501"))
+
+    def test_blueprint_ausente_queda_vacio_y_no_dice_no(self):
+        # Canvas no siempre devuelve el campo; mostrar "No" convertiría un
+        # dato ausente en una afirmación falsa.
+        fila = inv.fila_de_curso(curso("TIC-52650-000000", 502), "105", "AULAS MASTER")
+        self.assertEqual(fila["blueprint"], "")
+
+    def test_estado_sin_publicar_sigue_siendo_aula_master(self):
+        # "Activa" lo define el ID SIS, no el workflow_state.
+        fila = inv.fila_de_curso(
+            curso("TIC-52650-000000", 503, workflow_state="unpublished"),
+            "105", "AULAS MASTER")
+        self.assertEqual(fila["es_aula_master"], "Sí")
+        self.assertEqual(fila["estado"], "Sin publicar")
+
+
+def inventario_de_prueba():
+    inventario = inv.Inventario(periodos={"105": "AULAS MASTER 105",
+                                          "106": "AULAS MASTER 106"})
+    cursos = [
+        ("105", curso("TIC-52650-000000", 1)),          # posgrado en periodo de pregrado
+        ("105", curso("CSC-42239-000000", 2, workflow_state="unpublished")),
+        ("105", curso("TIC-52650-202680-E1-10639", 3)),
+        ("105", curso(None, 4)),
+        ("106", curso("TIC-52650-000000", 5)),          # duplicado del 1
+        ("106", curso("TIC52650-000000", 6)),
+    ]
+    for term_id, c in cursos:
+        inventario.filas.append(
+            inv.fila_de_curso(c, term_id, inventario.periodos[term_id]))
+    return inventario
+
+
+class TestInventario(unittest.TestCase):
+    def test_activas_solo_las_codificadas(self):
+        activas = inventario_de_prueba().activas
+        self.assertEqual([f["curso_id"] for f in activas], [1, 2, 5])
+
+    def test_conteo_por_clasificacion(self):
+        conteo = inventario_de_prueba().por_clasificacion()
+        self.assertEqual(conteo[inv.CLASIF_ACTIVA], 3)
+        self.assertEqual(conteo[inv.CLASIF_CURSO_NRC], 1)
+        self.assertEqual(conteo[inv.CLASIF_SIN_SIS], 1)
+        self.assertEqual(conteo[inv.CLASIF_SUFIJO_IRREGULAR], 1)
+
+    def test_duplicados_por_codigo(self):
+        duplicados = inv.duplicados_por_codigo(inventario_de_prueba().activas)
+        self.assertEqual(len(duplicados), 1)
+        self.assertEqual(duplicados[0]["codigo_materia"], "TIC-52650")
+        self.assertEqual(duplicados[0]["cursos"], 2)
+        self.assertEqual(duplicados[0]["periodos"], "105; 106")
+
+    def test_resumen_cierra_con_el_total(self):
+        resumen = inv._resumen_inventario(inventario_de_prueba())
+        self.assertEqual(resumen[-1]["periodo_id"], "TOTAL")
+        self.assertEqual(resumen[-1]["total_cursos"], 6)
+        self.assertEqual(sum(f["total_cursos"] for f in resumen[:-1]), 6)
+        self.assertEqual(resumen[0]["nivel_esperado"], "Pregrado")
+        self.assertEqual(resumen[1]["nivel_esperado"], "Posgrado")
+
+    def test_aula_en_el_periodo_equivocado(self):
+        # El curso 1 es TIC-5xxxx (posgrado) alojado en el periodo 105.
+        mal = inventario_de_prueba().en_periodo_equivocado
+        self.assertEqual([f["curso_id"] for f in mal], [1])
+
+    def test_el_nivel_ilegible_no_cuenta_como_incumplimiento(self):
+        inventario = inv.Inventario(periodos={"105": "AULAS MASTER 105"})
+        inventario.filas.append(
+            inv.fila_de_curso(curso("MV-2324-000000", 9), "105", "AULAS MASTER 105"))
+        self.assertEqual(inventario.filas[0]["nivel"], "")
+        self.assertEqual(inventario.filas[0]["nivel_coherente"], "")
+        self.assertEqual(inventario.en_periodo_equivocado, [])
+
+
+class TestInformes(unittest.TestCase):
+    """Los dos informes deben escribir SIEMPRE todas sus hojas."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._output_original = inv.OUTPUT_DIR
+        inv.OUTPUT_DIR = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.addCleanup(setattr, inv, "OUTPUT_DIR", self._output_original)
+
+    def test_inventario_completo(self):
+        path = inv.generar_inventario_completo(inventario_de_prueba())
+        hojas = pd.read_excel(path, sheet_name=None)
+        self.assertEqual(set(hojas), {"Resumen", "Todos_los_cursos",
+                                      "Aulas_Master_Activas", "No_Son_Aulas_Master",
+                                      "Codigos_Duplicados", "Periodo_Equivocado"})
+        self.assertEqual(len(hojas["Todos_los_cursos"]), 6)
+        self.assertEqual(len(hojas["Aulas_Master_Activas"]), 3)
+        self.assertEqual(len(hojas["No_Son_Aulas_Master"]), 3)
+        self.assertEqual(len(hojas["Periodo_Equivocado"]), 1)
+        self.assertEqual(list(hojas["Todos_los_cursos"].columns), inv.COLUMNAS)
+        # El número del resumen tiene que cuadrar con las filas de la hoja: se
+        # contaban sobre conjuntos distintos (todas las filas contra solo las
+        # activas) y el resumen decía 2 donde la hoja listaba 1.
+        self.assertEqual(hojas["Resumen"].iloc[-1]["en_periodo_equivocado"],
+                         len(hojas["Periodo_Equivocado"]))
+
+    def test_informe_activas_ordenado_por_codigo(self):
+        path = inv.generar_informe_activas(inventario_de_prueba())
+        hojas = pd.read_excel(path, sheet_name=None)
+        self.assertEqual(set(hojas), {"Resumen", "Aulas_Master_Activas",
+                                      "Codigos_Duplicados", "Periodo_Equivocado"})
+        codigos = list(hojas["Aulas_Master_Activas"]["codigo_materia"])
+        self.assertEqual(codigos, sorted(codigos))
+        total = hojas["Resumen"].iloc[-1]
+        self.assertEqual(total["aulas_master_activas"], 3)
+        self.assertEqual(total["publicadas"], 2)
+        self.assertEqual(total["sin_publicar"], 1)
+
+    def test_hojas_vacias_conservan_encabezados(self):
+        # Un periodo sin aulas no debe producir un Excel al que le falten
+        # hojas: la hoja vacía es justamente la que informa del hallazgo.
+        vacio = inv.Inventario(periodos={"105": "AULAS MASTER 105"})
+        path = inv.generar_informe_activas(vacio)
+        hojas = pd.read_excel(path, sheet_name=None)
+        self.assertEqual(list(hojas["Aulas_Master_Activas"].columns), inv.COLUMNAS)
+        self.assertTrue(hojas["Aulas_Master_Activas"].empty)
+
+
+class TestDeteccionPlexin(unittest.TestCase):
+    def test_reconoce_por_nombre_y_por_dominio(self):
+        self.assertTrue(inv.es_plexin("PLEXIN"))
+        self.assertTrue(inv.es_plexin("plexin"))
+        self.assertTrue(inv.es_plexin("Simulador",
+                                      "https://apiplexin.poligran.edu.co/ApiPlexin/Auth/x"))
+
+    def test_basta_con_que_uno_acierte(self):
+        # El nombre visible puede ser cualquiera; la URL lo delata igual.
+        self.assertTrue(inv.es_plexin("Laboratorio virtual", None,
+                                      "apiplexin.poligran.edu.co"))
+
+    def test_no_marca_lo_que_no_es(self):
+        self.assertFalse(inv.es_plexin("Turnitin", "https://turnitin.com"))
+        self.assertFalse(inv.es_plexin(None, "", "   "))
+
+
+class RegistroFalso:
+    """Cliente de Canvas de mentira: devuelve lo que se le ponga por endpoint.
+
+    Los endpoints se comparan por subcadena para no tener que reproducir la
+    URL exacta que arma cada sonda.
+    """
+
+    def __init__(self, respuestas, fallan=()):
+        self.respuestas = respuestas
+        self.fallan = fallan
+
+    def _buscar(self, endpoint):
+        for fragmento in self.fallan:
+            if fragmento in endpoint:
+                raise inv.CanvasAPIError(endpoint, status_code=403, operation="prueba")
+        # El más específico gana: "modules" y "modules/9/items" casan los dos
+        # con el endpoint de ítems, y por orden de declaración respondería el
+        # primero — devolviendo la lista de módulos donde se pedían ítems.
+        for fragmento in sorted(self.respuestas, key=len, reverse=True):
+            if fragmento in endpoint:
+                return self.respuestas[fragmento]
+        return []
+
+    def paginate(self, endpoint, params=None, operation="", strict=True):
+        return list(self._buscar(endpoint))
+
+    def get(self, endpoint, params=None, operation=""):
+        return self._buscar(endpoint)
+
+
+AULA = {"periodo_id": "106", "periodo": "MVE", "curso_id": 777,
+        "sis_id": "TIC-52650-000000", "codigo_materia": "TIC-52650",
+        "nivel": "Posgrado", "nombre_curso": "Minería de Datos",
+        "estado": "Publicado", "url": "https://poli.instructure.com/courses/777"}
+
+URL_LTI = "https://apiplexin.poligran.edu.co/ApiPlexin/Auth/AuthorizationCanvas"
+
+
+class TestRevisarSimulador(unittest.TestCase):
+    def test_encuentra_en_los_cuatro_sitios(self):
+        client = RegistroFalso({
+            "external_tools": [{"name": "PLEXIN", "url": URL_LTI}],
+            "modules": [{"id": 1, "name": "Unidad 1", "items": [
+                {"type": "ExternalTool", "title": "Simulador",
+                 "external_url": URL_LTI, "published": True}]}],
+            "assignments": [{"name": "Taller PLEXIN", "published": False,
+                             "submission_types": ["external_tool"],
+                             "external_tool_tag_attributes": {"url": URL_LTI}}],
+            "tabs": [{"label": "PLEXIN", "url": URL_LTI, "hidden": False}],
+        })
+        revision = inv.revisar_simulador(client, AULA)
+        self.assertEqual(sorted({h.tipo for h in revision.hallazgos}),
+                         sorted([inv.TIPO_HERRAMIENTA, inv.TIPO_ITEM_MODULO,
+                                 inv.TIPO_ACTIVIDAD, inv.TIPO_NAVEGACION]))
+        self.assertEqual(revision.avisos, [])
+
+        fila = inv._fila_simulador(revision, revisadas_paginas=False)
+        self.assertEqual(fila["tiene_simulador"], "Sí")
+        self.assertEqual(fila["visible_estudiantes"], "Sí")
+        self.assertEqual(fila["items_modulo"], 1)
+        self.assertEqual(fila["items_publicados"], 1)
+        self.assertEqual(fila["actividades"], 1)
+        self.assertEqual(fila["actividades_publicadas"], 0)
+        self.assertEqual(fila["en_navegacion"], "Visible")
+        self.assertEqual(fila["urls_detectadas"], URL_LTI)
+        self.assertEqual(fila["paginas_html"], "")
+
+    def test_aula_sin_simulador(self):
+        client = RegistroFalso({"external_tools": [{"name": "Turnitin",
+                                                    "url": "https://turnitin.com"}]})
+        fila = inv._fila_simulador(inv.revisar_simulador(client, AULA), False)
+        self.assertEqual(fila["tiene_simulador"], "No")
+        self.assertEqual(fila["visible_estudiantes"], "No")
+        self.assertEqual(fila["donde_aparece"], "")
+
+    def test_lo_tiene_pero_el_estudiante_no_lo_ve(self):
+        # Ítem despublicado y pestaña oculta: sí lo tiene, no lo muestra.
+        client = RegistroFalso({
+            "modules": [{"id": 1, "name": "Unidad 1", "items": [
+                {"type": "ExternalTool", "title": "PLEXIN",
+                 "external_url": URL_LTI, "published": False}]}],
+            "tabs": [{"label": "PLEXIN", "url": URL_LTI, "hidden": True}],
+        })
+        fila = inv._fila_simulador(inv.revisar_simulador(client, AULA), False)
+        self.assertEqual(fila["tiene_simulador"], "Sí")
+        self.assertEqual(fila["visible_estudiantes"], "No")
+        self.assertEqual(fila["en_navegacion"], "Oculta")
+
+    def test_una_sonda_rota_no_borra_lo_que_encontraron_las_otras(self):
+        client = RegistroFalso(
+            {"modules": [{"id": 1, "name": "Unidad 1", "items": [
+                {"type": "ExternalTool", "title": "PLEXIN",
+                 "external_url": URL_LTI, "published": True}]}]},
+            fallan=("tabs",))
+        revision = inv.revisar_simulador(client, AULA)
+        self.assertEqual([h.tipo for h in revision.hallazgos], [inv.TIPO_ITEM_MODULO])
+        fila = inv._fila_simulador(revision, False)
+        self.assertEqual(fila["tiene_simulador"], "Sí")
+        # El 'No' de una sonda que no se pudo mirar queda declarado.
+        self.assertIn("navegación", fila["revision_incompleta"])
+
+    def test_items_omitidos_por_canvas_se_piden_aparte(self):
+        # Canvas omite 'items' cuando el módulo tiene demasiados; si no se
+        # pidieran aparte se perderían los módulos más cargados.
+        client = RegistroFalso({
+            "modules": [{"id": 9, "name": "Unidad grande", "items_count": 120}],
+            "modules/9/items": [{"type": "ExternalTool", "title": "PLEXIN",
+                                 "external_url": URL_LTI, "published": True}],
+        })
+        revision = inv.revisar_simulador(client, AULA)
+        self.assertEqual([h.tipo for h in revision.hallazgos], [inv.TIPO_ITEM_MODULO])
+
+    def test_actividad_que_no_entrega_por_lti_no_cuenta(self):
+        client = RegistroFalso({"assignments": [
+            {"name": "Ensayo sobre PLEXIN", "published": True,
+             "submission_types": ["online_text_entry"]}]})
+        self.assertEqual(inv.revisar_simulador(client, AULA).hallazgos, [])
+
+    def test_paginas_solo_si_se_piden(self):
+        paginas = {"pages": [{"url": "unidad-1"}],
+                   "pages/unidad-1": {"title": "Unidad 1", "published": True,
+                                      "body": f'<iframe src="{URL_LTI}"></iframe>'}}
+        self.assertEqual(inv.revisar_simulador(RegistroFalso(paginas), AULA).hallazgos, [])
+
+        revision = inv.revisar_simulador(RegistroFalso(paginas), AULA,
+                                         revisar_paginas=True)
+        self.assertEqual([h.tipo for h in revision.hallazgos], [inv.TIPO_PAGINA])
+        self.assertEqual(inv._fila_simulador(revision, True)["paginas_html"], 1)
+
+    def test_la_palabra_suelta_en_el_cuerpo_no_basta(self):
+        # En el HTML solo cuenta el dominio: "plexin" escrito en un párrafo es
+        # texto, no un simulador.
+        paginas = {"pages": [{"url": "u1"}],
+                   "pages/u1": {"title": "U1", "body": "<p>Usaremos PLEXIN</p>"}}
+        revision = inv.revisar_simulador(RegistroFalso(paginas), AULA,
+                                         revisar_paginas=True)
+        self.assertEqual(revision.hallazgos, [])
+
+
+class TestMenu(unittest.TestCase):
+    def test_la_salida_va_de_ultima_y_devuelve_el_control(self):
+        elegidas = []
+        opciones = [inv.Opcion("Una", lambda: elegidas.append("una")),
+                    inv.Opcion("Otra", lambda: elegidas.append("otra"))]
+
+        vistas = []
+        respuestas = iter(["2", "3"])  # ejecuta 'Otra', luego sale
+
+        def falso_elegir(encabezado, etiquetas):
+            vistas.append((encabezado, list(etiquetas)))
+            return next(respuestas)
+
+        original = inv.elegir_opcion
+        inv.elegir_opcion = falso_elegir
+        self.addCleanup(setattr, inv, "elegir_opcion", original)
+
+        inv.recorrer_menu("Prueba", opciones, etiqueta_salida="Salir")
+
+        self.assertEqual(elegidas, ["otra"])
+        self.assertEqual(vistas[0][1], ["Una", "Otra", "Salir"])
+
+    def test_se_muestran_todas_las_ramas_aunque_esten_por_construir(self):
+        # El árbol declarado es el mapa de lo previsto: esconder lo que falta
+        # deja al usuario sin saber qué viene ni dónde va a aparecer.
+        grupos = [
+            inv.Grupo("Hecha", "Hecha", [inv.Opcion("Algo", lambda: None)]),
+            inv.Grupo("Por construir", "Por construir", [inv.Opcion("Futuro")]),
+        ]
+        opciones = inv.menu_principal(grupos, [inv.Opcion("Extra", lambda: None)])
+        self.assertEqual([o.etiqueta for o in opciones],
+                         ["Hecha", "Por construir  (0 de 1)", "Extra"])
+
+    def test_la_rama_a_medias_lleva_la_cuenta(self):
+        grupo = inv.Grupo("Mixta", "Mixta", [inv.Opcion("Hecha", lambda: None),
+                                             inv.Opcion("Falta"),
+                                             inv.Opcion("Falta otra")])
+        self.assertEqual(grupo.texto, "Mixta  (1 de 3)")
+
+    def test_la_rama_completa_no_lleva_cuenta(self):
+        grupo = inv.Grupo("Lista", "Lista", [inv.Opcion("Hecha", lambda: None)])
+        self.assertEqual(grupo.texto, "Lista")
+
+    def test_una_opcion_pendiente_se_marca_y_no_revienta_al_elegirla(self):
+        opciones = [inv.Opcion("Futuro"), inv.Opcion("Hecha", lambda: None)]
+        vistas = []
+        respuestas = iter(["1", "3"])  # elige la pendiente, luego sale
+
+        def falso_elegir(encabezado, etiquetas):
+            vistas.append(list(etiquetas))
+            return next(respuestas)
+
+        original = inv.elegir_opcion
+        inv.elegir_opcion = falso_elegir
+        self.addCleanup(setattr, inv, "elegir_opcion", original)
+
+        inv.recorrer_menu("Prueba", opciones, etiqueta_salida="Salir")
+
+        self.assertIn(inv.MARCA_PENDIENTE, vistas[0][0])
+        self.assertNotIn(inv.MARCA_PENDIENTE, vistas[0][1])
+        # Elegirla devuelve al menú en vez de intentar llamar a accion=None.
+        self.assertEqual(len(vistas), 2)
+
+    def test_cada_rama_abre_la_suya(self):
+        # Sin `g=g` en la lambda, todas las ramas abrirían la última.
+        abiertas = []
+        grupos = [inv.Grupo(f"G{i}", f"G{i}", [inv.Opcion("x", lambda: None)])
+                  for i in range(3)]
+
+        original = inv.recorrer_menu
+        inv.recorrer_menu = lambda titulo, opciones, **kw: abiertas.append(titulo)
+        self.addCleanup(setattr, inv, "recorrer_menu", original)
+
+        for opcion in inv.menu_principal(grupos):
+            opcion.accion()
+        self.assertEqual(abiertas, ["G0", "G1", "G2"])
+
+    def test_el_encabezado_puede_ser_dinamico(self):
+        estado = {"n": 0}
+
+        def encabezado():
+            estado["n"] += 1
+            return f"Menú {estado['n']}"
+
+        respuestas = iter(["1", "2"])
+        original = inv.elegir_opcion
+        inv.elegir_opcion = lambda enc, ets: next(respuestas)
+        self.addCleanup(setattr, inv, "elegir_opcion", original)
+
+        inv.recorrer_menu(encabezado, [inv.Opcion("Algo", lambda: None)])
+        # Se vuelve a evaluar en cada vuelta, no una sola vez al entrar.
+        self.assertEqual(estado["n"], 2)
+
+
+class TestConfiguracion(unittest.TestCase):
+    def test_periodos_por_defecto(self):
+        anterior = os.environ.pop("AULAS_MASTER_TERM_IDS", None)
+        try:
+            self.assertEqual(inv.terms_configurados(), ["105", "106"])
+        finally:
+            if anterior is not None:
+                os.environ["AULAS_MASTER_TERM_IDS"] = anterior
+
+    def test_periodos_desde_el_entorno(self):
+        os.environ["AULAS_MASTER_TERM_IDS"] = " 105 ; 106, 210 "
+        self.addCleanup(os.environ.pop, "AULAS_MASTER_TERM_IDS", None)
+        self.assertEqual(inv.terms_configurados(), ["105", "106", "210"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,1220 @@
+#!/usr/bin/env python3
+"""
+Inventario de Aulas Máster (cursos semilla / BluePrint) — SOLO LECTURA.
+
+Las Aulas Máster son los cursos plantilla de los que se copian, periodo tras
+periodo, los cursos con estudiantes. No se dictan: se administran. Este
+script es el censo previo a cualquier revisión de calidad — antes de auditar
+actividades, fechas o configuraciones hace falta saber CUÁLES son las aulas
+y cuáles no lo son aunque vivan en el mismo sitio.
+
+DÓNDE VIVEN
+-----------
+En dos PERIODOS de Canvas (enrollment_term_id 105 y 106), no en subcuentas.
+Son los IDs de término, los mismos que Canvas usa en
+`accounts/1/courses?enrollment_term_id=...`. No están en
+data/00_terms/terms_power_bi.csv —ese archivo cataloga los periodos
+académicos con estudiantes— así que aquí van como constante
+(TERMS_POR_DEFECTO) y se pueden cambiar sin tocar el código con la variable
+de entorno AULAS_MASTER_TERM_IDS.
+
+QUÉ ES UN AULA MÁSTER "ACTIVA"
+------------------------------
+Lo dice el ID SIS, no el estado del curso: un aula máster activa tiene un
+sis_course_id con la forma `<CÓDIGO DE MATERIA>-000000`, p. ej.
+
+    TIC-52650-000000     Minería de Datos
+    └───┬───┘ └──┬──┘
+     materia   sufijo obligatorio
+
+El mismo código de materia identifica después a sus cursos con estudiantes,
+que añaden periodo y NRC: `TIC-52650-202680-E1-10639`. El sufijo `-000000`
+es justamente lo que distingue a la semilla de sus hijos.
+
+Y el código NO se puede repetir: cada materia tiene una sola semilla. Dos
+aulas activas con el mismo código significan que quien copie contenido a los
+NRC puede tomar la equivocada, y las dos se ven igual de válidas.
+
+EL NIVEL VA EN DOS SITIOS Y TIENEN QUE COINCIDIR
+------------------------------------------------
+El dígito que sigue al guion dice el nivel de la materia, y cada nivel tiene
+su periodo:
+
+    CSC-42239-000000   4 -> Pregrado   ->  periodo 105
+    TIC-52650-000000   5 -> Posgrado   ->  periodo 106
+
+Que las dos cosas concuerden es una regla, no una casualidad: un aula de
+posgrado alojada en el periodo de pregrado queda fuera del alcance de todo
+proceso que recorra su periodo, y aparecerá en el de la otra. Por eso cada
+aula lleva su `nivel` y un `nivel_coherente`, y las que no cuadran salen en
+su propia hoja.
+
+OJO con dos "activo" que no son el mismo:
+
+- `clasificacion` — lo de arriba: si el ID SIS cumple la codificación. Es el
+  criterio que separa las aulas de todo lo demás que hay en esos periodos.
+- `estado` — el workflow_state de Canvas (publicado / sin publicar /
+  concluido). Un aula perfectamente codificada puede estar sin publicar.
+
+Van en columnas distintas a propósito: mezclarlos haría que un aula bien
+codificada pero despublicada desapareciera del informe sin que nadie lo note.
+
+EL ÁRBOL DEL MENÚ
+-----------------
+Las funciones se agrupan por lo que contestan, no por el orden en que se
+escribieron. El árbol está declarado ENTERO, incluidas las ramas que todavía
+no tienen nada colgando (✔ = hecho):
+
+    📚 Catálogo de aulas         ¿qué aulas hay y cuáles cumplen?
+       ✔ Inventario completo de los periodos (todos los cursos)
+       ✔ Solo las Aulas Máster activas
+         Nombres del aula
+    ⚙️  Configuración del aula    ¿cómo está montada?
+         Configuraciones del curso
+         Permisos
+    📦 Contenidos                ¿qué recursos tiene cada aula?
+       ✔ Simuladores (LTI PLEXIN)
+         Actividades
+         Importación de contenidos
+    👥 Usuarios                  ¿quién está dentro del aula?
+         Usuarios matriculados
+    📣 Comunicación              anuncios y foros
+         Anuncios
+         Foros
+    🔄 Refrescar los cursos desde Canvas
+
+Declararlo entero es lo que fija DÓNDE entra cada función que venga, para que
+la próxima no invente una rama ni acabe colgada de la primera que le quedaba
+a mano. Lo que falta SE MUESTRA, marcado como pendiente y con la cuenta por
+rama ("2 de 3"): el menú es también el mapa de lo previsto, y un mapa que
+solo se puede leer abriendo el código no le sirve a quien usa el script.
+
+Los menús son datos —listas de `Opcion` y `Grupo`, ver `recorrer_menu`—, así
+que añadir una función es una línea más en la rama que le toca, no otro
+`elif` en una cadena que ya no cabe en pantalla.
+
+Todo sale de UNA sola descarga de cursos por corrida (se piden con include[]
+para no gastar una petición por curso) y se guarda en data/03_aulas_master/.
+
+LOS SIMULADORES (PLEXIN)
+------------------------
+El simulador es una LTI llamada PLEXIN que apunta a apiplexin.poligran.edu.co.
+Canvas deja huella de ella en sitios distintos y ninguno es "el" sitio, así
+que se miran todos —herramienta instalada en el curso, ítems de módulo,
+actividades con entrega por LTI y navegación del curso— y el informe dice en
+cuál apareció: de eso depende qué hay que arreglar. Buscarla además dentro
+del HTML de las páginas es opcional y se pregunta antes, porque Canvas no
+devuelve el cuerpo en el listado y cuesta una llamada POR PÁGINA.
+
+"Tenerlo" y "que el estudiante lo vea" van en columnas separadas: un ítem
+despublicado, o una pestaña oculta, es un aula que SÍ tiene el simulador y
+que NO lo muestra, y son dos arreglos distintos.
+
+Requisitos:
+- pip install requests pandas openpyxl colorama
+- Variable de entorno ACCESS_TOKEN configurada
+"""
+
+import os
+import re
+import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+
+import pandas as pd
+from colorama import Fore, init
+from tqdm import tqdm
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from canvas_toolkit import CanvasAPIError, CanvasClient, config
+from canvas_toolkit.asignaturas import PATRON_SIS_CURSO
+from canvas_toolkit.cli import (
+    a_fecha_local, confirmar, contar as _n, elegir_opcion,
+    listar_cursos_por_termino, titulo,
+)
+from canvas_toolkit.io_utils import generate_timestamp, get_output_dir
+
+init(autoreset=True)
+
+ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
+OUTPUT_DIR = get_output_dir(__file__)
+
+# Los periodos de Canvas donde viven las aulas máster. Son IDs de término,
+# no subcuentas. Se pueden cambiar con AULAS_MASTER_TERM_IDS ("105,106") sin
+# tocar el código: si mañana se abre un tercer periodo semilla, el script no
+# tiene que volver a editarse ni desplegarse.
+TERMS_POR_DEFECTO = (105, 106)
+
+# Lo que se pide de más en la misma llamada que lista los cursos. Sin esto,
+# saber cuántos estudiantes o qué docentes tiene cada aula costaría una
+# petición por curso, y son cientos.
+INCLUDES = ("term", "total_students", "teachers", "account_name", "concluded")
+
+# El ID SIS de un aula máster: código de materia + el sufijo obligatorio.
+# El código se deja variable (`[A-Za-z]+-\d+`) y no clavado a 16 caracteres:
+# la longitud del prefijo de programa cambia entre facultades, y atarse al
+# total dejaría fuera aulas correctas. Mismo criterio que
+# canvas_toolkit.asignaturas.PATRON_CODIGO.
+SUFIJO_MASTER = "-000000"
+PATRON_AULA_MASTER = re.compile(r"^(?P<codigo>[A-Za-z]+-\d+)-000000$")
+
+# El dígito que sigue al guion del código clasifica la materia, y cada nivel
+# tiene su periodo. Se mapean por separado para poder CONTRASTARLOS: es la
+# discrepancia entre los dos lo que señala un aula mal ubicada.
+NIVEL_POR_DIGITO = {"4": "Pregrado", "5": "Posgrado"}
+NIVEL_POR_PERIODO = {"105": "Pregrado", "106": "Posgrado"}
+
+PATRON_DIGITO_NIVEL = re.compile(r"^[A-Za-z]+-(\d)")
+
+CLASIF_ACTIVA = "Aula máster activa"
+CLASIF_SIN_SIS = "Sin ID SIS"
+CLASIF_SUFIJO_IRREGULAR = "Termina en -000000, código irregular"
+CLASIF_CURSO_NRC = "Curso con NRC (no es aula máster)"
+CLASIF_OTRO = "ID SIS con otro formato"
+
+# El orden en que se cuentan en el resumen; también el orden en que se leen.
+CLASIFICACIONES = (CLASIF_ACTIVA, CLASIF_SUFIJO_IRREGULAR, CLASIF_CURSO_NRC,
+                   CLASIF_SIN_SIS, CLASIF_OTRO)
+
+ESTADOS = {
+    "available": "Publicado",
+    "unpublished": "Sin publicar",
+    "completed": "Concluido",
+    "claimed": "En preparación",
+    "created": "Creado",
+    "deleted": "Eliminado",
+}
+
+COLUMNAS = [
+    "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia",
+    "nivel", "nivel_coherente", "clasificacion", "es_aula_master",
+    "nombre_curso", "codigo_curso", "estado", "blueprint", "estudiantes",
+    "docentes", "subcuenta", "creado", "inicio", "fin", "url",
+]
+
+COLUMNAS_DUPLICADOS = ["codigo_materia", "cursos", "periodos", "sis_ids", "urls"]
+
+
+# ── Clasificación por ID SIS ─────────────────────────────────────────────
+
+def clasificar(sis_id: Optional[str]) -> Tuple[str, str]:
+    """(clasificación, código de materia) de un curso según su ID SIS.
+
+    El código sale vacío cuando no se puede leer con confianza: de un ID SIS
+    con formato desconocido se puede adivinar un prefijo, pero un código
+    adivinado se emparejaría después con cursos que no son suyos.
+    """
+    sis_id = str(sis_id or "").strip()
+    if not sis_id:
+        return CLASIF_SIN_SIS, ""
+
+    aula = PATRON_AULA_MASTER.match(sis_id)
+    if aula:
+        return CLASIF_ACTIVA, aula.group("codigo").upper()
+
+    # Termina bien pero el código no cumple: un dedazo en el ID SIS
+    # ("TIC52650-000000") deja el aula fuera de todos los procesos que la
+    # buscan por código, así que se reporta aparte y no como "otro formato".
+    if sis_id.endswith(SUFIJO_MASTER):
+        return CLASIF_SUFIJO_IRREGULAR, ""
+
+    curso = PATRON_SIS_CURSO.match(sis_id)
+    if curso:
+        return CLASIF_CURSO_NRC, curso.group("codigo").upper()
+
+    return CLASIF_OTRO, ""
+
+
+def nivel_de(codigo: Optional[str]) -> str:
+    """Pregrado / Posgrado según el dígito que sigue al guion del código.
+
+    Vacío cuando el código no permite decidirlo: en los datos reales hay
+    aulas como `MV-2324-000000`, que no es ni lo uno ni lo otro. Un nivel
+    adivinado sería peor que ninguno — la comprobación de coherencia lo daría
+    por bueno y el aula mal ubicada dejaría de aparecer.
+    """
+    coincidencia = PATRON_DIGITO_NIVEL.match(str(codigo or "").strip())
+    return NIVEL_POR_DIGITO.get(coincidencia.group(1), "") if coincidencia else ""
+
+
+def coherencia_nivel(nivel: str, term_id: str) -> str:
+    """'Sí'/'No' según el nivel del código concuerde con el periodo que lo aloja.
+
+    Vacío cuando no hay con qué comparar (código sin nivel legible, o un
+    periodo que no está en NIVEL_POR_PERIODO porque se pasó por
+    AULAS_MASTER_TERM_IDS): lo que no se pudo evaluar no se marca como
+    incumplimiento.
+    """
+    esperado = NIVEL_POR_PERIODO.get(str(term_id))
+    if not esperado or not nivel:
+        return ""
+    return "Sí" if nivel == esperado else "No"
+
+
+# ── Descarga ─────────────────────────────────────────────────────────────
+
+def terms_configurados() -> List[str]:
+    """Los IDs de término a inventariar, del entorno o los de por defecto."""
+    crudo = os.getenv("AULAS_MASTER_TERM_IDS", "")
+    ids = [t.strip() for t in crudo.replace(";", ",").split(",") if t.strip()]
+    return ids or [str(t) for t in TERMS_POR_DEFECTO]
+
+
+def _host_canvas() -> str:
+    """La URL de la instancia sin /api/v1/, para los enlaces del informe."""
+    base = str(config.CANVAS_API_URL or "").rstrip("/")
+    sufijo = "/api/v1"
+    return base[: -len(sufijo)] if base.endswith(sufijo) else base
+
+
+def _fecha(iso: Optional[str]) -> str:
+    """Timestamp de Canvas (UTC) -> 'YYYY-MM-DD HH:MM' en hora de Colombia."""
+    try:
+        fecha = a_fecha_local(iso)
+    except (ValueError, TypeError):
+        return str(iso or "")
+    return fecha.strftime("%Y-%m-%d %H:%M") if fecha else ""
+
+
+def _booleano(valor: Any) -> str:
+    """'Sí'/'No', o vacío si Canvas no devolvió el campo.
+
+    El vacío no es cosmético: `blueprint` no viene en todas las respuestas, y
+    mostrar "No" cuando en realidad no se sabe convertiría un dato ausente en
+    una afirmación falsa.
+    """
+    if valor is None:
+        return ""
+    return "Sí" if valor else "No"
+
+
+def _docentes(curso: dict) -> str:
+    """Los docentes que trae el include, en una celda."""
+    nombres = [str(d.get("display_name") or d.get("name") or "").strip()
+               for d in (curso.get("teachers") or [])]
+    return "; ".join(n for n in nombres if n)
+
+
+def fila_de_curso(curso: dict, term_id: str, periodo: str) -> dict:
+    """Un curso de Canvas como fila del informe, ya clasificado."""
+    clasificacion, codigo = clasificar(curso.get("sis_course_id"))
+    estado_crudo = str(curso.get("workflow_state") or "").strip()
+    nivel = nivel_de(codigo)
+    return {
+        "periodo_id": term_id,
+        "periodo": periodo,
+        "curso_id": curso.get("id"),
+        "sis_id": str(curso.get("sis_course_id") or "").strip(),
+        "codigo_materia": codigo,
+        "nivel": nivel,
+        "nivel_coherente": coherencia_nivel(nivel, term_id),
+        "clasificacion": clasificacion,
+        "es_aula_master": "Sí" if clasificacion == CLASIF_ACTIVA else "No",
+        "nombre_curso": str(curso.get("name") or "").strip(),
+        "codigo_curso": str(curso.get("course_code") or "").strip(),
+        "estado": ESTADOS.get(estado_crudo, estado_crudo),
+        "blueprint": _booleano(curso.get("blueprint")),
+        "estudiantes": curso.get("total_students"),
+        "docentes": _docentes(curso),
+        "subcuenta": str(curso.get("account_name") or "").strip(),
+        "creado": _fecha(curso.get("created_at")),
+        "inicio": _fecha(curso.get("start_at")),
+        "fin": _fecha(curso.get("end_at")),
+        "url": f"{_host_canvas()}/courses/{curso.get('id')}",
+    }
+
+
+def nombre_periodo(client: CanvasClient, term_id: str, cursos: Sequence[dict]) -> str:
+    """El nombre del periodo: del include de los cursos, y si el periodo está
+    vacío, preguntándoselo a Canvas. Como último recurso, 'term-105'."""
+    for curso in cursos:
+        nombre = str((curso.get("term") or {}).get("name") or "").strip()
+        if nombre:
+            return nombre
+
+    termino = client.get(f"accounts/{ACCOUNT_ID}/terms/{term_id}",
+                         operation=f"Nombre del periodo {term_id}")
+    if isinstance(termino, dict) and termino.get("name"):
+        return str(termino["name"]).strip()
+    return f"term-{term_id}"
+
+
+@dataclass
+class Inventario:
+    """El censo de una corrida: las filas y los periodos de los que salieron."""
+    filas: List[dict] = field(default_factory=list)
+    periodos: Dict[str, str] = field(default_factory=dict)  # term_id -> nombre
+
+    @property
+    def activas(self) -> List[dict]:
+        return [f for f in self.filas if f["clasificacion"] == CLASIF_ACTIVA]
+
+    @property
+    def en_periodo_equivocado(self) -> List[dict]:
+        """Las aulas máster activas cuyo nivel no concuerda con su periodo.
+
+        Se acota a las activas a propósito. La regla del nivel es una regla
+        SOBRE las aulas máster: que un curso con NRC esté alojado en un
+        periodo semilla ya es un defecto distinto, y lo reporta
+        `clasificacion`. Mezclarlos llenaría la hoja de filas que se arreglan
+        de otra manera.
+
+        Y solo las que se pudieron evaluar: `nivel_coherente` vacío significa
+        "no había con qué comparar", que no es lo mismo que "no cumple".
+        """
+        return [f for f in self.activas if f["nivel_coherente"] == "No"]
+
+    def por_clasificacion(self, filas: Optional[Sequence[dict]] = None) -> Dict[str, int]:
+        filas = self.filas if filas is None else filas
+        conteo = {c: 0 for c in CLASIFICACIONES}
+        for fila in filas:
+            conteo[fila["clasificacion"]] = conteo.get(fila["clasificacion"], 0) + 1
+        return conteo
+
+
+def descargar(client: CanvasClient, term_ids: Sequence[str]) -> Inventario:
+    """Los cursos de cada periodo, clasificados. Una llamada paginada por periodo."""
+    inventario = Inventario()
+    for term_id in term_ids:
+        print(Fore.WHITE + f"\n📥 Periodo {term_id}: listando cursos…")
+        cursos = listar_cursos_por_termino(client, term_id, ACCOUNT_ID, include=INCLUDES)
+        periodo = nombre_periodo(client, term_id, cursos)
+        inventario.periodos[str(term_id)] = periodo
+
+        filas = [fila_de_curso(c, str(term_id), periodo) for c in cursos]
+        inventario.filas.extend(filas)
+
+        activas = sum(1 for f in filas if f["clasificacion"] == CLASIF_ACTIVA)
+        print(Fore.GREEN + f"   ✅ {periodo} — {_n(len(filas), 'curso')}, "
+                           f"{_n(activas, 'aula máster activa', 'aulas máster activas')}")
+    return inventario
+
+
+# ── Escritura de los informes ────────────────────────────────────────────
+
+@contextmanager
+def _excel(path: Path):
+    """ExcelWriter que nunca deja un informe a medias en la carpeta.
+
+    openpyxl guarda lo escrito al cerrar el writer, así que un Ctrl+C a mitad
+    de las hojas dejaba un .xlsx con solo algunas y con pinta de completo. Se
+    escribe en un temporal y se renombra cuando están todas.
+    """
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    parcial = path.with_name(path.name + ".parcial")
+    try:
+        with pd.ExcelWriter(parcial, engine="openpyxl") as writer:
+            yield writer
+        parcial.replace(path)
+    except BaseException:
+        parcial.unlink(missing_ok=True)
+        raise
+
+
+def _a_dataframe(filas: Sequence[dict], columnas: Sequence[str]) -> pd.DataFrame:
+    """DataFrame que conserva sus columnas aunque no haya ni una fila.
+
+    Con una lista vacía pandas devuelve un DataFrame sin columnas y cualquier
+    df["columna"] posterior revienta con KeyError. Pasa cuando un periodo no
+    tiene aulas activas.
+    """
+    return (pd.DataFrame(list(filas))[list(columnas)] if filas
+            else pd.DataFrame(columns=list(columnas)))
+
+
+def _hoja(writer, nombre: str, filas: Sequence[dict],
+          columnas: Sequence[str]) -> None:
+    """Escribe una hoja SIEMPRE, vacía con encabezados si no hay filas.
+
+    Que una hoja desaparezca en las corridas sin datos rompe cualquier consumo
+    automático del Excel, y justo la hoja vacía es la que informa de que no
+    hubo hallazgos — no la ausencia de la hoja."""
+    _a_dataframe(filas, columnas).to_excel(writer, sheet_name=nombre, index=False)
+
+
+def duplicados_por_codigo(activas: Sequence[dict]) -> List[dict]:
+    """Códigos de materia con más de un aula máster activa.
+
+    Cada materia debería tener UNA semilla. Dos aulas con el mismo código
+    —una por periodo, o dos en el mismo— significa que quien copie contenido
+    a los NRC puede tomar la equivocada, y las dos se ven igual de válidas.
+    """
+    por_codigo: Dict[str, List[dict]] = {}
+    for fila in activas:
+        por_codigo.setdefault(fila["codigo_materia"], []).append(fila)
+
+    duplicados = []
+    for codigo, filas in sorted(por_codigo.items()):
+        if len(filas) < 2:
+            continue
+        duplicados.append({
+            "codigo_materia": codigo,
+            "cursos": len(filas),
+            "periodos": "; ".join(sorted({f["periodo_id"] for f in filas})),
+            "sis_ids": "; ".join(f["sis_id"] for f in filas),
+            "urls": "; ".join(f["url"] for f in filas),
+        })
+    return duplicados
+
+
+def _resumen_inventario(inventario: Inventario) -> List[dict]:
+    """Una fila por periodo con el conteo de cada clasificación, más el total."""
+    def _fila(clave, etiqueta, del_periodo, nivel_esperado):
+        return {"periodo_id": clave, "periodo": etiqueta,
+                "nivel_esperado": nivel_esperado,
+                "total_cursos": len(del_periodo),
+                **inventario.por_clasificacion(del_periodo),
+                # Solo las activas, para que el número cuadre con las filas de
+                # la hoja 'Periodo_Equivocado' (ver Inventario.en_periodo_equivocado).
+                "en_periodo_equivocado": sum(
+                    1 for f in del_periodo
+                    if f["clasificacion"] == CLASIF_ACTIVA and f["nivel_coherente"] == "No")}
+
+    filas = [_fila(term_id, periodo,
+                   [f for f in inventario.filas if f["periodo_id"] == term_id],
+                   NIVEL_POR_PERIODO.get(str(term_id), ""))
+             for term_id, periodo in inventario.periodos.items()]
+
+    filas.append(_fila("TOTAL", "", inventario.filas, ""))
+    return filas
+
+
+def generar_inventario_completo(inventario: Inventario) -> Path:
+    """Informe 1: todos los cursos alojados en los periodos, clasificados."""
+    activas = inventario.activas
+    inactivas = [f for f in inventario.filas if f["clasificacion"] != CLASIF_ACTIVA]
+    resumen = _resumen_inventario(inventario)
+    columnas_resumen = ["periodo_id", "periodo", "nivel_esperado", "total_cursos",
+                        *CLASIFICACIONES, "en_periodo_equivocado"]
+
+    path = OUTPUT_DIR / f"inventario_aulas_master_{generate_timestamp()}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen", resumen, columnas_resumen)
+        _hoja(writer, "Todos_los_cursos", inventario.filas, COLUMNAS)
+        _hoja(writer, "Aulas_Master_Activas", activas, COLUMNAS)
+        _hoja(writer, "No_Son_Aulas_Master", inactivas, COLUMNAS)
+        _hoja(writer, "Codigos_Duplicados", duplicados_por_codigo(activas),
+              COLUMNAS_DUPLICADOS)
+        _hoja(writer, "Periodo_Equivocado", inventario.en_periodo_equivocado, COLUMNAS)
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    print(Fore.WHITE + f"   {_n(len(inventario.filas), 'curso')} en total · "
+                       f"{_n(len(activas), 'aula máster activa', 'aulas máster activas')} · "
+                       f"{_n(len(inactivas), 'curso', 'cursos')} que no lo son")
+    _avisar_hallazgos(inventario)
+    return path
+
+
+def _avisar_hallazgos(inventario: Inventario) -> None:
+    """Los incumplimientos, en la consola y no solo enterrados en una hoja.
+
+    Son las dos reglas duras del catálogo —un código, una semilla; cada nivel
+    en su periodo—, y si solo salieran dentro del Excel nadie las vería hasta
+    abrirlo y buscar la hoja correcta.
+    """
+    duplicados = duplicados_por_codigo(inventario.activas)
+    if duplicados:
+        print(Fore.RED + f"   ⚠️  {_n(len(duplicados), 'código de materia repetido', 'códigos de materia repetidos')}"
+                         f" (hoja 'Codigos_Duplicados'): cada materia debe tener UNA sola aula")
+    mal_ubicadas = inventario.en_periodo_equivocado
+    if mal_ubicadas:
+        print(Fore.RED + f"   ⚠️  {_n(len(mal_ubicadas), 'aula', 'aulas')} en el periodo equivocado"
+                         f" (hoja 'Periodo_Equivocado'): el nivel del código no concuerda con el periodo")
+    if not duplicados and not mal_ubicadas:
+        print(Fore.GREEN + "   ✔️  Sin códigos repetidos ni aulas en el periodo equivocado.")
+
+
+def generar_informe_activas(inventario: Inventario) -> Path:
+    """Informe 2: solo las aulas máster que cumplen la codificación."""
+    activas = inventario.activas
+
+    def _fila(clave, etiqueta, del_periodo, nivel_esperado):
+        return {
+            "periodo_id": clave,
+            "periodo": etiqueta,
+            "nivel_esperado": nivel_esperado,
+            "aulas_master_activas": len(del_periodo),
+            "publicadas": sum(1 for f in del_periodo if f["estado"] == "Publicado"),
+            "sin_publicar": sum(1 for f in del_periodo if f["estado"] == "Sin publicar"),
+            "otros_estados": sum(1 for f in del_periodo
+                                 if f["estado"] not in ("Publicado", "Sin publicar")),
+            "codigos_distintos": len({f["codigo_materia"] for f in del_periodo}),
+            "en_periodo_equivocado": sum(1 for f in del_periodo
+                                         if f["nivel_coherente"] == "No"),
+        }
+
+    resumen = [_fila(term_id, periodo,
+                     [f for f in activas if f["periodo_id"] == term_id],
+                     NIVEL_POR_PERIODO.get(str(term_id), ""))
+               for term_id, periodo in inventario.periodos.items()]
+    resumen.append(_fila("TOTAL", "", activas, ""))
+
+    columnas_resumen = ["periodo_id", "periodo", "nivel_esperado",
+                        "aulas_master_activas", "publicadas", "sin_publicar",
+                        "otros_estados", "codigos_distintos", "en_periodo_equivocado"]
+
+    ordenadas = sorted(activas, key=lambda f: (f["codigo_materia"], f["periodo_id"]))
+
+    path = OUTPUT_DIR / f"aulas_master_activas_{generate_timestamp()}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen", resumen, columnas_resumen)
+        _hoja(writer, "Aulas_Master_Activas", ordenadas, COLUMNAS)
+        _hoja(writer, "Codigos_Duplicados", duplicados_por_codigo(activas),
+              COLUMNAS_DUPLICADOS)
+        _hoja(writer, "Periodo_Equivocado", inventario.en_periodo_equivocado, COLUMNAS)
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    print(Fore.WHITE + f"   {_n(len(activas), 'aula máster activa', 'aulas máster activas')} "
+                       f"en {_n(len(inventario.periodos), 'periodo')}")
+    _avisar_hallazgos(inventario)
+    return path
+
+
+# ── Inventario de contenidos: Simuladores (LTI PLEXIN) ───────────────────
+#
+# El simulador se instala como una LTI llamada PLEXIN que apunta a
+# apiplexin.poligran.edu.co. En Canvas eso deja huella en sitios distintos, y
+# ninguno es "el" sitio: la herramienta puede estar instalada en el curso, y
+# además colocada como ítem de módulo, como actividad, en la navegación, o
+# embebida a mano en el HTML de una página. Se miran todos y se reporta dónde
+# apareció cada uno, porque de eso depende qué hay que arreglar.
+
+DOMINIO_PLEXIN = "apiplexin.poligran.edu.co"
+NOMBRE_PLEXIN = "plexin"
+
+# Se compara por DOMINIO y no por la URL completa
+# (…/ApiPlexin/Auth/AuthorizationCanvas): la ruta cambia entre instalaciones y
+# atarse a ella daría "no lo tiene" en aulas que sí lo tienen. Las URLs
+# encontradas se reportan tal cual, para poder confirmar cuál se usa de verdad.
+
+TIPO_HERRAMIENTA = "Herramienta instalada"
+TIPO_ITEM_MODULO = "Ítem de módulo"
+TIPO_ACTIVIDAD = "Actividad"
+TIPO_NAVEGACION = "Navegación del curso"
+TIPO_PAGINA = "HTML de una página"
+
+COLUMNAS_SIMULADORES = [
+    "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
+    "nombre_curso", "estado", "tiene_simulador", "visible_estudiantes",
+    "donde_aparece", "herramienta_instalada", "items_modulo", "items_publicados",
+    "actividades", "actividades_publicadas", "en_navegacion", "paginas_html",
+    "urls_detectadas", "revision_incompleta", "url",
+]
+
+COLUMNAS_HALLAZGOS = [
+    "sis_id", "codigo_materia", "curso_id", "nombre_curso", "tipo", "titulo",
+    "publicado", "donde", "url_lti", "url",
+]
+
+COLUMNAS_ERRORES = ["sis_id", "curso_id", "nombre_curso", "error"]
+
+# Timeout más largo que el del cliente por defecto (10s): este barrido pide
+# módulos, actividades y a veces decenas de páginas por curso, y son los
+# listados grandes los que vencen. Cada vencimiento cuesta cinco reintentos
+# con backoff, así que salir barato aquí sale caro en total.
+TIMEOUT_HTTP = 30
+
+HILOS_POR_DEFECTO = 6
+
+
+def _hilos() -> int:
+    """Cursos en paralelo. Se comparte CANVAS_HILOS con el informe de
+    actividades: la cuota de la API es única para el token, así que el número
+    que funciona allí funciona aquí."""
+    try:
+        valor = int(os.getenv("CANVAS_HILOS", HILOS_POR_DEFECTO))
+    except ValueError:
+        return HILOS_POR_DEFECTO
+    return max(1, valor)
+
+
+def es_plexin(*textos: Any) -> bool:
+    """True si alguno de los textos delata a PLEXIN, por nombre o por dominio.
+
+    Basta con que uno acierte: el nombre pilla la herramienta y el ítem que
+    alguien tituló "PLEXIN", y el dominio pilla la URL aunque le hayan puesto
+    otro nombre visible ("Simulador", "Laboratorio virtual").
+    """
+    for texto in textos:
+        minusculas = str(texto or "").lower()
+        if DOMINIO_PLEXIN in minusculas or NOMBRE_PLEXIN in minusculas:
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class Hallazgo:
+    """Un sitio concreto de un curso donde aparece PLEXIN."""
+    tipo: str
+    titulo: str = ""
+    url_lti: str = ""
+    # "Sí"/"No" donde Canvas tiene ese concepto; vacío donde no aplica (una
+    # herramienta instalada no se publica, se coloca).
+    publicado: str = ""
+    donde: str = ""
+
+
+@dataclass
+class RevisionCurso:
+    """Lo encontrado en un curso y lo que no se pudo mirar.
+
+    Los avisos importan tanto como los hallazgos: sin ellos, un curso donde
+    la API negó el permiso para leer los módulos se leería como "no tiene
+    simulador", que es exactamente la conclusión contraria a la verdad.
+    """
+    aula: dict
+    hallazgos: List[Hallazgo] = field(default_factory=list)
+    avisos: List[str] = field(default_factory=list)
+
+    def de_tipo(self, tipo: str) -> List[Hallazgo]:
+        return [h for h in self.hallazgos if h.tipo == tipo]
+
+
+def _sondear(revision: RevisionCurso, descripcion: str,
+             sonda: Callable[[], List[Hallazgo]]) -> None:
+    """Ejecuta una sonda y guarda lo que encuentre, aislando sus fallos.
+
+    Cada sitio donde se busca va por separado a propósito: que `tabs` devuelva
+    403 en un curso no debe borrar lo que sí se encontró en sus módulos. El
+    fallo queda anotado en `avisos` y acaba en la columna
+    'revision_incompleta', para que un "No" por falta de permisos nunca se
+    confunda con un "No" de verdad.
+    """
+    try:
+        revision.hallazgos.extend(sonda())
+    except CanvasAPIError as e:
+        revision.avisos.append(f"{descripcion}: {e.status_code or 'sin respuesta'}")
+    except Exception as e:  # noqa: BLE001 — una sonda rota no invalida el resto
+        revision.avisos.append(f"{descripcion}: {type(e).__name__}")
+
+
+def _buscar_en_herramientas(client: CanvasClient, course_id: Any) -> List[Hallazgo]:
+    """La LTI instalada EN el curso.
+
+    No se pide `include_parents`: una herramienta instalada en la cuenta sale
+    en los mil doscientos cursos y no distinguiría nada. Lo que interesa aquí
+    es la instalación propia del aula.
+    """
+    herramientas = client.paginate(
+        f"courses/{course_id}/external_tools", params={"per_page": 100},
+        operation=f"Herramientas del curso {course_id}")
+    return [Hallazgo(tipo=TIPO_HERRAMIENTA,
+                     titulo=str(h.get("name") or "").strip(),
+                     url_lti=str(h.get("url") or h.get("domain") or "").strip())
+            for h in herramientas
+            if es_plexin(h.get("name"), h.get("url"), h.get("domain"))]
+
+
+def _items_de_modulos(client: CanvasClient, course_id: Any) -> Iterator[Tuple[dict, dict]]:
+    """(módulo, ítem) de todos los módulos del curso.
+
+    Canvas omite la clave 'items' cuando el módulo tiene demasiados; en ese
+    caso hay que pedirlos aparte o se perderían justo los módulos más
+    cargados, que son los que más probabilidades tienen de traer el simulador.
+    """
+    modulos = client.paginate(f"courses/{course_id}/modules",
+                              params={"include[]": ["items"], "per_page": 100},
+                              operation=f"Módulos del curso {course_id}")
+    for modulo in modulos:
+        items = modulo.get("items")
+        if items is None and modulo.get("items_count"):
+            items = client.paginate(
+                f"courses/{course_id}/modules/{modulo['id']}/items",
+                params={"per_page": 100},
+                operation=f"Ítems del módulo {modulo['id']}")
+        for item in items or []:
+            yield modulo, item
+
+
+def _buscar_en_modulos(client: CanvasClient, course_id: Any) -> List[Hallazgo]:
+    """Los ítems de módulo que lanzan la LTI. Aquí es donde vive el
+    publicado/despublicado que se ve en la interfaz."""
+    hallazgos = []
+    for modulo, item in _items_de_modulos(client, course_id):
+        if str(item.get("type") or "") != "ExternalTool":
+            continue
+        if not es_plexin(item.get("title"), item.get("external_url")):
+            continue
+        hallazgos.append(Hallazgo(
+            tipo=TIPO_ITEM_MODULO,
+            titulo=str(item.get("title") or "").strip(),
+            url_lti=str(item.get("external_url") or "").strip(),
+            publicado=_booleano(item.get("published")),
+            donde=str(modulo.get("name") or "").strip()))
+    return hallazgos
+
+
+def _buscar_en_actividades(client: CanvasClient, course_id: Any) -> List[Hallazgo]:
+    """Las actividades cuya entrega es la propia LTI (submission_types
+    external_tool)."""
+    actividades = client.paginate(
+        f"courses/{course_id}/assignments", params={"per_page": 100},
+        operation=f"Actividades del curso {course_id}")
+    hallazgos = []
+    for actividad in actividades:
+        if "external_tool" not in (actividad.get("submission_types") or []):
+            continue
+        url_lti = str((actividad.get("external_tool_tag_attributes") or {}).get("url") or "").strip()
+        if not es_plexin(actividad.get("name"), url_lti):
+            continue
+        hallazgos.append(Hallazgo(
+            tipo=TIPO_ACTIVIDAD,
+            titulo=str(actividad.get("name") or "").strip(),
+            url_lti=url_lti,
+            publicado=_booleano(actividad.get("published"))))
+    return hallazgos
+
+
+def _buscar_en_navegacion(client: CanvasClient, course_id: Any) -> List[Hallazgo]:
+    """La pestaña de la navegación del curso.
+
+    Aquí "publicado" es `hidden`: una pestaña oculta existe pero el estudiante
+    no la ve, que es el mismo efecto práctico que despublicarla.
+    """
+    tabs = client.get(f"courses/{course_id}/tabs",
+                      operation=f"Navegación del curso {course_id}") or []
+    return [Hallazgo(tipo=TIPO_NAVEGACION,
+                     titulo=str(tab.get("label") or "").strip(),
+                     url_lti=str(tab.get("url") or tab.get("html_url") or "").strip(),
+                     publicado="No" if tab.get("hidden") else "Sí")
+            for tab in tabs
+            if es_plexin(tab.get("label"), tab.get("url"))]
+
+
+def _buscar_en_paginas(client: CanvasClient, course_id: Any) -> List[Hallazgo]:
+    """La URL embebida a mano en el HTML de una página.
+
+    Es la sonda CARA: el listado de páginas no devuelve el cuerpo, así que hay
+    que pedir cada página por separado — una llamada por página, decenas por
+    curso. Por eso es opcional y no entra en el barrido normal.
+    """
+    paginas = client.paginate(f"courses/{course_id}/pages", params={"per_page": 100},
+                              operation=f"Páginas del curso {course_id}")
+    hallazgos = []
+    for pagina in paginas:
+        url_pagina = str(pagina.get("url") or "").strip()
+        if not url_pagina:
+            continue
+        detalle = client.get(f"courses/{course_id}/pages/{url_pagina}",
+                             operation=f"Página {url_pagina} del curso {course_id}")
+        if not isinstance(detalle, dict):
+            continue
+        # Solo el dominio: en el cuerpo de una página, la palabra "plexin"
+        # suelta puede ser texto que alguien escribió, no un simulador.
+        if DOMINIO_PLEXIN not in str(detalle.get("body") or "").lower():
+            continue
+        hallazgos.append(Hallazgo(
+            tipo=TIPO_PAGINA,
+            titulo=str(detalle.get("title") or url_pagina).strip(),
+            url_lti=DOMINIO_PLEXIN,
+            publicado=_booleano(detalle.get("published")),
+            donde=url_pagina))
+    return hallazgos
+
+
+def revisar_simulador(client: CanvasClient, aula: dict,
+                      revisar_paginas: bool = False) -> RevisionCurso:
+    """Busca PLEXIN en un aula, sitio por sitio."""
+    revision = RevisionCurso(aula=aula)
+    course_id = aula["curso_id"]
+
+    _sondear(revision, "herramientas", lambda: _buscar_en_herramientas(client, course_id))
+    _sondear(revision, "módulos", lambda: _buscar_en_modulos(client, course_id))
+    _sondear(revision, "actividades", lambda: _buscar_en_actividades(client, course_id))
+    _sondear(revision, "navegación", lambda: _buscar_en_navegacion(client, course_id))
+    if revisar_paginas:
+        _sondear(revision, "páginas", lambda: _buscar_en_paginas(client, course_id))
+
+    return revision
+
+
+def _fila_simulador(revision: RevisionCurso, revisadas_paginas: bool) -> dict:
+    """La revisión de un aula como fila del informe."""
+    aula = revision.aula
+    items = revision.de_tipo(TIPO_ITEM_MODULO)
+    actividades = revision.de_tipo(TIPO_ACTIVIDAD)
+    navegacion = revision.de_tipo(TIPO_NAVEGACION)
+    paginas = revision.de_tipo(TIPO_PAGINA)
+    herramientas = revision.de_tipo(TIPO_HERRAMIENTA)
+
+    publicados = [h for h in items + actividades + paginas if h.publicado == "Sí"]
+    nav_visible = any(h.publicado == "Sí" for h in navegacion)
+
+    urls = sorted({h.url_lti for h in revision.hallazgos if h.url_lti})
+    donde = sorted({h.tipo for h in revision.hallazgos})
+
+    return {
+        "periodo_id": aula["periodo_id"],
+        "periodo": aula["periodo"],
+        "curso_id": aula["curso_id"],
+        "sis_id": aula["sis_id"],
+        "codigo_materia": aula["codigo_materia"],
+        "nivel": aula["nivel"],
+        "nombre_curso": aula["nombre_curso"],
+        "estado": aula["estado"],
+        "tiene_simulador": "Sí" if revision.hallazgos else "No",
+        # Tenerlo y que el estudiante lo vea no es lo mismo: un ítem
+        # despublicado cuenta como "lo tiene" y como "no lo ve".
+        "visible_estudiantes": "Sí" if (publicados or nav_visible) else "No",
+        "donde_aparece": "; ".join(donde),
+        "herramienta_instalada": "Sí" if herramientas else "No",
+        "items_modulo": len(items),
+        "items_publicados": sum(1 for h in items if h.publicado == "Sí"),
+        "actividades": len(actividades),
+        "actividades_publicadas": sum(1 for h in actividades if h.publicado == "Sí"),
+        "en_navegacion": "" if not navegacion else ("Visible" if nav_visible else "Oculta"),
+        "paginas_html": len(paginas) if revisadas_paginas else "",
+        "urls_detectadas": "; ".join(urls),
+        "revision_incompleta": "; ".join(revision.avisos),
+        "url": aula["url"],
+    }
+
+
+def _revisar_en_paralelo(client: CanvasClient, aulas: Sequence[dict],
+                         revisar_paginas: bool) -> Tuple[List[RevisionCurso], List[dict]]:
+    """Recorre las aulas en paralelo, aislando el fallo de cada una.
+
+    Un aula que reviente entera se anota en la hoja 'Errores' y el barrido
+    sigue: perder cientos de aulas ya revisadas porque la mil doscientos uno
+    falló no tiene arreglo salvo volver a empezar.
+    """
+    revisiones: Dict[int, RevisionCurso] = {}
+    errores: List[dict] = []
+
+    barra = tqdm(total=len(aulas), desc="  Revisando aulas", unit="aula",
+                 bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}")
+    with ThreadPoolExecutor(max_workers=_hilos()) as pool:
+        futuros = {pool.submit(revisar_simulador, client, aula, revisar_paginas): i
+                   for i, aula in enumerate(aulas)}
+        try:
+            for futuro in as_completed(futuros):
+                indice = futuros[futuro]
+                try:
+                    revisiones[indice] = futuro.result()
+                except Exception as e:  # noqa: BLE001
+                    aula = aulas[indice]
+                    errores.append({"sis_id": aula["sis_id"], "curso_id": aula["curso_id"],
+                                    "nombre_curso": aula["nombre_curso"],
+                                    "error": f"{type(e).__name__}: {e}"})
+                barra.update(1)
+        except KeyboardInterrupt:
+            # Sin cancelar la cola, salir del `with` esperaría a que corran
+            # TODAS las aulas encoladas: un Ctrl+C sobre 1200 tardaría minutos
+            # en surtir efecto.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        finally:
+            barra.close()
+
+    return [revisiones[i] for i in sorted(revisiones)], errores
+
+
+def generar_informe_simuladores(client: CanvasClient, inventario: Inventario) -> Optional[Path]:
+    """Informe de qué Aulas Máster tienen el simulador PLEXIN y dónde."""
+    aulas = inventario.activas
+    if not aulas:
+        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas que revisar.")
+        return None
+
+    titulo(f"🎮 Simuladores (LTI PLEXIN) — {_n(len(aulas), 'aula')} por revisar")
+    print(Fore.WHITE + "Se busca la LTI PLEXIN en la herramienta instalada, los ítems de "
+                       "módulo,\nlas actividades y la navegación del curso.")
+
+    # El barrido de páginas se pregunta en vez de asumirse: multiplica el
+    # costo por diez largo, y la respuesta depende de si ya se sabe que el
+    # contenido está embebido a mano o no.
+    print(Fore.YELLOW + f"\nOpcionalmente se puede buscar también '{DOMINIO_PLEXIN}' dentro del "
+                        "HTML de\ncada página del curso. Canvas no devuelve el cuerpo en el "
+                        "listado, así que\ncuesta UNA llamada POR PÁGINA: sobre "
+                        f"{len(aulas)} aulas son decenas de miles de\nllamadas y el barrido "
+                        "pasa de minutos a horas.")
+    revisar_paginas = confirmar("¿Revisar también el HTML de las páginas?")
+
+    revisiones, errores = _revisar_en_paralelo(client, aulas, revisar_paginas)
+
+    filas = [_fila_simulador(r, revisar_paginas) for r in revisiones]
+    con_simulador = [f for f in filas if f["tiene_simulador"] == "Sí"]
+    hallazgos = [
+        {"sis_id": r.aula["sis_id"], "codigo_materia": r.aula["codigo_materia"],
+         "curso_id": r.aula["curso_id"], "nombre_curso": r.aula["nombre_curso"],
+         "tipo": h.tipo, "titulo": h.titulo, "publicado": h.publicado,
+         "donde": h.donde, "url_lti": h.url_lti, "url": r.aula["url"]}
+        for r in revisiones for h in r.hallazgos
+    ]
+
+    resumen = _resumen_simuladores(inventario, filas, revisar_paginas, len(errores))
+
+    path = OUTPUT_DIR / f"simuladores_plexin_{generate_timestamp()}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen", resumen, ["indicador", "valor"])
+        _hoja(writer, "Aulas", filas, COLUMNAS_SIMULADORES)
+        _hoja(writer, "Con_Simulador", con_simulador, COLUMNAS_SIMULADORES)
+        _hoja(writer, "Sin_Simulador",
+              [f for f in filas if f["tiene_simulador"] == "No"], COLUMNAS_SIMULADORES)
+        _hoja(writer, "Detalle_Hallazgos", hallazgos, COLUMNAS_HALLAZGOS)
+        _hoja(writer, "Errores", errores, COLUMNAS_ERRORES)
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    print(Fore.WHITE + f"   {_n(len(con_simulador), 'aula')} con simulador de "
+                       f"{_n(len(filas), 'aula revisada', 'aulas revisadas')}")
+    incompletas = [f for f in filas if f["revision_incompleta"]]
+    if incompletas:
+        print(Fore.YELLOW + f"   ⚠️  {_n(len(incompletas), 'aula')} con revisión incompleta: "
+                            "su 'No' puede ser falta de permisos, no ausencia del simulador.")
+    if errores:
+        print(Fore.RED + f"   ⚠️  {_n(len(errores), 'aula')} no se pudo revisar "
+                         "(hoja 'Errores') y queda FUERA del conteo.")
+    return path
+
+
+def _resumen_simuladores(inventario: Inventario, filas: Sequence[dict],
+                         revisadas_paginas: bool, errores: int) -> List[dict]:
+    """Resumen en formato indicador/valor: son cifras de distinta naturaleza
+    (conteos, sí/no, cobertura) y una tabla por periodo las mezclaría mal."""
+    def _cuenta(condicion) -> int:
+        return sum(1 for f in filas if condicion(f))
+
+    con = _cuenta(lambda f: f["tiene_simulador"] == "Sí")
+    resumen = [
+        {"indicador": "Aulas máster activas", "valor": len(inventario.activas)},
+        {"indicador": "Aulas revisadas", "valor": len(filas)},
+        {"indicador": "Aulas que no se pudieron revisar", "valor": errores},
+        {"indicador": "Con simulador PLEXIN", "valor": con},
+        {"indicador": "Sin simulador PLEXIN", "valor": len(filas) - con},
+        {"indicador": "Con simulador visible para estudiantes",
+         "valor": _cuenta(lambda f: f["visible_estudiantes"] == "Sí")},
+        {"indicador": "Con simulador pero NO visible",
+         "valor": _cuenta(lambda f: f["tiene_simulador"] == "Sí"
+                          and f["visible_estudiantes"] == "No")},
+        {"indicador": "Con la herramienta instalada en el curso",
+         "valor": _cuenta(lambda f: f["herramienta_instalada"] == "Sí")},
+        {"indicador": "Con revisión incompleta (permisos o error)",
+         "valor": _cuenta(lambda f: bool(f["revision_incompleta"]))},
+        {"indicador": "¿Se revisó el HTML de las páginas?",
+         "valor": "Sí" if revisadas_paginas else "No"},
+    ]
+    for periodo_id, periodo in inventario.periodos.items():
+        resumen.append({
+            "indicador": f"Con simulador — periodo {periodo_id} ({periodo})",
+            "valor": _cuenta(lambda f: f["periodo_id"] == periodo_id
+                             and f["tiene_simulador"] == "Sí"),
+        })
+    return resumen
+
+
+# ── Sesión y menú ────────────────────────────────────────────────────────
+
+class Sesion:
+    """Mantiene el inventario descargado para no volver a pedirlo por informe.
+
+    Los dos informes salen de los mismos datos: bajarlos una vez y generarlos
+    seguidos cuesta la mitad de cuota de API que hacerlo por separado.
+    """
+
+    def __init__(self, client: CanvasClient, term_ids: Sequence[str]):
+        self.client = client
+        self.term_ids = list(term_ids)
+        self._inventario: Optional[Inventario] = None
+
+    @property
+    def descargado(self) -> bool:
+        return self._inventario is not None
+
+    def datos(self) -> Inventario:
+        if self._inventario is None:
+            self._inventario = descargar(self.client, self.term_ids)
+        return self._inventario
+
+    def refrescar(self) -> None:
+        self._inventario = None
+
+    def refrescar_y_avisar(self) -> None:
+        self.refrescar()
+        print(Fore.GREEN + "\n✅ Cursos descartados: el próximo informe "
+                           "los vuelve a descargar de Canvas.")
+
+
+MARCA_PENDIENTE = "· (pendiente)"
+
+
+@dataclass(frozen=True)
+class Opcion:
+    """Una entrada de menú: lo que se lee y lo que hace al elegirla.
+
+    Sin `accion` es una función todavía por construir. Se muestra igual, y
+    marcada: el menú es también el mapa de lo que este script va a cubrir, y
+    esconder lo que falta deja al usuario sin saber qué está previsto ni
+    dónde va a aparecer.
+    """
+    etiqueta: str
+    accion: Optional[Callable[[], Any]] = None
+
+    @property
+    def pendiente(self) -> bool:
+        return self.accion is None
+
+    @property
+    def texto(self) -> str:
+        return f"{self.etiqueta}  {MARCA_PENDIENTE}" if self.pendiente else self.etiqueta
+
+
+@dataclass(frozen=True)
+class Grupo:
+    """Una rama del menú principal y lo que cuelga de ella."""
+    etiqueta: str
+    titulo: str
+    opciones: List[Opcion]
+
+    @property
+    def texto(self) -> str:
+        """La etiqueta con la cuenta de lo hecho, p. ej. '(1 de 3)'.
+
+        Se ve desde el menú principal cuánto queda por construir en cada
+        rama, sin tener que entrar en ella."""
+        listas = sum(1 for o in self.opciones if not o.pendiente)
+        if listas == len(self.opciones):
+            return self.etiqueta
+        return f"{self.etiqueta}  ({listas} de {len(self.opciones)})"
+
+
+def menu_principal(grupos: Sequence[Grupo],
+                   extras: Sequence[Opcion] = ()) -> List[Opcion]:
+    """Una opción por rama del árbol, más los extras.
+
+    Se muestran TODAS las ramas, también las que aún no tienen ninguna
+    función construida. El árbol declarado es el acuerdo de dónde va a entrar
+    cada cosa (ver EL ÁRBOL DEL MENÚ arriba), y sirve de poco si el único
+    sitio donde se puede consultar es el código.
+    """
+    ramas = [
+        # `g=g` no es adorno: sin el argumento por defecto, las lambdas
+        # comparten la variable del bucle y todas acabarían abriendo el
+        # último grupo.
+        Opcion(grupo.texto, lambda g=grupo: recorrer_menu(g.titulo, g.opciones))
+        for grupo in grupos
+    ]
+    return ramas + list(extras)
+
+
+def recorrer_menu(encabezado: Union[str, Callable[[], str]],
+                  opciones: Sequence[Opcion],
+                  etiqueta_salida: str = "⬅️  Volver") -> None:
+    """Muestra un menú y ejecuta lo elegido, hasta que se pida salir.
+
+    El script crece por acumulación de funciones sobre las mismas aulas, así
+    que los menús se declaran como datos (listas de Opcion) y se anidan
+    pasando `recorrer_menu` como acción de una opción. Agregar una función es
+    añadir una línea a la lista que le corresponde, no otro `elif` a una
+    cadena que ya no cabe en pantalla.
+
+    La salida se añade sola y siempre de última: ningún menú tiene que
+    acordarse de ponerla y su número es predecible en todos. El encabezado
+    puede ser un callable para que refleje el estado del momento (si los
+    cursos ya están descargados, por ejemplo).
+    """
+    while True:
+        texto = encabezado() if callable(encabezado) else encabezado
+        etiquetas = [o.texto for o in opciones] + [etiqueta_salida]
+        indice = int(elegir_opcion(texto, etiquetas)) - 1
+        if indice == len(opciones):
+            return
+
+        elegida = opciones[indice]
+        if elegida.pendiente:
+            print(Fore.YELLOW + f"\n🚧 '{elegida.etiqueta}' todavía no está construida. "
+                                "Aparece en el menú porque ya tiene sitio asignado.")
+            continue
+        elegida.accion()
+
+
+def _generar(accion) -> None:
+    """Ejecuta un informe sin que un fallo se lleve por delante la sesión.
+
+    Un Ctrl+C durante una descarga larga, o un Excel abierto en otra ventana,
+    son situaciones normales: vuelven al menú en vez de terminar el script y
+    obligar a bajarlo todo otra vez. KeyboardInterrupt se nombra aparte
+    porque 'except Exception' no lo ve.
+    """
+    try:
+        accion()
+    except KeyboardInterrupt:
+        print(Fore.YELLOW + "\n\n⏹️  Cancelado. No se generó el informe; vuelves al menú.")
+    except CanvasAPIError as e:
+        print(Fore.RED + f"\n❌ La API de Canvas falló y el informe no se generó: {e}")
+    except PermissionError as e:
+        print(Fore.RED + f"\n❌ No se pudo escribir el Excel: {e}")
+        print(Fore.WHITE + "   ¿Tienes el archivo abierto? Ciérralo y vuelve a intentar.")
+    except Exception as e:
+        print(Fore.RED + f"\n❌ Error inesperado generando el informe: "
+                         f"{type(e).__name__}: {e}")
+
+
+def main() -> None:
+    if not config.validate():
+        sys.exit(1)
+
+    titulo("🌱 Canvas LMS — Inventario de Aulas Máster")
+
+    term_ids = terms_configurados()
+    print(Fore.WHITE + f"Periodos de Canvas a inventariar: {', '.join(term_ids)}")
+    print(Fore.WHITE + "Un aula máster activa es la que tiene ID SIS "
+                       "'<CÓDIGO>-000000' (p. ej. TIC-52650-000000).")
+
+    client = CanvasClient(timeout=TIMEOUT_HTTP)
+    sesion = Sesion(client, term_ids)
+
+    # El árbol completo. Las opciones sin acción son las que faltan por
+    # construir: se muestran marcadas para que el menú sea también el mapa de
+    # lo previsto y de dónde va a entrar cada cosa.
+    grupos = [
+        Grupo("📚 Catálogo de aulas — qué aulas hay y cuáles cumplen",
+              "📚 Catálogo de aulas", [
+                  Opcion("📋 Inventario completo de los periodos (todos los cursos)",
+                         lambda: _generar(lambda: generar_inventario_completo(sesion.datos()))),
+                  Opcion("🌱 Solo las Aulas Máster activas (ID SIS -000000)",
+                         lambda: _generar(lambda: generar_informe_activas(sesion.datos()))),
+                  Opcion("🏷️  Nombres del aula"),
+              ]),
+        Grupo("⚙️  Configuración del aula — cómo está montada",
+              "⚙️  Configuración del aula", [
+                  Opcion("🔧 Configuraciones del curso"),
+                  Opcion("🔐 Permisos"),
+              ]),
+        Grupo("📦 Contenidos — qué recursos tiene cada aula",
+              "📦 Contenidos de las aulas", [
+                  Opcion("🎮 Simuladores (LTI PLEXIN)",
+                         lambda: _generar(lambda: generar_informe_simuladores(
+                             client, sesion.datos()))),
+                  Opcion("📝 Actividades"),
+                  Opcion("📥 Importación de contenidos"),
+              ]),
+        Grupo("👥 Usuarios — quién está dentro del aula",
+              "👥 Usuarios", [
+                  Opcion("👤 Usuarios matriculados"),
+              ]),
+        Grupo("📣 Comunicación — anuncios y foros",
+              "📣 Comunicación", [
+                  Opcion("📢 Anuncios"),
+                  Opcion("💬 Foros"),
+              ]),
+    ]
+
+    extras = [Opcion("🔄 Refrescar los cursos desde Canvas", sesion.refrescar_y_avisar)]
+
+    def encabezado() -> str:
+        estado = "en memoria" if sesion.descargado else "sin descargar"
+        return f"🧭 Menú principal — periodos {', '.join(term_ids)} · cursos {estado}"
+
+    recorrer_menu(encabezado, menu_principal(grupos, extras), etiqueta_salida="🚪 Salir")
+    print(Fore.YELLOW + "\n👋 Hasta pronto.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print(Fore.YELLOW + "\n\n👋 Interrumpido por el usuario")
