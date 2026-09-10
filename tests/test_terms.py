@@ -226,6 +226,25 @@ class TestSeleccionarPeriodosVigentes(unittest.TestCase):
         periodos, _ = seleccionar_periodos_vigentes(self.df, pd.Timestamp("2030-01-01"), "Pregrado")
         self.assertEqual(periodos, [])
 
+    def test_la_ventana_es_de_cinco_semanas(self):
+        """El rango acordado, fijado aquí y no solo en el comentario.
+
+        Las demás pruebas usan la constante, así que pasan con cualquier
+        valor: verifican el borde, no cuál es. Este lo ancla porque el rango
+        lo comparten tres scripts y uno de ellos —01_fechas_actividades—
+        decide con él qué periodos ofrece para ESCRIBIR fechas en Canvas.
+        Ampliarlo sin querer le haría ofrecer periodos con más clases dadas.
+        """
+        self.assertEqual(timedelta(days=DIAS_RETROSPECTIVA), timedelta(weeks=5))
+
+    def test_un_periodo_de_un_mes_atras_sigue_dentro(self):
+        # El caso que motivó ampliar el rango: con las dos semanas de antes,
+        # un periodo con un mes de clases se caía del lote y había que
+        # teclearlo por INGRESO.
+        periodos, _ = seleccionar_periodos_vigentes(
+            self.df, self.hoy + timedelta(days=30), "Pregrado")
+        self.assertIn("P-RECIEN", [p.ingreso for p in periodos])
+
 
 class TestLocalizacionDelArchivo(unittest.TestCase):
     def test_la_variable_de_entorno_manda(self):

@@ -46,7 +46,18 @@ NIVELES = ("Pregrado", "Posgrado")
 # Cuánto se mira hacia atrás al seleccionar periodos "vigentes": además de
 # los que aún no empiezan, se incluyen los que arrancaron hace poco, porque
 # sus cursos se siguen creando en Canvas durante las primeras semanas.
-DIAS_RETROSPECTIVA = 14
+#
+# Cinco semanas y no dos: en la práctica se sigue trabajando sobre periodos
+# que llevan más de un mes de clases (matrículas tardías, subgrupos que se
+# rehacen), y con el rango corto esos periodos no salían en el lote y había
+# que teclearlos por INGRESO uno a uno.
+#
+# OJO: lo comparten tres scripts, y uno de ellos —01_fechas_actividades— usa
+# el lote para ESCRIBIR fechas en Canvas. Ampliar esto le hace ofrecer
+# periodos con más clases dadas, donde reaplicar la plantilla mueve entregas
+# que los estudiantes ya tienen en curso. El script simula y pide
+# confirmación antes de escribir, así que la red está en ese paso.
+DIAS_RETROSPECTIVA = 35
 
 
 @dataclass(frozen=True)
@@ -281,7 +292,8 @@ def seleccionar_periodos_vigentes(df_terms: pd.DataFrame,
     """Periodos con INICIO DE CLASES desde hace DIAS_RETROSPECTIVA en
     adelante, ordenados por fecha de inicio y acotados al nivel de estudio.
 
-    'Futuros' + 'iniciados hace <= 2 semanas' es un único rango contiguo, así
+    'Futuros' + 'iniciados hace <= DIAS_RETROSPECTIVA' es un único rango
+    contiguo, así
     que basta una comparación. Devuelve también los INGRESO descartados por no
     tener ID TERM CANVAS, para avisarlos en vez de omitirlos en silencio."""
     # Se usa timedelta de la librería estándar y no pd.Timedelta: con NumPy 2.x

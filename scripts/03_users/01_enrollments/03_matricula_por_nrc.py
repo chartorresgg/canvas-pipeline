@@ -259,10 +259,10 @@ def _terms_vigentes() -> Dict[int, str]:
 
     Vigente aquí es "las clases todavía no terminaron y empiezan dentro del
     próximo mes". No se usa seleccionar_periodos_vigentes() de canvas_toolkit
-    porque ese mira solo la fecha de INICIO (hasta 14 días atrás), pensado
-    para crear cursos: un bloque de posgrado que arrancó hace seis semanas y
-    sigue en clase quedaría fuera, y es justo donde caen las solicitudes de
-    matrícula tardía.
+    porque ese mira solo la fecha de INICIO (hasta DIAS_RETROSPECTIVA atrás),
+    pensado para crear cursos: un bloque de posgrado que arrancó hace dos
+    meses y sigue en clase quedaría fuera, y es justo donde caen las
+    solicitudes de matrícula tardía.
 
     Sirve para ordenar y etiquetar los candidatos de un NRC. Si el CSV de
     periodos no está o viene raro, se devuelve vacío: el script sigue
