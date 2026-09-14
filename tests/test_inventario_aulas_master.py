@@ -760,6 +760,54 @@ class TestAlcancePublicacion(unittest.TestCase):
         self.assertIn("2 aulas", self.vistas[0][1])
         self.assertIn("1 aula", self.vistas[0][2])
 
+    def test_sin_client_no_se_ofrece_el_curso_suelto(self):
+        # Los llamadores que no pasan client conservan el menu de siempre.
+        self._responder("4")
+        self.assertIsNone(inv._elegir_alcance(self.inventario, self.aulas))
+        self.assertEqual(self.vistas[0][-1], "Cancelar")
+        self.assertEqual(len(self.vistas[0]), 4)
+
+    def test_con_client_aparece_la_opcion_de_un_solo_curso(self):
+        self._responder("5")   # Cancelar corre al 5.º al añadirse la opción
+        self.assertIsNone(inv._elegir_alcance(self.inventario, self.aulas,
+                                              client=object()))
+        self.assertEqual(len(self.vistas[0]), 5)
+        self.assertIn("URL", self.vistas[0][3])
+        self.assertEqual(self.vistas[0][-1], "Cancelar")
+
+    def _resolver(self, devuelve):
+        """Sustituye la resolución contra Canvas, restaurando la original.
+
+        El addCleanup se registra ANTES de pisar el atributo: hacerlo después
+        guardaría el propio parche como 'original' y lo dejaría instalado
+        para los tests que vengan detrás.
+        """
+        self.addCleanup(setattr, inv, "cursos_por_id_como_aulas",
+                        inv.cursos_por_id_como_aulas)
+        inv.cursos_por_id_como_aulas = lambda client: devuelve
+
+    def test_el_curso_suelto_se_resuelve_contra_canvas(self):
+        # El curso pegado a mano puede no estar en el inventario: se resuelve
+        # con Canvas, no buscándolo entre las aulas ya descargadas.
+        self._resolver([dict(aula(99), clasificacion=inv.CLASIF_ACTIVA)])
+        self._responder("4")
+        elegidas = inv._elegir_alcance(self.inventario, self.aulas, client=object())
+        self.assertEqual([a["curso_id"] for a in elegidas], [99])
+
+    def test_cancelar_el_curso_suelto_devuelve_none(self):
+        self._resolver(None)
+        self._responder("4")
+        self.assertIsNone(inv._elegir_alcance(self.inventario, self.aulas,
+                                              client=object()))
+
+    def test_avisa_cuando_el_curso_pegado_no_es_aula_master(self):
+        # Se ejecuta igual —es el caso de probar en un curso cualquiera— pero
+        # quien lanza la acción debe saber sobre qué está escribiendo.
+        self._resolver([dict(aula(99), clasificacion=inv.CLASIF_CURSO_NRC)])
+        self._responder("4")
+        elegidas = inv._elegir_alcance(self.inventario, self.aulas, client=object())
+        self.assertEqual([a["curso_id"] for a in elegidas], [99])
+
 
 class ClienteSettings:
     """courses/:id/settings de mentira. `settings` es el estado por curso;

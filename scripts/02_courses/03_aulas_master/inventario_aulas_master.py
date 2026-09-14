@@ -128,6 +128,16 @@ Los menús son datos —listas de `Opcion` y `Grupo`, ver `recorrer_menu`—, as
 que añadir una función es una línea más en la rama que le toca, no otro
 `elif` en una cadena que ya no cabe en pantalla.
 
+EL ALCANCE DE LAS ACCIONES QUE ESCRIBEN
+---------------------------------------
+Todas pasan por `_elegir_alcance`: todas las aulas, un periodo, o UN SOLO
+CURSO pegando su URL (o su ID). Esa última vía resuelve el curso contra
+Canvas en vez de buscarlo en el inventario —puede no estar en los periodos
+105/106, y probar sobre uno cualquiera es justamente el caso— y avisa
+cuando lo pegado no es un aula máster activa, sin impedir la acción: es la
+forma de ver el efecto real en Canvas antes de soltarlo sobre las mil
+doscientas.
+
 Todo sale de UNA sola descarga de cursos por corrida (se piden con include[]
 para no gastar una petición por curso) y se guarda en data/03_aulas_master/.
 
@@ -1509,17 +1519,26 @@ def cambiar_publicacion(client: CanvasClient, aula: dict, evento: str,
         detalle=f"HTTP {respuesta.status_code}: {(respuesta.text or '')[:200]}")
 
 
-def _elegir_alcance(inventario: Inventario, aulas: List[dict]) -> Optional[List[dict]]:
+def _elegir_alcance(inventario: Inventario, aulas: List[dict],
+                    client: Optional[CanvasClient] = None) -> Optional[List[dict]]:
     """Sobre qué aulas se va a actuar. None si el usuario se echa atrás.
 
     Actuar sobre las 1200 de golpe es lo normal aquí, pero poder acotar a un
     periodo es la diferencia entre probar y no probar antes de soltar el
-    lote."""
+    lote. Y poder acotar a UN curso pegando su URL es lo que permite ver el
+    efecto de verdad —en Canvas, no en un Excel de simulación— antes de
+    soltarlo sobre las mil doscientas.
+
+    Con `client` se ofrece esa opción; sin él el menú queda como estaba, para
+    no obligar a todos los llamadores a pasarlo.
+    """
     etiquetas = [f"Todas las aulas máster activas ({_n(len(aulas), 'aula')})"]
     periodos = list(inventario.periodos.items())
     for term_id, nombre in periodos:
         cuantas = sum(1 for a in aulas if a["periodo_id"] == term_id)
         etiquetas.append(f"Solo el periodo {term_id} — {nombre} ({_n(cuantas, 'aula')})")
+    if client is not None:
+        etiquetas.append("Un solo curso, pegando su URL o su ID")
     etiquetas.append("Cancelar")
 
     opcion = int(elegir_opcion("¿Sobre qué aulas?", etiquetas))
@@ -1527,8 +1546,35 @@ def _elegir_alcance(inventario: Inventario, aulas: List[dict]) -> Optional[List[
         return None
     if opcion == 1:
         return aulas
+    if client is not None and opcion == len(etiquetas) - 1:
+        return _elegir_curso_suelto(client, aulas)
     term_id = periodos[opcion - 2][0]
     return [a for a in aulas if a["periodo_id"] == term_id]
+
+
+def _elegir_curso_suelto(client: CanvasClient,
+                         aulas: Sequence[dict]) -> Optional[List[dict]]:
+    """Un curso pegado a mano, como fila de aula. None si se cancela.
+
+    Se resuelve contra Canvas en vez de buscarlo en el inventario porque el
+    curso puede no estar en él: los periodos 105/106 no contienen todos los
+    cursos, y probar sobre uno cualquiera es justamente el caso de uso. Se
+    avisa cuando el curso no es un aula máster activa —la acción se ejecuta
+    igual, pero quien la lanza debe saber sobre qué está escribiendo.
+    """
+    elegidos = cursos_por_id_como_aulas(client)
+    if not elegidos:
+        return None
+
+    conocidas = {str(a["curso_id"]) for a in aulas}
+    for curso in elegidos:
+        if curso["clasificacion"] != CLASIF_ACTIVA:
+            print(Fore.YELLOW + f"  ⚠️  {curso['nombre_curso']} no es un aula máster "
+                                f"activa ({curso['clasificacion']}).")
+        elif str(curso["curso_id"]) not in conocidas:
+            print(Fore.YELLOW + f"  ⚠️  {curso['sis_id']} no está en los periodos "
+                                "inventariados.")
+    return elegidos
 
 
 def ejecutar_publicacion(client: CanvasClient, inventario: Inventario,
@@ -1544,7 +1590,7 @@ def ejecutar_publicacion(client: CanvasClient, inventario: Inventario,
 
     titulo(f"🚦 {verbo.capitalize()} Aulas Máster — ESCRIBE EN CANVAS")
 
-    elegidas = _elegir_alcance(inventario, aulas)
+    elegidas = _elegir_alcance(inventario, aulas, client)
     if elegidas is None:
         print(Fore.YELLOW + "Cancelado.")
         return None
@@ -1755,7 +1801,7 @@ def ejecutar_ajuste(client: CanvasClient, inventario: Inventario,
 
     titulo(f"🔧 {ajuste.nombre} — ESCRIBE EN CANVAS")
 
-    elegidas = _elegir_alcance(inventario, aulas)
+    elegidas = _elegir_alcance(inventario, aulas, client)
     if elegidas is None:
         print(Fore.YELLOW + "Cancelado.")
         return None
@@ -2092,7 +2138,7 @@ def ejecutar_navegacion(client: CanvasClient, inventario: Inventario,
 
     titulo(f"🧭 Navegación: {verbo} ítems — ESCRIBE EN CANVAS")
 
-    elegidas = _elegir_alcance(inventario, aulas)
+    elegidas = _elegir_alcance(inventario, aulas, client)
     if elegidas is None:
         print(Fore.YELLOW + "Cancelado.")
         return None
@@ -2399,7 +2445,7 @@ def ejecutar_orden(client: CanvasClient, inventario: Inventario) -> Optional[Pat
                        "  instale después) quedan detrás, conservando su orden actual.")
     print(Fore.CYAN + "  La visibilidad NO se toca: para eso están habilitar y deshabilitar.")
 
-    elegidas = _elegir_alcance(inventario, aulas)
+    elegidas = _elegir_alcance(inventario, aulas, client)
     if elegidas is None:
         print(Fore.YELLOW + "Cancelado.")
         return None
