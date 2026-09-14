@@ -1703,5 +1703,255 @@ class TestResumenNavegacion(unittest.TestCase):
         self.assertEqual(resumen["«Módulos» — cambiados"], 1)
 
 
+class ClienteOrden(ClienteTabs):
+    """Como ClienteTabs, pero los PUT de `position` DESPLAZAN al resto.
+
+    Es la mecánica real de Canvas (comprobada en el aula 76519): mover un
+    ítem a la posición 4 empuja un puesto abajo a todos los de debajo. Un
+    falso que se limitara a guardar el número dejaría pasar código que contra
+    Canvas produce un orden distinto del pedido.
+    """
+
+    def request(self, metodo, endpoint, data=None, **kw):
+        partes = endpoint.split("/")
+        curso, tab_id = int(partes[1]), partes[3]
+        self.puts.append((curso, tab_id, dict(data or {})))
+
+        actuales = self.tabs.setdefault(curso, [dict(t) for t in TABS_AULA])
+        if tab_id in inv.TABS_NO_ADMINISTRABLES:
+            return self._Resp(400, '{"error":"No se puede administrar %s"}' % tab_id)
+        indice = next((i for i, t in enumerate(actuales) if t["id"] == tab_id), None)
+        if indice is None:
+            return self._Resp(404, '{"error":"no existe"}')
+
+        destino = int(data["position"])
+        if not 1 <= destino <= len(actuales):
+            # Canvas: 400 {"error":"La ubicación de la pestaña no es válida"}
+            return self._Resp(400, '{"error":"La ubicación de la pestaña no es válida"}')
+        actuales.insert(destino - 1, actuales.pop(indice))
+        for numero, tab in enumerate(actuales, start=1):
+            tab["position"] = numero
+        return self._Resp(200)
+
+    def orden(self, curso=1):
+        return [t["label"] for t in self.tabs.get(curso, TABS_AULA)]
+
+
+# Un aula desordenada respecto al canónico, con un ítem que la lista no
+# nombra (SCORM) para comprobar que queda detrás.
+TABS_DESORDENADA = [
+    tab("home", "Página de Inicio", position=1),
+    tab("search", "Búsqueda con IgniteAI", position=2),
+    tab("announcements", "Anuncios", position=3),
+    tab("assignments", "Tareas", position=4),
+    tab("modules", "Módulos", position=5),
+    tab("context_external_tool_6", "SCORM", position=6),
+    tab("context_external_tool_38", "Chat", position=7),
+    tab("settings", "Configuraciones", position=8),
+]
+
+
+# La navegación REAL del aula 70977 (DRE-41929-000000), leída de Canvas. Los
+# casos de 8 ítems no bastan para el cálculo de destinos: con pocos ítems el
+# atajo ingenuo (mandar a cada uno su índice final) coincide por casualidad
+# con el cálculo correcto, y el test que debía proteger eso pasaba en falso.
+TABS_70977 = [
+    tab("home", "Página de Inicio", position=1),
+    tab("search", "Búsqueda con IgniteAI", position=2),
+    tab("announcements", "Anuncios", unused=True, position=3),
+    tab("context_external_tool_38", "Chat", position=4),
+    tab("discussions", "Foros de discusión", position=5),
+    tab("assignments", "Tareas", position=6),
+    tab("grades", "Calificaciones", position=7),
+    tab("people", "Personas", position=8),
+    tab("modules", "Módulos", position=9),
+    tab("context_external_tool_2593", "Bancos de ítems", position=10),
+    tab("context_external_tool_2721", "Analíticas del curso", position=11),
+    tab("context_external_tool_2948", "Lucid (pizarra)", position=12),
+    tab("context_external_tool_3036", "Microsoft Education", position=13),
+    tab("quizzes", "Evaluaciones", position=14),
+    tab("pages", "Páginas", hidden=True, position=15),
+    tab("files", "Archivos", hidden=True, position=16),
+    tab("context_external_tool_6", "SCORM", hidden=True, position=17),
+    tab("outcomes", "Competencias", hidden=True, position=18),
+    tab("syllabus", "Programa del curso", hidden=True, position=19),
+    tab("collaborations", "Colaboraciones", hidden=True, position=20),
+    tab("context_external_tool_160", "Office 365", hidden=True, position=21),
+    tab("settings", "Configuraciones", position=22),
+]
+
+
+class TestOrdenObjetivo(unittest.TestCase):
+    def test_los_nombrados_van_en_el_orden_de_la_lista(self):
+        items = inv.leer_navegacion(ClienteOrden({1: TABS_DESORDENADA}), 1)
+        objetivo = [i.etiqueta for i in inv.orden_objetivo(items)]
+        # Chat sube al 2.º y Búsqueda baja, que es el orden que pidió el área.
+        self.assertEqual(objetivo[:5], ["Página de Inicio", "Chat", "Anuncios",
+                                        "Tareas", "Módulos"])
+
+    def test_los_no_nombrados_quedan_detras_conservando_su_orden(self):
+        # SCORM no está en ORDEN_CANONICO: va al final, no se pierde ni se
+        # coloca alfabéticamente.
+        items = inv.leer_navegacion(ClienteOrden({1: TABS_DESORDENADA}), 1)
+        objetivo = [i.etiqueta for i in inv.orden_objetivo(items)]
+        self.assertEqual(objetivo[-2:], ["SCORM", "Configuraciones"])
+
+    def test_no_pierde_ni_duplica_items(self):
+        items = inv.leer_navegacion(ClienteOrden({1: TABS_DESORDENADA}), 1)
+        objetivo = inv.orden_objetivo(items)
+        self.assertEqual(sorted(i.tab_id for i in objetivo),
+                         sorted(i.tab_id for i in items))
+
+    def test_scorm_no_esta_en_la_lista_canonica(self):
+        # Decisión del área: SCORM se queda al final, con los no nombrados.
+        nombres = {inv.normalizar_titulo(c) for c in inv.ORDEN_CANONICO}
+        self.assertNotIn(inv.normalizar_titulo("SCORM"), nombres)
+
+    def test_igniteai_va_en_la_posicion_13(self):
+        # Canvas SÍ la deja mover (comprobado); el área la quiere en la 13.
+        self.assertEqual(inv.ORDEN_CANONICO[12], "Búsqueda con IgniteAI")
+        self.assertEqual(inv.ORDEN_CANONICO[1], "Chat")
+
+
+class TestMovimientosParaOrdenar(unittest.TestCase):
+    def test_un_aula_ya_ordenada_no_genera_escrituras(self):
+        client = ClienteOrden({1: TABS_DESORDENADA})
+        items = inv.leer_navegacion(client, 1)
+        ordenados = inv.orden_objetivo(items)
+        self.assertEqual(inv.movimientos_para_ordenar(ordenados), [])
+
+    def test_los_no_administrables_no_generan_movimiento(self):
+        items = inv.leer_navegacion(ClienteOrden({1: TABS_DESORDENADA}), 1)
+        movidos = {i.tab_id for i, _ in inv.movimientos_para_ordenar(items)}
+        self.assertNotIn("home", movidos)
+        self.assertNotIn("settings", movidos)
+
+    def test_aplicar_los_movimientos_deja_el_orden_pedido(self):
+        # La prueba de fondo: se aplican los PUT sobre un cliente que
+        # DESPLAZA como Canvas, y el resultado tiene que ser el objetivo.
+        client = ClienteOrden({1: [dict(t) for t in TABS_DESORDENADA]})
+        items = inv.leer_navegacion(client, 1)
+        esperado = [i.etiqueta for i in inv.orden_objetivo(items)]
+
+        for item, destino in inv.movimientos_para_ordenar(items):
+            client.request("PUT", f"courses/1/tabs/{item.tab_id}",
+                           data={"position": destino})
+
+        self.assertEqual(client.orden(1), esperado)
+
+    def test_los_destinos_no_son_los_indices_de_la_lista(self):
+        # Como `position` INSERTA y desplaza, los destinos que hay que mandar
+        # no son "la posición final de cada ítem": se calculan sobre el estado
+        # que va dejando cada movimiento. En el aula real 70977, Competencias
+        # acaba 17.ª pero hay que pedirla en la 17 cuando ya se movieron once
+        # ítems por encima — y varios ítems no generan movimiento ninguno.
+        # Si alguien "simplifica" a enumerate(objetivo), este test cae.
+        items = inv.leer_navegacion(ClienteOrden({1: TABS_70977}), 1)
+        movimientos = inv.movimientos_para_ordenar(items)
+
+        objetivo = [i for i in inv.orden_objetivo(items) if i.administrable]
+        indices = {i.tab_id: n for n, i in enumerate(objetivo, start=1)}
+        self.assertNotEqual([(i.tab_id, d) for i, d in movimientos],
+                            [(i.tab_id, indices[i.tab_id]) for i, _ in movimientos])
+
+    def test_aplicar_los_movimientos_deja_el_orden_pedido_en_un_aula_real(self):
+        # La comprobación de fondo sobre la navegación real de 70977 (22
+        # ítems): aplicar los PUT sobre un cliente que desplaza como Canvas
+        # tiene que reproducir exactamente el orden canónico.
+        client = ClienteOrden({1: [dict(t) for t in TABS_70977]})
+        items = inv.leer_navegacion(client, 1)
+        esperado = [i.etiqueta for i in inv.orden_objetivo(items)]
+
+        for item, destino in inv.movimientos_para_ordenar(items):
+            client.request("PUT", f"courses/1/tabs/{item.tab_id}",
+                           data={"position": destino})
+
+        self.assertEqual(client.orden(1), esperado)
+        self.assertEqual(client.orden(1)[:4],
+                         ["Página de Inicio", "Chat", "Anuncios",
+                          "Microsoft Education"])
+        # SCORM no está en la lista: queda detrás de los nombrados.
+        self.assertEqual(client.orden(1)[-2:], ["SCORM", "Configuraciones"])
+
+
+class TestOrdenarNavegacion(unittest.TestCase):
+    def test_deja_el_aula_en_el_orden_canonico(self):
+        client = ClienteOrden({1: [dict(t) for t in TABS_DESORDENADA]})
+        fila = inv.ordenar_navegacion(client, aula(1), simular=False)
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+        self.assertEqual(client.orden(1)[:3],
+                         ["Página de Inicio", "Chat", "Anuncios"])
+        self.assertEqual(fila["movimientos"], len(client.puts))
+
+    def test_la_simulacion_lee_pero_no_escribe(self):
+        client = ClienteOrden({1: [dict(t) for t in TABS_DESORDENADA]})
+        fila = inv.ordenar_navegacion(client, aula(1), simular=True)
+        self.assertEqual(client.puts, [], "una simulación no debe escribir")
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+        self.assertGreater(fila["movimientos"], 0)
+
+    def test_un_aula_ya_ordenada_no_se_toca(self):
+        client = ClienteOrden({1: [dict(t) for t in TABS_DESORDENADA]})
+        inv.ordenar_navegacion(client, aula(1), simular=False)
+        client.puts.clear()
+        fila = inv.ordenar_navegacion(client, aula(1), simular=False)
+        self.assertEqual(client.puts, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_YA_ORDENADA)
+
+    def test_no_toca_la_visibilidad(self):
+        # Reordenar y decidir qué se ve son cosas distintas: ningún PUT del
+        # reordenamiento puede llevar `hidden`.
+        client = ClienteOrden({1: [dict(t) for t in TABS_DESORDENADA]})
+        inv.ordenar_navegacion(client, aula(1), simular=False)
+        self.assertTrue(client.puts)
+        for _, _, datos in client.puts:
+            self.assertNotIn("hidden", datos)
+
+    def test_el_informe_dice_cuales_no_estaban_nombrados(self):
+        fila = inv.ordenar_navegacion(
+            ClienteOrden({1: [dict(t) for t in TABS_DESORDENADA]}), aula(1),
+            simular=True)
+        self.assertIn("SCORM", fila["no_nombrados"])
+
+    def test_un_get_fallido_se_reporta(self):
+        client = ClienteOrden(rechaza_get=[1])
+        fila = inv.ordenar_navegacion(client, aula(1), simular=False)
+        self.assertEqual(client.puts, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("no se pudo leer", fila["detalle"])
+
+    def test_la_fila_lleva_todas_las_columnas(self):
+        fila = inv.ordenar_navegacion(
+            ClienteOrden({1: [dict(t) for t in TABS_DESORDENADA]}), aula(1),
+            simular=True)
+        self.assertEqual(set(fila), set(inv.COLUMNAS_ORDEN))
+
+    def test_un_fallo_no_detiene_el_lote(self):
+        client = ClienteOrden({n: [dict(t) for t in TABS_DESORDENADA]
+                               for n in (1, 2, 3)}, rechaza_get=[2])
+        filas, errores = inv._revisar_en_paralelo(
+            lambda a: inv.ordenar_navegacion(client, a, simular=False),
+            [aula(1), aula(2), aula(3)])
+        self.assertEqual(errores, [])
+        por_curso = {f["curso_id"]: f["resultado"] for f in filas}
+        self.assertEqual(por_curso[1], inv.RESULTADO_CAMBIADA)
+        self.assertEqual(por_curso[2], inv.RESULTADO_ERROR)
+        self.assertEqual(por_curso[3], inv.RESULTADO_CAMBIADA)
+
+
+class TestResumenOrden(unittest.TestCase):
+    def test_cuenta_aulas_y_movimientos(self):
+        filas = [
+            inv._fila_orden(aula(1), inv.RESULTADO_CAMBIADA, movimientos=4),
+            inv._fila_orden(aula(2), inv.RESULTADO_CAMBIADA, movimientos=2),
+            inv._fila_orden(aula(3), inv.RESULTADO_YA_ORDENADA),
+        ]
+        resumen = {f["indicador"]: f["valor"]
+                   for f in inv._resumen_orden(filas, simular=False, errores=0)}
+        self.assertEqual(resumen["Reordenadas"], 2)
+        self.assertEqual(resumen["Ya estaban en ese orden"], 1)
+        self.assertEqual(resumen["Movimientos (PUT) en total"], 6)
+
+
 if __name__ == "__main__":
     unittest.main()

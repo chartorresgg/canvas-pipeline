@@ -95,7 +95,7 @@ no tienen nada colgando (✔ = hecho):
          ✔ Anuncios recientes en la portada      ✏️ escribe en Canvas
        ✔ Navegación del curso
          ✔ Habilitar / deshabilitar ítems        ✏️ escribe en Canvas
-           Reordenar los ítems
+         ✔ Reordenar al orden canónico           ✏️ escribe en Canvas
        ✔ Herramientas del profesor: Validación de módulo
          ✔ Informe (nombre, grupo, publicación, URL)
          ✔ Renombrar la LTI / renombrar su grupo ✏️ escribe en Canvas
@@ -179,6 +179,13 @@ junto al código:
 
 Y el ítem se identifica por su NOMBRE, no por su id: el de las LTI lleva
 pegado el id de la instalación y cambia entre aulas.
+
+El ORDEN de los ítems se arregla aparte (ORDEN_CANONICO), y no toca la
+visibilidad aunque Canvas admita las dos cosas en el mismo PUT: qué se ve y
+en qué orden se ve son decisiones distintas. `position` INSERTA y desplaza
+al resto, así que los ítems se colocan de arriba abajo uno a uno en vez de
+mandarle a cada uno el número que ocupa en la lista. Los ítems que la lista
+no nombra —SCORM entre ellos— quedan detrás conservando su orden.
 
 Requisitos:
 - pip install requests pandas openpyxl colorama
@@ -2208,8 +2215,266 @@ def _resumen_navegacion(elegidos: Sequence[Tuple[str, str]], filas: Sequence[dic
     return resumen
 
 
+# ── Configuración del aula: orden de la navegación ───────────────────────
+#
+# ESCRIBE EN CANVAS. El mismo endpoint que habilitar/deshabilitar
+# (PUT courses/:id/tabs/:tab_id) pero mandando `position`.
+#
+# NO TOCA LA VISIBILIDAD, a propósito. Canvas admite `position` y `hidden` en
+# el mismo PUT —comprobado—, pero son dos decisiones distintas: qué se ve lo
+# resuelve habilitar/deshabilitar, y mezclarlas aquí haría que reordenar
+# cambiara en silencio lo que cada aula muestra.
+#
+# `position` INSERTA, NO ASIGNA. Al mover un ítem a la posición 4, todos los
+# de abajo corren un puesto (comprobado en el aula 76519: Módulos de la 13 a
+# la 4 desplazó a los demás sin dejar huecos). Por eso el orden NO se aplica
+# mandando a cada ítem el número que ocupa en la lista: se colocan de arriba
+# abajo, uno a uno, y cada uno se inserta sobre el estado que dejó el
+# anterior. Mandar los números de la lista de golpe dejaría el menú en un
+# orden que no es el pedido.
+#
+# Una posición fuera de rango se rechaza con
+# `400 {"error":"La ubicación de la pestaña no es válida"}`, así que los
+# destinos se calculan sobre los ítems QUE EL AULA TIENE y no sobre la
+# longitud de la lista: las aulas no traen todas los mismos ítems.
+
+# El orden canónico. Los ítems no nombrados aquí —SCORM entre ellos, por
+# decisión del área— conservan su orden relativo detrás de los nombrados.
+# Se comparan normalizados (ver `normalizar_titulo`), así que las tildes y
+# mayúsculas de cada instalación no importan.
+ORDEN_CANONICO = (
+    "Página de Inicio",
+    "Chat",
+    "Anuncios",
+    "Microsoft Education",
+    "Tareas",
+    "Evaluaciones",
+    "Foros de discusión",
+    "Calificaciones",
+    "Personas",
+    "Módulos",
+    "Páginas",
+    "Archivos",
+    "Búsqueda con IgniteAI",
+    "Bancos de ítems",
+    "Analíticas del curso",
+    "Lucid (pizarra)",
+    "Rúbricas",
+    "Competencias",
+    "Programa del curso",
+    "Colaboraciones",
+    "Office 365",
+)
+
+RESULTADO_YA_ORDENADA = "Ya estaba en ese orden"
+
+COLUMNAS_ORDEN = [
+    "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
+    "nombre_curso", "resultado", "movimientos", "orden_antes", "orden_despues",
+    "no_nombrados", "detalle", "url",
+]
+
+
+def orden_objetivo(items: Sequence[ItemNavegacion],
+                   canonico: Sequence[str] = ORDEN_CANONICO) -> List[ItemNavegacion]:
+    """Los ítems del aula en el orden canónico.
+
+    Los nombrados van primero y en el orden de la lista; los demás detrás,
+    conservando el orden relativo que ya tenían. Así una LTI que se instale
+    mañana no desaparece del menú ni obliga a tocar el código: simplemente
+    queda al final, que es donde el área decidió dejar también a SCORM.
+    """
+    por_nombre = {normalizar_titulo(c): i for i, c in enumerate(canonico)}
+
+    def clave(item_con_indice):
+        indice, item = item_con_indice
+        rango = por_nombre.get(normalizar_titulo(item.etiqueta))
+        # Los no nombrados van después (len(canonico)) y entre ellos se
+        # ordenan por la posición que ya ocupaban, no alfabéticamente.
+        return (len(canonico), indice) if rango is None else (rango, indice)
+
+    return [item for _, item in sorted(enumerate(items), key=clave)]
+
+
+def movimientos_para_ordenar(items: Sequence[ItemNavegacion],
+                             canonico: Sequence[str] = ORDEN_CANONICO
+                             ) -> List[Tuple[ItemNavegacion, int]]:
+    """Los PUT necesarios para dejar el aula en el orden canónico.
+
+    Se simula el desplazamiento que hace Canvas: se recorre el objetivo de
+    arriba abajo y, cuando un ítem no está donde toca, se anota su
+    movimiento y se reordena la lista en memoria igual que la reordenaría
+    Canvas. Los ítems que ya están en su sitio no generan escritura, que en
+    aulas ya ordenadas significa CERO llamadas.
+    """
+    objetivo = orden_objetivo(items, canonico)
+    actual = list(items)
+    movimientos: List[Tuple[ItemNavegacion, int]] = []
+
+    for destino, item in enumerate(objetivo):
+        # `home` y `settings` no se pueden administrar: Canvas responde 400.
+        if not item.administrable:
+            continue
+        actual_idx = next(i for i, x in enumerate(actual) if x.tab_id == item.tab_id)
+        if actual_idx == destino:
+            continue
+        actual.insert(destino, actual.pop(actual_idx))
+        # Canvas numera desde 1, la lista desde 0.
+        movimientos.append((item, destino + 1))
+
+    return movimientos
+
+
+def _fila_orden(aula: dict, resultado: str, movimientos: int = 0,
+                antes: str = "", despues: str = "", no_nombrados: str = "",
+                detalle: str = "") -> dict:
+    return {
+        "periodo_id": aula["periodo_id"], "periodo": aula["periodo"],
+        "curso_id": aula["curso_id"], "sis_id": aula["sis_id"],
+        "codigo_materia": aula["codigo_materia"], "nivel": aula["nivel"],
+        "nombre_curso": aula["nombre_curso"], "resultado": resultado,
+        "movimientos": movimientos, "orden_antes": antes,
+        "orden_despues": despues, "no_nombrados": no_nombrados,
+        "detalle": detalle, "url": aula["url"],
+    }
+
+
+def ordenar_navegacion(client: CanvasClient, aula: dict,
+                       simular: bool = True) -> dict:
+    """Deja la navegación de UN aula en el orden canónico. Devuelve su fila.
+
+    No lanza: un aula que no se pueda leer o que Canvas rechace es un
+    resultado que se reporta, no un motivo para tumbar el lote.
+    """
+    try:
+        items = leer_navegacion(client, aula["curso_id"])
+    except CanvasAPIError as e:
+        return _fila_orden(aula, RESULTADO_ERROR,
+                           detalle=f"no se pudo leer la navegación — {e.status_code or 'sin respuesta'}")
+    if not items:
+        return _fila_orden(aula, RESULTADO_ERROR, detalle="el aula no devolvió ítems")
+
+    antes = " > ".join(i.etiqueta for i in items)
+    objetivo = orden_objetivo(items)
+    despues = " > ".join(i.etiqueta for i in objetivo)
+    nombrados = {normalizar_titulo(c) for c in ORDEN_CANONICO}
+    # Los que la lista no nombra quedan al final; se dicen en el informe para
+    # que nadie tenga que deducir por qué están ahí.
+    no_nombrados = "; ".join(i.etiqueta for i in items
+                             if normalizar_titulo(i.etiqueta) not in nombrados
+                             and i.administrable)
+
+    movimientos = movimientos_para_ordenar(items)
+    if not movimientos:
+        return _fila_orden(aula, RESULTADO_YA_ORDENADA, 0, antes, antes, no_nombrados)
+    if simular:
+        return _fila_orden(aula, RESULTADO_SIMULADA, len(movimientos),
+                           antes, despues, no_nombrados)
+
+    for item, destino in movimientos:
+        ok, detalle = _put(client, f"courses/{aula['curso_id']}/tabs/{item.tab_id}",
+                           {"position": destino})
+        if not ok:
+            # Se para en el primer fallo: seguir moviendo sobre un orden que
+            # ya no es el previsto dejaría el menú peor que como estaba.
+            return _fila_orden(aula, RESULTADO_ERROR, len(movimientos), antes, despues,
+                               no_nombrados, f"«{item.etiqueta}» -> {destino}: {detalle}")
+
+    return _fila_orden(aula, RESULTADO_CAMBIADA, len(movimientos), antes, despues,
+                       no_nombrados)
+
+
+def ejecutar_orden(client: CanvasClient, inventario: Inventario) -> Optional[Path]:
+    """Aplica el orden canónico de navegación a las Aulas Máster elegidas."""
+    aulas = inventario.activas
+    if not aulas:
+        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
+        return None
+
+    titulo("↕️  Orden de la navegación — ESCRIBE EN CANVAS")
+    print(Fore.WHITE + "  Se deja el menú lateral en este orden:")
+    for numero, etiqueta in enumerate(ORDEN_CANONICO, start=1):
+        print(Fore.WHITE + f"   {numero:2}. {etiqueta}")
+    print(Fore.WHITE + "\n  Los ítems que no estén en la lista (SCORM, y cualquier LTI que se\n"
+                       "  instale después) quedan detrás, conservando su orden actual.")
+    print(Fore.CYAN + "  La visibilidad NO se toca: para eso están habilitar y deshabilitar.")
+
+    elegidas = _elegir_alcance(inventario, aulas)
+    if elegidas is None:
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    print(Fore.WHITE + f"\n  Aulas elegidas: {len(elegidas)}")
+    print(Fore.WHITE + "  Hay que leer la navegación de cada una para saber qué mover,\n"
+                       "  así que se visitan todas. Las que ya estén ordenadas no se tocan.")
+
+    simular = preguntar_modo()
+    if not simular and not confirmar(
+            f"\n¿Confirmas REORDENAR la navegación de {_n(len(elegidas), 'aula')}?"):
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    filas, errores = _revisar_en_paralelo(
+        lambda aula: ordenar_navegacion(client, aula, simular),
+        elegidas, descripcion="  Ordenando")
+
+    sufijo = "_simulado" if simular else ""
+    path = OUTPUT_DIR / f"navegacion_orden_{generate_timestamp()}{sufijo}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen", _resumen_orden(filas, simular, len(errores)),
+              ["indicador", "valor"])
+        _hoja(writer, "Resultado", filas, COLUMNAS_ORDEN)
+        _hoja(writer, "Fallidas",
+              [f for f in filas if f["resultado"] == RESULTADO_ERROR], COLUMNAS_ORDEN)
+        _hoja(writer, "Errores", errores, COLUMNAS_ERRORES)
+
+    cambiadas = [f for f in filas
+                 if f["resultado"] in (RESULTADO_CAMBIADA, RESULTADO_SIMULADA)]
+    ya_estaban = [f for f in filas if f["resultado"] == RESULTADO_YA_ORDENADA]
+    fallidas = [f for f in filas if f["resultado"] == RESULTADO_ERROR]
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    if simular:
+        print(Fore.CYAN + f"   🧪 SIMULACIÓN: se reordenarían {_n(len(cambiadas), 'aula')} "
+                          f"({sum(f['movimientos'] for f in cambiadas)} movimientos) · "
+                          f"{_n(len(ya_estaban), 'aula')} ya está(n) en orden. "
+                          "No se tocó nada en Canvas.")
+    else:
+        print(Fore.WHITE + f"   {_n(len(cambiadas), 'aula')} reordenada(s) · "
+                           f"{_n(len(ya_estaban), 'aula')} ya estaba(n) en orden")
+    if fallidas:
+        print(Fore.RED + f"   ⚠️  {_n(len(fallidas), 'aula')} falló (hoja 'Fallidas'). "
+                         "El reordenamiento se detiene en el primer fallo de cada aula.")
+    if errores:
+        print(Fore.RED + f"   ⚠️  {_n(len(errores), 'aula')} no se pudo procesar "
+                         "(hoja 'Errores').")
+    return path
+
+
+def _resumen_orden(filas: Sequence[dict], simular: bool, errores: int) -> List[dict]:
+    def _cuenta(resultado) -> int:
+        return sum(1 for f in filas if f["resultado"] == resultado)
+
+    cambiadas = [f for f in filas
+                 if f["resultado"] in (RESULTADO_CAMBIADA, RESULTADO_SIMULADA)]
+    return [
+        {"indicador": "Acción", "valor": "Reordenar la navegación"},
+        {"indicador": "Orden aplicado", "valor": " > ".join(ORDEN_CANONICO)},
+        {"indicador": "Modo", "valor": "Simulación (no se tocó Canvas)" if simular
+         else "Ejecución real"},
+        {"indicador": "Aulas revisadas", "valor": len(filas)},
+        {"indicador": "Reordenadas" if not simular else "Se reordenarían",
+         "valor": len(cambiadas)},
+        {"indicador": "Ya estaban en ese orden", "valor": _cuenta(RESULTADO_YA_ORDENADA)},
+        {"indicador": "Movimientos (PUT) en total",
+         "valor": sum(f["movimientos"] for f in cambiadas)},
+        {"indicador": "Rechazadas por Canvas", "valor": _cuenta(RESULTADO_ERROR)},
+        {"indicador": "No se pudieron procesar", "valor": errores},
+    ]
+
+
 def menu_navegacion(client: CanvasClient, sesion: "Sesion") -> None:
-    """Habilitar o deshabilitar ítems del menú lateral de las aulas."""
+    """Habilitar, deshabilitar y reordenar los ítems del menú lateral."""
     recorrer_menu("🧭 Navegación del curso", [
         Opcion("👁️  Habilitar ítems (hacerlos visibles)  ✏️ ESCRIBE EN CANVAS",
                lambda: _generar(lambda: ejecutar_navegacion(
@@ -2217,7 +2482,8 @@ def menu_navegacion(client: CanvasClient, sesion: "Sesion") -> None:
         Opcion("🚫 Deshabilitar ítems (ocultarlos)  ✏️ ESCRIBE EN CANVAS",
                lambda: _generar(lambda: ejecutar_navegacion(
                    client, sesion.datos(), ocultar=True))),
-        Opcion("↕️  Reordenar los ítems"),
+        Opcion("↕️  Reordenar los ítems al orden canónico  ✏️ ESCRIBE EN CANVAS",
+               lambda: _generar(lambda: ejecutar_orden(client, sesion.datos()))),
     ])
 
 
