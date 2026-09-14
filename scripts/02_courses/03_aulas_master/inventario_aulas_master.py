@@ -41,6 +41,18 @@ Y el código NO se puede repetir: cada materia tiene una sola semilla. Dos
 aulas activas con el mismo código significan que quien copie contenido a los
 NRC puede tomar la equivocada, y las dos se ven igual de válidas.
 
+MOVER UN AULA: SUBCUENTA Y PERIODO
+----------------------------------
+Son dos cosas distintas y se mueven por separado. El PERIODO es el `cuándo`
+(y su regla ya está arriba: el nivel del código manda). La SUBCUENTA es el
+`dónde vive`, y su destino NO se puede deducir del curso: depende del diseño
+instruccional de la materia —Tradicional, Escenarios, Unidades, Secuencial—,
+que no está en Canvas. Lo mantiene el área en un Excel que este script
+genera con los sis_id ya escritos (ver «Movimiento de Aulas Máster»), y el
+destino sale de cruzarlo con el nivel:
+
+    nivel (del código) + diseño (del archivo) -> Máster-Pregrados-Escenarios
+
 EL NIVEL VA EN DOS SITIOS Y TIENEN QUE COINCIDIR
 ------------------------------------------------
 El dígito que sigue al guion dice el nivel de la materia, y cada nivel tiene
@@ -81,11 +93,18 @@ no tienen nada colgando (✔ = hecho):
          ✔ Publicar / despublicar aulas          ✏️ escribe en Canvas
          ✔ SpeedGrader: filtro por grupo         ✏️ escribe en Canvas
          ✔ Anuncios recientes en la portada      ✏️ escribe en Canvas
+       ✔ Navegación del curso
+         ✔ Habilitar / deshabilitar ítems        ✏️ escribe en Canvas
+           Reordenar los ítems
        ✔ Herramientas del profesor: Validación de módulo
          ✔ Informe (nombre, grupo, publicación, URL)
          ✔ Renombrar la LTI / renombrar su grupo ✏️ escribe en Canvas
          ✔ Publicar / despublicar la LTI         ✏️ escribe en Canvas
          ✔ Crearla donde falte, o en cursos por ID ✏️ escribe en Canvas
+       ✔ Movimiento de Aulas Máster
+         ✔ Plantilla de diseño instruccional (genera el archivo)
+         ✔ Movimiento de Subcuentas              ✏️ escribe en Canvas
+         ✔ Movimiento de Periodo                 ✏️ escribe en Canvas
          Permisos
     📦 Contenidos                ¿qué recursos tiene cada aula?
        ✔ Simuladores (LTI PLEXIN)
@@ -143,10 +162,33 @@ Un aula donde esas páginas no existan sale con
 'paginas_esperadas_ausentes': ahí un "No tiene E-Book" no es concluyente y
 no debe leerse como tal.
 
+LA NAVEGACIÓN DEL CURSO
+----------------------
+Los ítems del menú lateral del aula (la pestaña "Navegación" de las
+Configuraciones). Se habilitan y deshabilitan con PUT a
+courses/:id/tabs/:tab_id, y hay tres cosas que Canvas hace y que no se
+adivinan leyendo la API — están comprobadas contra la instancia y anotadas
+junto al código:
+
+- al volver a mostrar un ítem, el campo `hidden` DESAPARECE en vez de volver
+  como `false`;
+- `unused` no es un ítem deshabilitado sino una sección VACÍA, no se puede
+  escribir, y por eso habilitarla se reporta como «sin efecto» en vez de
+  como un cambio que no ocurrió;
+- `home` y `settings` no se pueden administrar: Canvas responde 400.
+
+Y el ítem se identifica por su NOMBRE, no por su id: el de las LTI lleva
+pegado el id de la instalación y cambia entre aulas.
+
 Requisitos:
 - pip install requests pandas openpyxl colorama
 - Variable de entorno ACCESS_TOKEN configurada
 """
+
+# Las anotaciones se evalúan de forma diferida. Sin esto, una función que
+# menciona en su firma una clase declarada más abajo (HerramientaLTI, que vive
+# junto a su herramienta y no arriba del todo) revienta al importar el módulo.
+from __future__ import annotations
 
 import os
 import re
@@ -170,7 +212,7 @@ from canvas_toolkit.cli import (
     a_fecha_local, confirmar, contar as _n, elegir_opcion,
     listar_cursos_por_termino, pedir_cursos_por_id, preguntar_modo, titulo,
 )
-from canvas_toolkit.io_utils import generate_timestamp, get_output_dir
+from canvas_toolkit.io_utils import backup_file, generate_timestamp, get_output_dir
 
 init(autoreset=True)
 
@@ -227,7 +269,7 @@ COLUMNAS = [
     "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia",
     "nivel", "nivel_coherente", "clasificacion", "es_aula_master",
     "nombre_curso", "codigo_curso", "estado", "blueprint", "estudiantes",
-    "docentes", "subcuenta", "creado", "inicio", "fin", "url",
+    "docentes", "subcuenta_id", "subcuenta", "creado", "inicio", "fin", "url",
 ]
 
 COLUMNAS_DUPLICADOS = ["codigo_materia", "cursos", "periodos", "sis_ids", "urls"]
@@ -354,6 +396,10 @@ def fila_de_curso(curso: dict, term_id: str, periodo: str) -> dict:
         "blueprint": _booleano(curso.get("blueprint")),
         "estudiantes": curso.get("total_students"),
         "docentes": _docentes(curso),
+        # El ID va aparte del nombre porque son para cosas distintas: el
+        # nombre se lee, el ID es lo único que sirve para MOVER el aula
+        # (course[account_id]) y para saber si ya está donde debería.
+        "subcuenta_id": curso.get("account_id"),
         "subcuenta": str(curso.get("account_name") or "").strip(),
         "creado": _fecha(curso.get("created_at")),
         "inicio": _fecha(curso.get("start_at")),
@@ -1794,6 +1840,387 @@ def pedir_limite_anuncios() -> Optional[int]:
                          f"a {LIMITE_ANUNCIOS_MAX}.")
 
 
+# ── Configuración del aula: navegación del curso ─────────────────────────
+#
+# ESCRIBE EN CANVAS. La pestaña "Navegación" de las Configuraciones del curso:
+# los ítems que el estudiante ve en el menú lateral del aula. Se habilitan y
+# deshabilitan con PUT a courses/:id/tabs/:tab_id.
+#
+# TRES COSAS QUE CANVAS HACE Y QUE NO SE ADIVINAN (comprobadas contra la
+# instancia, aula 76519):
+#
+# 1. Al ocultar, Canvas devuelve `hidden: true`. Al volver a mostrar, la clave
+#    DESAPARECE en vez de volver como `false`. Por eso la lectura es
+#    `bool(tab.get("hidden"))` y no una comparación con False: un aula visible
+#    y otra que se acaba de mostrar traen el campo distinto y están igual.
+#
+# 2. `unused: true` NO es un ítem deshabilitado: es Canvas diciendo que esa
+#    sección está VACÍA (Anuncios sin anuncios, Competencias sin competencias).
+#    No se escribe. El PUT devuelve 200 y el ítem se queda como estaba —
+#    probado—, así que habilitarlo se reporta como SIN EFECTO y no como
+#    "cambiado": un 200 que no cambia nada, contado como éxito, es exactamente
+#    el falso "sí" que el resto del script evita.
+#
+# 3. `home` y `settings` no se pueden tocar: Canvas responde
+#    `400 {"error":"No se puede administrar home"}`. Se filtran antes de
+#    elegir, para no gastar 1237 llamadas en una negativa segura.
+#
+# EL ÍTEM SE IDENTIFICA POR SU NOMBRE, NO POR SU ID. Los ítems internos
+# mantienen el id en todas las aulas (`files`, `quizzes`...), pero los de las
+# LTI lo llevan pegado al id de la instalación: "Office 365" es
+# `context_external_tool_160` en unas aulas y `context_external_tool_45` en
+# otras. Buscar por id daría "no lo tiene" en la mitad de ellas. El id se
+# guarda igual y sirve de respaldo, mismo criterio que `es_plexin`: ninguno de
+# los dos identificadores es fiable por sí solo.
+
+TABS_NO_ADMINISTRABLES = ("home", "settings")
+
+ESTADO_VISIBLE = "Visible"
+ESTADO_OCULTO = "Oculto"
+ESTADO_VACIO = "Sin usar (sección vacía)"
+
+RESULTADO_SIN_EFECTO = "Sin efecto: la sección está vacía"
+RESULTADO_NO_ESTA = "El aula no tiene ese ítem"
+
+COLUMNAS_NAVEGACION = [
+    "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
+    "nombre_curso", "item", "tab_id", "estado_antes", "estado_despues",
+    "resultado", "detalle", "url",
+]
+
+
+@dataclass(frozen=True)
+class ItemNavegacion:
+    """Un ítem del menú lateral del aula, tal como lo devuelve Canvas."""
+    tab_id: str
+    etiqueta: str
+    oculto: bool = False
+    vacio: bool = False
+    posicion: Optional[int] = None
+
+    @property
+    def administrable(self) -> bool:
+        return self.tab_id not in TABS_NO_ADMINISTRABLES
+
+    @property
+    def estado(self) -> str:
+        """Los tres estados van por separado a propósito: 'oculto' es una
+        decisión de alguien y 'vacío' es una consecuencia del contenido, y se
+        arreglan de maneras distintas."""
+        if self.vacio:
+            return ESTADO_VACIO
+        return ESTADO_OCULTO if self.oculto else ESTADO_VISIBLE
+
+
+def leer_navegacion(client: CanvasClient, course_id: Any) -> List[ItemNavegacion]:
+    """Los ítems de navegación de un aula, en el orden en que se muestran."""
+    tabs = client.get(f"courses/{course_id}/tabs",
+                      operation=f"Navegación del curso {course_id}") or []
+    return [ItemNavegacion(tab_id=str(t.get("id") or "").strip(),
+                           etiqueta=str(t.get("label") or "").strip(),
+                           # `hidden` desaparece cuando el ítem es visible, así
+                           # que se lee por presencia y no comparando con False.
+                           oculto=bool(t.get("hidden")),
+                           vacio=bool(t.get("unused")),
+                           posicion=t.get("position"))
+            for t in tabs]
+
+
+def buscar_item(items: Sequence[ItemNavegacion], etiqueta: str,
+                tab_id: str = "") -> Optional[ItemNavegacion]:
+    """El ítem que corresponde a `etiqueta` en un aula concreta.
+
+    Por NOMBRE primero y por id como respaldo: el id de los ítems de LTI
+    cambia entre aulas (ver la nota de arriba), así que emparejar por id
+    perdería el ítem justo en las aulas donde está instalado con otro número.
+    El nombre se compara normalizado porque Canvas lo devuelve con las tildes
+    y mayúsculas que tenga puesta la instalación.
+    """
+    buscada = normalizar_titulo(etiqueta)
+    for item in items:
+        if normalizar_titulo(item.etiqueta) == buscada:
+            return item
+    if tab_id:
+        for item in items:
+            if item.tab_id == tab_id:
+                return item
+    return None
+
+
+def _fila_navegacion(aula: dict, item: str, resultado: str, tab_id: str = "",
+                     antes: str = "", despues: str = "", detalle: str = "") -> dict:
+    return {
+        "periodo_id": aula["periodo_id"], "periodo": aula["periodo"],
+        "curso_id": aula["curso_id"], "sis_id": aula["sis_id"],
+        "codigo_materia": aula["codigo_materia"], "nivel": aula["nivel"],
+        "nombre_curso": aula["nombre_curso"], "item": item, "tab_id": tab_id,
+        "estado_antes": antes, "estado_despues": despues,
+        "resultado": resultado, "detalle": detalle, "url": aula["url"],
+    }
+
+
+def cambiar_navegacion(client: CanvasClient, aula: dict, etiqueta: str,
+                       ocultar: bool, tab_id: str = "",
+                       simular: bool = True) -> dict:
+    """Habilita o deshabilita UN ítem en UN aula. Devuelve su fila.
+
+    No lanza: el aula que no tiene el ítem, o cuya sección está vacía, son
+    resultados que hay que reportar por aula y no motivos para tumbar el lote.
+    """
+    objetivo = ESTADO_OCULTO if ocultar else ESTADO_VISIBLE
+    try:
+        items = leer_navegacion(client, aula["curso_id"])
+    except CanvasAPIError as e:
+        return _fila_navegacion(aula, etiqueta, RESULTADO_ERROR,
+                                detalle=f"no se pudo leer la navegación — {e.status_code or 'sin respuesta'}")
+
+    item = buscar_item(items, etiqueta, tab_id)
+    if item is None:
+        # Que el aula no lo tenga no es un fallo: "Office 365" solo está
+        # instalado en parte de las aulas, y eso es información del informe.
+        return _fila_navegacion(aula, etiqueta, RESULTADO_NO_ESTA)
+
+    antes = item.estado
+
+    if not item.administrable:
+        return _fila_navegacion(aula, etiqueta, RESULTADO_ERROR, item.tab_id, antes,
+                                antes, "Canvas no permite administrar este ítem")
+
+    # Una sección vacía ya está invisible para el estudiante: deshabilitarla no
+    # cambia nada, y habilitarla tampoco la hace aparecer. Canvas contesta 200
+    # en los dos casos, así que el "no pasó nada" hay que decirlo aquí.
+    if item.vacio:
+        return _fila_navegacion(
+            aula, etiqueta, RESULTADO_SIN_EFECTO, item.tab_id, antes, antes,
+            "Canvas la oculta por estar vacía; reaparecerá sola cuando tenga contenido")
+
+    if item.oculto == ocultar:
+        return _fila_navegacion(aula, etiqueta, RESULTADO_SIN_CAMBIO, item.tab_id,
+                                antes, antes)
+    if simular:
+        return _fila_navegacion(aula, etiqueta, RESULTADO_SIMULADA, item.tab_id,
+                                antes, objetivo)
+
+    ok, detalle = _put(client, f"courses/{aula['curso_id']}/tabs/{item.tab_id}",
+                       {"hidden": "true" if ocultar else "false"})
+    return _fila_navegacion(aula, etiqueta,
+                            RESULTADO_CAMBIADA if ok else RESULTADO_ERROR,
+                            item.tab_id, antes, objetivo if ok else antes, detalle)
+
+
+def catalogo_navegacion(client: CanvasClient, aulas: Sequence[dict]
+                        ) -> Tuple[List[ItemNavegacion], Optional[dict]]:
+    """Los ítems que se pueden elegir, leídos de UN aula de muestra.
+
+    Una llamada en vez de 1237: el catálogo es casi idéntico en todas (21 de
+    los 23 ítems vistos coinciden en toda la muestra). Lo que NO sale aquí son
+    los ítems que solo tienen algunas aulas —"Office 365" está en unas
+    pocas—, y por eso el menú deja además escribir un nombre a mano.
+    """
+    for aula in aulas:
+        try:
+            items = leer_navegacion(client, aula["curso_id"])
+        except CanvasAPIError:
+            continue  # aula sin permisos: se prueba con la siguiente
+        if items:
+            return items, aula
+    return [], None
+
+
+def elegir_items(items: Sequence[ItemNavegacion]) -> List[Tuple[str, str]]:
+    """Los ítems sobre los que actuar, como (etiqueta, tab_id).
+
+    Se admiten varios ("3,7") porque la pregunta real casi nunca es por uno
+    solo, y un nombre escrito a mano para los ítems que el aula de muestra no
+    tenga.
+    """
+    administrables = [i for i in items if i.administrable]
+    print(Fore.CYAN + "\n  Ítems de la navegación del aula de muestra:")
+    for numero, item in enumerate(administrables, start=1):
+        color = {ESTADO_OCULTO: Fore.YELLOW, ESTADO_VACIO: Fore.WHITE}.get(
+            item.estado, Fore.GREEN)
+        print(color + f"   {numero:2}. {item.etiqueta:<28} {item.estado}")
+    for item in items:
+        if not item.administrable:
+            print(Fore.WHITE + Style.DIM + f"       {item.etiqueta:<28} "
+                                           "(Canvas no permite administrarlo)")
+
+    print(Fore.WHITE + "\n  Escribe los números separados por coma (p. ej. 3,7), o el")
+    print(Fore.WHITE + "  nombre exacto si el ítem no está en esta lista. ENTER cancela.")
+    respuesta = input(Fore.YELLOW + "\nÍtems: " + Style.RESET_ALL).strip()
+    if not respuesta:
+        return []
+
+    elegidos: List[Tuple[str, str]] = []
+    for trozo in (t.strip() for t in respuesta.split(",") if t.strip()):
+        if trozo.isdigit() and 1 <= int(trozo) <= len(administrables):
+            item = administrables[int(trozo) - 1]
+            elegidos.append((item.etiqueta, item.tab_id))
+            continue
+        item = buscar_item(items, trozo)
+        if item and not item.administrable:
+            print(Fore.RED + f"  «{item.etiqueta}»: Canvas no permite administrarlo. Se omite.")
+            continue
+        # Un nombre que no está en la muestra se acepta igual: puede existir en
+        # otras aulas, y es justo para eso que se puede escribir a mano.
+        elegidos.append((item.etiqueta if item else trozo, item.tab_id if item else ""))
+
+    # Sin duplicados y en el orden en que se escribieron: elegir "3,3" no debe
+    # aplicar dos veces la misma escritura sobre las mismas aulas.
+    unicos: List[Tuple[str, str]] = []
+    for elegido in elegidos:
+        if elegido not in unicos:
+            unicos.append(elegido)
+    return unicos
+
+
+def ejecutar_navegacion(client: CanvasClient, inventario: Inventario,
+                        ocultar: bool) -> Optional[Path]:
+    """Habilita o deshabilita ítems de navegación en las Aulas Máster elegidas."""
+    verbo = "deshabilitar" if ocultar else "habilitar"
+    aulas = inventario.activas
+    if not aulas:
+        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
+        return None
+
+    titulo(f"🧭 Navegación: {verbo} ítems — ESCRIBE EN CANVAS")
+
+    elegidas = _elegir_alcance(inventario, aulas)
+    if elegidas is None:
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    print(Fore.WHITE + "\n  Leyendo los ítems de un aula de muestra…")
+    items, muestra = catalogo_navegacion(client, elegidas)
+    if not items:
+        print(Fore.RED + "  No se pudo leer la navegación de ninguna aula.")
+        return None
+    print(Fore.WHITE + f"  Muestra: {muestra['sis_id']} — {muestra['nombre_curso']}")
+
+    elegidos = elegir_items(items)
+    if not elegidos:
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    print(Fore.CYAN + Style.BRIGHT + f"\n  Se van a {verbo}: "
+                                     + ", ".join(f"«{e}»" for e, _ in elegidos))
+    print(Fore.WHITE + f"  Sobre {_n(len(elegidas), 'aula')} · "
+                       f"{_n(len(elegidas) * len(elegidos), 'escritura')} como máximo")
+    print(Fore.WHITE + "  Hay que leer la navegación de cada aula para saber cuáles hay\n"
+                       "  que tocar, así que se visitan todas.")
+
+    if not ocultar:
+        vacios = [e for e, tid in elegidos
+                  if (i := buscar_item(items, e, tid)) is not None and i.vacio]
+        if vacios:
+            print(Fore.YELLOW + f"\n  ⚠️  {', '.join(vacios)}: Canvas los oculta por estar "
+                                "VACÍOS.\n     Habilitarlos no los hará visibles — "
+                                "reaparecen solos cuando tengan\n     contenido. Salen en el "
+                                "informe como «sin efecto».")
+
+    simular = preguntar_modo()
+    if not simular and not confirmar(
+            f"\n¿Confirmas {verbo.upper()} {_n(len(elegidos), 'ítem')} en "
+            f"{_n(len(elegidas), 'aula')}?"):
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    filas: List[dict] = []
+    errores: List[dict] = []
+    for etiqueta, tab_id in elegidos:
+        parciales, fallos = _revisar_en_paralelo(
+            lambda aula, e=etiqueta, t=tab_id: cambiar_navegacion(
+                client, aula, e, ocultar, t, simular),
+            elegidas, descripcion=f"  {etiqueta[:18]}")
+        filas.extend(parciales)
+        errores.extend(fallos)
+
+    sufijo = "_simulado" if simular else ""
+    path = OUTPUT_DIR / f"navegacion_{verbo}_{generate_timestamp()}{sufijo}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen",
+              _resumen_navegacion(elegidos, filas, ocultar, simular, len(errores)),
+              ["indicador", "valor"])
+        _hoja(writer, "Resultado", filas, COLUMNAS_NAVEGACION)
+        _hoja(writer, "Sin_Efecto",
+              [f for f in filas if f["resultado"] == RESULTADO_SIN_EFECTO],
+              COLUMNAS_NAVEGACION)
+        _hoja(writer, "No_Lo_Tienen",
+              [f for f in filas if f["resultado"] == RESULTADO_NO_ESTA],
+              COLUMNAS_NAVEGACION)
+        _hoja(writer, "Fallidas",
+              [f for f in filas if f["resultado"] == RESULTADO_ERROR], COLUMNAS_NAVEGACION)
+        _hoja(writer, "Errores", errores, COLUMNAS_ERRORES)
+
+    cambiadas = [f for f in filas
+                 if f["resultado"] in (RESULTADO_CAMBIADA, RESULTADO_SIMULADA)]
+    sin_efecto = [f for f in filas if f["resultado"] == RESULTADO_SIN_EFECTO]
+    no_lo_tienen = [f for f in filas if f["resultado"] == RESULTADO_NO_ESTA]
+    fallidas = [f for f in filas if f["resultado"] == RESULTADO_ERROR]
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    if simular:
+        print(Fore.CYAN + f"   🧪 SIMULACIÓN: cambiarían {_n(len(cambiadas), 'ítem')}. "
+                          "No se tocó nada en Canvas.")
+    else:
+        print(Fore.WHITE + f"   {_n(len(cambiadas), 'ítem')} {verbo[:-1]}ado(s) · "
+                           f"{_n(len(filas) - len(cambiadas), 'sin cambio')}")
+    if sin_efecto:
+        print(Fore.YELLOW + f"   ⚠️  {_n(len(sin_efecto), 'caso')} sin efecto: la sección está "
+                            "vacía (hoja 'Sin_Efecto').")
+    if no_lo_tienen:
+        print(Fore.WHITE + f"   ℹ️  {_n(len(no_lo_tienen), 'aula')} no tiene(n) ese ítem "
+                           "(hoja 'No_Lo_Tienen').")
+    if fallidas:
+        print(Fore.RED + f"   ⚠️  {_n(len(fallidas), 'caso')} falló (hoja 'Fallidas').")
+    if errores:
+        print(Fore.RED + f"   ⚠️  {_n(len(errores), 'aula')} no se pudo procesar "
+                         "(hoja 'Errores').")
+    return path
+
+
+def _resumen_navegacion(elegidos: Sequence[Tuple[str, str]], filas: Sequence[dict],
+                        ocultar: bool, simular: bool, errores: int) -> List[dict]:
+    def _cuenta(resultado) -> int:
+        return sum(1 for f in filas if f["resultado"] == resultado)
+
+    resumen = [
+        {"indicador": "Acción", "valor": "Deshabilitar" if ocultar else "Habilitar"},
+        {"indicador": "Ítems", "valor": ", ".join(e for e, _ in elegidos)},
+        {"indicador": "Modo", "valor": "Simulación (no se tocó Canvas)" if simular
+         else "Ejecución real"},
+        {"indicador": "Casos revisados (ítem × aula)", "valor": len(filas)},
+        {"indicador": "Cambiados" if not simular else "Cambiarían",
+         "valor": _cuenta(RESULTADO_SIMULADA if simular else RESULTADO_CAMBIADA)},
+        {"indicador": "Ya estaban así", "valor": _cuenta(RESULTADO_SIN_CAMBIO)},
+        {"indicador": "Sin efecto (sección vacía)", "valor": _cuenta(RESULTADO_SIN_EFECTO)},
+        {"indicador": "Aulas que no tienen el ítem", "valor": _cuenta(RESULTADO_NO_ESTA)},
+        {"indicador": "Rechazados por Canvas", "valor": _cuenta(RESULTADO_ERROR)},
+        {"indicador": "No se pudieron procesar", "valor": errores},
+    ]
+    for etiqueta, _ in elegidos:
+        del_item = [f for f in filas if f["item"] == etiqueta]
+        resumen.append({
+            "indicador": f"«{etiqueta}» — cambiados",
+            "valor": sum(1 for f in del_item if f["resultado"] in
+                         (RESULTADO_CAMBIADA, RESULTADO_SIMULADA)),
+        })
+    return resumen
+
+
+def menu_navegacion(client: CanvasClient, sesion: "Sesion") -> None:
+    """Habilitar o deshabilitar ítems del menú lateral de las aulas."""
+    recorrer_menu("🧭 Navegación del curso", [
+        Opcion("👁️  Habilitar ítems (hacerlos visibles)  ✏️ ESCRIBE EN CANVAS",
+               lambda: _generar(lambda: ejecutar_navegacion(
+                   client, sesion.datos(), ocultar=False))),
+        Opcion("🚫 Deshabilitar ítems (ocultarlos)  ✏️ ESCRIBE EN CANVAS",
+               lambda: _generar(lambda: ejecutar_navegacion(
+                   client, sesion.datos(), ocultar=True))),
+        Opcion("↕️  Reordenar los ítems"),
+    ])
+
+
 def aulas_para_lti(inventario: Inventario, solo_sin_lti: bool = False,
                    client: Optional[CanvasClient] = None,
                    herramienta: Optional[HerramientaLTI] = None) -> Optional[List[dict]]:
@@ -2343,6 +2770,612 @@ def _resumen_accion_lti(accion: str, herramienta: HerramientaLTI,
     ]
 
 
+# ── Movimiento de aulas: subcuenta y periodo ─────────────────────────────
+#
+# ESCRIBE EN CANVAS. Las dos operaciones son el mismo PUT a courses/:id
+# —`course[account_id]` mueve de subcuenta, `course[term_id]` de periodo—,
+# pero se ofrecen por separado porque responden a preguntas distintas y se
+# equivocan de formas distintas.
+#
+# DE DÓNDE SALE EL DESTINO
+# ------------------------
+# No se elige a mano. La subcuenta destino se DEDUCE de dos datos:
+#
+#     nivel (del código SIS)  +  diseño instruccional (del archivo del área)
+#                          ↓
+#            Máster-Pregrados-Escenarios   (subcuenta 319)
+#
+# El nivel ya lo calcula `nivel_de()`. El diseño instruccional NO está en
+# Canvas ni se puede deducir del curso: lo mantiene el área en
+# data/03_aulas_master/diseno_instruccional_aulas_master.xlsx, que este
+# script genera con los sis_id ya escritos para que solo haya que rellenar
+# una columna.
+#
+# Que el destino se deduzca y no se escoja es lo que hace repetible el lote:
+# dos corridas sobre el mismo archivo mandan las mismas aulas al mismo sitio,
+# y un destino equivocado se corrige en el archivo, no en la cabeza de quien
+# ejecuta.
+#
+# EL PERIODO, EN CAMBIO, NO NECESITA ARCHIVO
+# ------------------------------------------
+# Su regla es cerrada y ya vive en el script: el dígito del código dice el
+# nivel, y cada nivel tiene su periodo (NIVEL_POR_PERIODO). Mover de periodo
+# es, literalmente, reparar las aulas que `en_periodo_equivocado` ya reporta.
+#
+# POR QUÉ AVISA Y NO BLOQUEA
+# --------------------------
+# Un movimiento de subcuenta puede dejar un aula en el periodo que no le
+# corresponde (o ya estarlo antes). Se avisa con el número delante y se anota
+# en el informe, pero no se impide: son dos defectos independientes y quien
+# ordena el lote puede estar arreglándolos en dos pasadas.
+
+SUFIJO_SUBCUENTA = {"Pregrado": "Pregrados", "Posgrado": "Posgrados"}
+
+# Los cuatro diseños instruccionales. Son los que nombran las subcuentas
+# destino en Canvas (Máster-<nivel>-<diseño>), así que la lista y los
+# nombres de subcuenta tienen que moverse juntos.
+DISENOS = ("Tradicional", "Escenarios", "Unidades", "Secuencial")
+
+ARCHIVO_DISENOS = "diseno_instruccional_aulas_master.xlsx"
+HOJA_DISENOS = "Diseno"
+COLUMNA_SIS = "sis_id"
+COLUMNA_DISENO = "diseno_instruccional"
+
+MOVIMIENTO_SUBCUENTA = "subcuenta"
+MOVIMIENTO_PERIODO = "periodo"
+
+RESULTADO_SIN_DESTINO = "Sin destino resoluble"
+
+COLUMNAS_MOVIMIENTO = [
+    "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
+    "nombre_curso", "movimiento", "origen_id", "origen", "destino_id",
+    "destino", "resultado", "nivel_coherente_despues", "detalle", "url",
+]
+
+COLUMNAS_SIN_DESTINO = ["sis_id", "codigo_materia", "nivel", "nombre_curso",
+                        "motivo", "url"]
+
+
+def normalizar_diseno(valor: Any) -> str:
+    """El diseño instruccional escrito por el área, en su forma canónica.
+
+    Vacío si no se reconoce. Se comparan sin tildes ni mayúsculas porque el
+    archivo lo diligencian personas, pero NO se adivinan sinónimos: un
+    'Por Escenarios' o un 'Modelo 2022' se rechazan y salen en su hoja. Un
+    destino adivinado manda el aula a una subcuenta equivocada, y eso no se
+    nota hasta que alguien la busca donde ya no está.
+    """
+    normalizado = normalizar_titulo(valor)
+    for diseno in DISENOS:
+        if normalizar_titulo(diseno) == normalizado:
+            return diseno
+    return ""
+
+
+def nombre_subcuenta_destino(nivel: str, diseno: str) -> str:
+    """'Máster-Pregrados-Escenarios' a partir del nivel y el diseño.
+
+    Vacío si falta cualquiera de los dos: sin nivel legible (hay aulas como
+    MV-2324-000000) no hay destino que resolver.
+    """
+    sufijo = SUFIJO_SUBCUENTA.get(nivel)
+    if not sufijo or not diseno:
+        return ""
+    return f"Máster-{sufijo}-{diseno}"
+
+
+@dataclass(frozen=True)
+class Subcuenta:
+    """Una subcuenta de Canvas: su ID y su nombre."""
+    id: Any
+    nombre: str
+
+
+def listar_subcuentas(client: CanvasClient) -> List[Subcuenta]:
+    """El árbol completo de subcuentas bajo la cuenta raíz.
+
+    Una sola llamada paginada con recursive=true. Hace falta para traducir
+    el nombre de la subcuenta destino a su ID, que es lo único que acepta
+    `course[account_id]`.
+    """
+    cuentas = client.paginate(
+        f"accounts/{ACCOUNT_ID}/sub_accounts",
+        params={"recursive": "true", "per_page": 100},
+        operation="Listar subcuentas")
+    return [Subcuenta(id=c.get("id"), nombre=str(c.get("name") or "").strip())
+            for c in cuentas]
+
+
+def indexar_subcuentas(subcuentas: Sequence[Subcuenta]) -> Dict[str, Subcuenta]:
+    """Las subcuentas por nombre normalizado, para resolver destinos.
+
+    Se indexa normalizado porque el nombre que arma el script
+    ('Máster-Pregrados-Escenarios') tiene que emparejar con el que Canvas
+    devuelve, y entre ellos difieren las tildes según cómo se creó la cuenta.
+    """
+    return {normalizar_titulo(s.nombre): s for s in subcuentas}
+
+
+def leer_disenos(ruta: Path) -> Tuple[Dict[str, str], List[dict]]:
+    """El archivo del área: {sis_id -> diseño canónico}, y lo que se rechazó.
+
+    Las filas sin diligenciar NO son un error: el archivo trae las 1231 aulas
+    y el área lo llena por tandas. Solo se rechaza lo que tiene algo escrito
+    que no se reconoce.
+    """
+    df = pd.read_excel(ruta, sheet_name=HOJA_DISENOS)
+    faltantes = {COLUMNA_SIS, COLUMNA_DISENO} - set(df.columns)
+    if faltantes:
+        raise ValueError(
+            f"La hoja '{HOJA_DISENOS}' no tiene la columna "
+            f"{', '.join(sorted(faltantes))}. ¿Se renombró?")
+
+    disenos: Dict[str, str] = {}
+    rechazadas: List[dict] = []
+    for _, fila in df.iterrows():
+        sis = str(fila[COLUMNA_SIS] or "").strip()
+        crudo = str(fila[COLUMNA_DISENO] or "").strip()
+        if not sis or not crudo or crudo.lower() == "nan":
+            continue
+        diseno = normalizar_diseno(crudo)
+        if diseno:
+            disenos[sis] = diseno
+        else:
+            rechazadas.append({"sis_id": sis, "valor_escrito": crudo})
+    return disenos, rechazadas
+
+
+def ruta_disenos() -> Path:
+    return OUTPUT_DIR / ARCHIVO_DISENOS
+
+
+def _fila_movimiento(aula: dict, movimiento: str, origen_id: Any, origen: str,
+                     destino_id: Any, destino: str, resultado: str,
+                     coherente_despues: str = "", detalle: str = "") -> dict:
+    return {
+        "periodo_id": aula["periodo_id"],
+        "periodo": aula["periodo"],
+        "curso_id": aula["curso_id"],
+        "sis_id": aula["sis_id"],
+        "codigo_materia": aula["codigo_materia"],
+        "nivel": aula["nivel"],
+        "nombre_curso": aula["nombre_curso"],
+        "movimiento": movimiento,
+        "origen_id": origen_id,
+        "origen": origen,
+        "destino_id": destino_id,
+        "destino": destino,
+        "resultado": resultado,
+        "nivel_coherente_despues": coherente_despues,
+        "detalle": detalle,
+        "url": aula["url"],
+    }
+
+
+@dataclass(frozen=True)
+class Movimiento:
+    """Un aula con su destino ya resuelto, lista para moverse."""
+    aula: dict
+    tipo: str
+    destino_id: Any
+    destino: str
+
+    @property
+    def origen_id(self) -> Any:
+        return (self.aula["subcuenta_id"] if self.tipo == MOVIMIENTO_SUBCUENTA
+                else self.aula["periodo_id"])
+
+    @property
+    def origen(self) -> str:
+        return (self.aula["subcuenta"] if self.tipo == MOVIMIENTO_SUBCUENTA
+                else self.aula["periodo"])
+
+    @property
+    def ya_esta(self) -> bool:
+        return str(self.origen_id) == str(self.destino_id)
+
+    @property
+    def campo(self) -> str:
+        return ("course[account_id]" if self.tipo == MOVIMIENTO_SUBCUENTA
+                else "course[term_id]")
+
+    def coherencia_despues(self) -> str:
+        """Si tras el movimiento el nivel concuerda con el periodo.
+
+        Mover de subcuenta no cambia el periodo, así que se evalúa contra el
+        que ya tiene; mover de periodo se evalúa contra el destino.
+        """
+        term = (self.destino_id if self.tipo == MOVIMIENTO_PERIODO
+                else self.aula["periodo_id"])
+        return coherencia_nivel(self.aula["nivel"], str(term))
+
+
+def resolver_destino_subcuenta(aula: dict, disenos: Dict[str, str],
+                               por_nombre: Dict[str, Subcuenta]
+                               ) -> Tuple[Optional[Movimiento], str]:
+    """El movimiento de subcuenta de un aula, o el motivo de que no lo haya."""
+    diseno = disenos.get(aula["sis_id"], "")
+    if not diseno:
+        return None, f"sin diseño instruccional en {ARCHIVO_DISENOS}"
+
+    nombre = nombre_subcuenta_destino(aula["nivel"], diseno)
+    if not nombre:
+        return None, (f"diseño '{diseno}' pero el código no dice el nivel "
+                      "(ni Pregrado ni Posgrado)")
+
+    subcuenta = por_nombre.get(normalizar_titulo(nombre))
+    if subcuenta is None:
+        return None, f"la subcuenta '{nombre}' no existe en Canvas"
+
+    return Movimiento(aula, MOVIMIENTO_SUBCUENTA, subcuenta.id, subcuenta.nombre), ""
+
+
+def resolver_destino_periodo(aula: dict, periodos: Dict[str, str]
+                             ) -> Tuple[Optional[Movimiento], str]:
+    """El movimiento de periodo de un aula según su nivel.
+
+    La regla es la del script: el dígito del código dice el nivel y cada
+    nivel tiene su periodo. No hace falta archivo.
+    """
+    nivel = aula["nivel"]
+    if not nivel:
+        return None, "el código no dice el nivel (ni Pregrado ni Posgrado)"
+
+    destino_id = next((term for term, esperado in NIVEL_POR_PERIODO.items()
+                       if esperado == nivel), None)
+    if destino_id is None:
+        return None, f"no hay periodo configurado para el nivel {nivel}"
+
+    nombre = periodos.get(str(destino_id), f"term-{destino_id}")
+    return Movimiento(aula, MOVIMIENTO_PERIODO, destino_id, nombre), ""
+
+
+def mover_aula(client: CanvasClient, movimiento: Movimiento,
+               simular: bool) -> dict:
+    """Mueve UN aula. Devuelve la fila de su resultado.
+
+    No lanza: el rechazo de Canvas sobre un aula es un resultado que se
+    reporta, no un motivo para tumbar el lote.
+    """
+    def fila(resultado, detalle=""):
+        return _fila_movimiento(
+            movimiento.aula, movimiento.tipo, movimiento.origen_id,
+            movimiento.origen, movimiento.destino_id, movimiento.destino,
+            resultado, movimiento.coherencia_despues(), detalle)
+
+    if movimiento.ya_esta:
+        return fila(RESULTADO_SIN_CAMBIO)
+    if simular:
+        return fila(RESULTADO_SIMULADA)
+
+    ok, detalle = _put(client, f"courses/{movimiento.aula['curso_id']}",
+                       {movimiento.campo: movimiento.destino_id})
+    if ok:
+        return fila(RESULTADO_CAMBIADA)
+    return fila(RESULTADO_ERROR, detalle)
+
+
+def _resolver_movimientos(aulas: Sequence[dict], tipo: str,
+                          disenos: Dict[str, str],
+                          por_nombre: Dict[str, Subcuenta],
+                          periodos: Dict[str, str]
+                          ) -> Tuple[List[Movimiento], List[dict]]:
+    """Los movimientos resolubles y las aulas que se quedaron sin destino."""
+    movimientos: List[Movimiento] = []
+    sin_destino: List[dict] = []
+    for aula in aulas:
+        if tipo == MOVIMIENTO_SUBCUENTA:
+            movimiento, motivo = resolver_destino_subcuenta(aula, disenos, por_nombre)
+        else:
+            movimiento, motivo = resolver_destino_periodo(aula, periodos)
+        if movimiento is None:
+            sin_destino.append({
+                "sis_id": aula["sis_id"], "codigo_materia": aula["codigo_materia"],
+                "nivel": aula["nivel"], "nombre_curso": aula["nombre_curso"],
+                "motivo": motivo, "url": aula["url"]})
+        else:
+            movimientos.append(movimiento)
+    return movimientos, sin_destino
+
+
+def _avisar_incoherencias(por_mover: Sequence[Movimiento]) -> None:
+    """Las aulas que quedarán en el periodo que no les toca.
+
+    Avisa, no bloquea: la incoherencia de nivel y el movimiento de subcuenta
+    son defectos independientes, y puede estar arreglándose en dos pasadas.
+    """
+    incoherentes = [m for m in por_mover if m.coherencia_despues() == "No"]
+    if not incoherentes:
+        return
+    print(Fore.YELLOW + f"\n⚠️  {_n(len(incoherentes), 'aula quedará', 'aulas quedarán')} "
+                        "en el periodo que NO corresponde a su nivel.")
+    print(Fore.WHITE + "   No impide el movimiento, pero queda anotado en el informe "
+                       "(columna\n   'nivel_coherente_despues'). Se repara con "
+                       "«Movimiento de Periodo».")
+
+
+def ejecutar_movimiento(client: CanvasClient, inventario: Inventario,
+                        tipo: str) -> Optional[Path]:
+    """Mueve en bloque las Aulas Máster elegidas, de subcuenta o de periodo."""
+    es_subcuenta = tipo == MOVIMIENTO_SUBCUENTA
+    etiqueta = "Subcuenta" if es_subcuenta else "Periodo"
+
+    aulas = inventario.activas
+    if not aulas:
+        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
+        return None
+
+    titulo(f"🚚 Movimiento de {etiqueta} — ESCRIBE EN CANVAS")
+
+    disenos: Dict[str, str] = {}
+    rechazadas: List[dict] = []
+    por_nombre: Dict[str, Subcuenta] = {}
+
+    if es_subcuenta:
+        ruta = ruta_disenos()
+        if not ruta.exists():
+            print(Fore.RED + f"\n❌ No existe {ruta}.")
+            print(Fore.WHITE + "   Genéralo con «Plantilla de diseño instruccional» "
+                               "y pásaselo al área para\n   que diligencie la columna "
+                               f"'{COLUMNA_DISENO}'.")
+            return None
+        disenos, rechazadas = leer_disenos(ruta)
+        print(Fore.WHITE + f"\n  Archivo: {ruta.name}")
+        print(Fore.WHITE + f"  Aulas con diseño diligenciado: {len(disenos)}")
+        if rechazadas:
+            print(Fore.YELLOW + f"  ⚠️  {_n(len(rechazadas), 'fila')} con un valor no "
+                                f"reconocido (válidos: {', '.join(DISENOS)})")
+        if not disenos:
+            print(Fore.YELLOW + "\n⚠️  Nada que mover: el archivo no tiene ni un "
+                                "diseño válido diligenciado.")
+            return None
+        print(Fore.WHITE + "  Consultando las subcuentas de Canvas…")
+        por_nombre = indexar_subcuentas(listar_subcuentas(client))
+
+    elegidas = _elegir_alcance(inventario, aulas)
+    if elegidas is None:
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    movimientos, sin_destino = _resolver_movimientos(
+        elegidas, tipo, disenos, por_nombre, inventario.periodos)
+
+    por_mover = [m for m in movimientos if not m.ya_esta]
+    ya_estaban = [m for m in movimientos if m.ya_esta]
+
+    print(Fore.WHITE + f"\n  Aulas elegidas:       {len(elegidas)}")
+    print(Fore.WHITE + f"  Ya están en destino:  {len(ya_estaban)} (no se tocan)")
+    print(Fore.WHITE + f"  Sin destino:          {len(sin_destino)}")
+    print(Fore.CYAN + Style.BRIGHT + f"  Se van a mover:       {len(por_mover)}")
+
+    if por_mover:
+        destinos = sorted({f"{m.destino} ({m.destino_id})" for m in por_mover})
+        print(Fore.WHITE + f"\n  Destinos: {', '.join(destinos)}")
+        _avisar_incoherencias(por_mover)
+
+    if not por_mover:
+        print(Fore.GREEN + "\n✅ No hay nada que mover.")
+        return None
+
+    simular = preguntar_modo()
+    if not simular and not confirmar(
+            f"\n¿Confirmas MOVER {_n(len(por_mover), 'aula')} de {etiqueta.lower()} "
+            "en Canvas?"):
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    filas, errores = _revisar_en_paralelo(
+        lambda m: mover_aula(client, m, simular), por_mover,
+        descripcion="  Moviendo")
+    filas += [_fila_movimiento(m.aula, m.tipo, m.origen_id, m.origen,
+                               m.destino_id, m.destino, RESULTADO_SIN_CAMBIO,
+                               m.coherencia_despues())
+              for m in ya_estaban]
+
+    sufijo = "_simulado" if simular else ""
+    path = OUTPUT_DIR / f"movimiento_{tipo}_{generate_timestamp()}{sufijo}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen",
+              _resumen_movimiento(etiqueta, filas, simular, len(sin_destino),
+                                  len(rechazadas), len(errores)),
+              ["indicador", "valor"])
+        _hoja(writer, "Resultado", filas, COLUMNAS_MOVIMIENTO)
+        _hoja(writer, "Fallidas",
+              [f for f in filas if f["resultado"] == RESULTADO_ERROR],
+              COLUMNAS_MOVIMIENTO)
+        _hoja(writer, "Sin_Destino", sin_destino, COLUMNAS_SIN_DESTINO)
+        _hoja(writer, "Valor_No_Reconocido", rechazadas,
+              ["sis_id", "valor_escrito"])
+        _hoja(writer, "Errores", errores, COLUMNAS_ERRORES)
+
+    movidas = [f for f in filas
+               if f["resultado"] in (RESULTADO_CAMBIADA, RESULTADO_SIMULADA)]
+    fallidas = [f for f in filas if f["resultado"] == RESULTADO_ERROR]
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    if simular:
+        print(Fore.CYAN + f"   🧪 SIMULACIÓN: se habrían movido {_n(len(movidas), 'aula')}. "
+                          "No se tocó nada en Canvas.")
+    else:
+        print(Fore.WHITE + f"   {_n(len(movidas), 'aula movida', 'aulas movidas')} · "
+                           f"{_n(len(ya_estaban), 'aula')} ya estaba en destino")
+    if fallidas:
+        print(Fore.RED + f"   ⚠️  {_n(len(fallidas), 'aula')} falló y quedó como estaba "
+                         "(hoja 'Fallidas').")
+    if sin_destino:
+        print(Fore.YELLOW + f"   ⚠️  {_n(len(sin_destino), 'aula')} sin destino "
+                            "(hoja 'Sin_Destino').")
+    if errores:
+        print(Fore.RED + f"   ⚠️  {_n(len(errores), 'aula')} no se pudo procesar "
+                         "(hoja 'Errores').")
+    if not simular and movidas:
+        print(Fore.WHITE + "   ℹ️  El inventario en memoria quedó desactualizado; "
+                           "se vuelve a descargar.")
+    return path
+
+
+def _resumen_movimiento(etiqueta: str, filas: Sequence[dict], simular: bool,
+                        sin_destino: int, rechazadas: int,
+                        errores: int) -> List[dict]:
+    def _cuenta(resultado) -> int:
+        return sum(1 for f in filas if f["resultado"] == resultado)
+
+    return [
+        {"indicador": "Movimiento", "valor": f"Cambio de {etiqueta.lower()}"},
+        {"indicador": "Modo", "valor": "Simulación (no se tocó Canvas)" if simular
+         else "Ejecución real"},
+        {"indicador": "Aulas consideradas", "valor": len(filas)},
+        {"indicador": "Movidas" if not simular else "Se moverían",
+         "valor": _cuenta(RESULTADO_SIMULADA if simular else RESULTADO_CAMBIADA)},
+        {"indicador": "Ya estaban en destino", "valor": _cuenta(RESULTADO_SIN_CAMBIO)},
+        {"indicador": "Rechazadas por Canvas", "valor": _cuenta(RESULTADO_ERROR)},
+        {"indicador": "Sin destino resoluble", "valor": sin_destino},
+        {"indicador": "Valor de diseño no reconocido", "valor": rechazadas},
+        {"indicador": "Quedan en periodo incoherente",
+         "valor": sum(1 for f in filas
+                      if f["nivel_coherente_despues"] == "No"
+                      and f["resultado"] in (RESULTADO_CAMBIADA, RESULTADO_SIMULADA))},
+        {"indicador": "No se pudieron procesar", "valor": errores},
+    ]
+
+
+# ── La plantilla de diseño instruccional ─────────────────────────────────
+#
+# Solo lee. Genera el archivo que el área diligencia, con los sis_id ya
+# escritos: teclearlos a mano sobre 1231 aulas garantiza erratas, y una
+# errata en el sis_id es un aula que nunca se mueve y que nadie busca.
+
+COLUMNAS_PLANTILLA = [
+    COLUMNA_SIS, COLUMNA_DISENO, "nombre_curso", "nivel", "periodo_id_actual",
+    "periodo_actual", "subcuenta_id_actual", "subcuenta_actual", "curso_id",
+    "url", "observacion",
+]
+
+
+def _fila_plantilla(aula: dict, diseno: str = "") -> dict:
+    return {
+        COLUMNA_SIS: aula["sis_id"],
+        COLUMNA_DISENO: diseno,
+        "nombre_curso": aula["nombre_curso"],
+        "nivel": aula["nivel"],
+        "periodo_id_actual": aula["periodo_id"],
+        "periodo_actual": aula["periodo"],
+        "subcuenta_id_actual": aula["subcuenta_id"],
+        "subcuenta_actual": aula["subcuenta"],
+        "curso_id": aula["curso_id"],
+        "url": aula["url"],
+        "observacion": "",
+    }
+
+
+def _validacion_diseno(path: Path, filas: int) -> None:
+    """Deja la columna del diseño como desplegable en el Excel.
+
+    Que los cuatro valores se elijan y no se escriban es lo que evita el
+    'Por Escenarios' que después hay que rechazar fila por fila.
+    """
+    from openpyxl import load_workbook
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    libro = load_workbook(path)
+    hoja = libro[HOJA_DISENOS]
+    validacion = DataValidation(type="list", formula1='"' + ",".join(DISENOS) + '"',
+                                allow_blank=True)
+    validacion.errorTitle = "Diseño instruccional no válido"
+    validacion.error = "Solo: " + ", ".join(DISENOS)
+    hoja.add_data_validation(validacion)
+    validacion.add(f"B2:B{filas + 1}")
+    hoja.freeze_panes = "C2"
+    for columna, ancho in zip("ABCDEFGHIJK", (22, 24, 46, 12, 18, 16, 20, 30, 12, 46, 28)):
+        hoja.column_dimensions[columna].width = ancho
+    libro.save(path)
+
+
+def generar_plantilla_disenos(inventario: Inventario) -> Optional[Path]:
+    """La plantilla que el área diligencia, conservando lo ya diligenciado.
+
+    Regenerarla NO puede perder el trabajo hecho: si ya existe, se releen los
+    diseños y se vuelcan en el archivo nuevo. Así la plantilla se puede
+    refrescar cuando entran aulas nuevas sin pedirle al área que empiece de
+    cero.
+    """
+    aulas = inventario.activas
+    if not aulas:
+        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
+        return None
+
+    titulo("📝 Plantilla de diseño instruccional")
+
+    path = ruta_disenos()
+    previos: Dict[str, str] = {}
+    if path.exists():
+        previos, _ = leer_disenos(path)
+        print(Fore.WHITE + f"\n  Ya existe: se conservan {_n(len(previos), 'diseño ya diligenciado', 'diseños ya diligenciados')}.")
+        respaldo = backup_file(path)
+        if respaldo:
+            print(Fore.WHITE + f"  Respaldo: {respaldo.name}")
+
+    filas = [_fila_plantilla(a, previos.get(a["sis_id"], ""))
+             for a in sorted(aulas, key=lambda a: (a["nivel"], a["sis_id"]))]
+
+    ubicacion: Dict[Tuple[Any, str, str], int] = {}
+    for fila in filas:
+        clave = (fila["subcuenta_id_actual"], fila["subcuenta_actual"],
+                 fila["periodo_actual"])
+        ubicacion[clave] = ubicacion.get(clave, 0) + 1
+    resumen_ubicacion = [
+        {"subcuenta_id": cuenta, "subcuenta": nombre, "periodo": periodo, "aulas": total}
+        for (cuenta, nombre, periodo), total in
+        sorted(ubicacion.items(), key=lambda kv: -kv[1])]
+
+    instrucciones = [
+        {"indicador": "Generado", "valor": generate_timestamp()},
+        {"indicador": "Aulas máster activas", "valor": len(filas)},
+        {"indicador": "Ya diligenciadas", "valor": sum(1 for f in filas if f[COLUMNA_DISENO])},
+        {"indicador": "QUÉ DILIGENCIAR",
+         "valor": f"Solo la columna '{COLUMNA_DISENO}' de la hoja '{HOJA_DISENOS}'"},
+        {"indicador": "Valores válidos", "valor": ", ".join(DISENOS)},
+        {"indicador": "No modificar",
+         "valor": f"{COLUMNA_SIS} (es la clave que empareja con Canvas)"},
+        {"indicador": "Destino que produce",
+         "valor": "Máster-<Pregrados|Posgrados>-<diseño>, según el nivel del código"},
+    ]
+
+    with _excel(path) as writer:
+        _hoja(writer, "Instrucciones", instrucciones, ["indicador", "valor"])
+        _hoja(writer, HOJA_DISENOS, filas, COLUMNAS_PLANTILLA)
+        _hoja(writer, "Ubicacion_Actual", resumen_ubicacion,
+              ["subcuenta_id", "subcuenta", "periodo", "aulas"])
+    _validacion_diseno(path, len(filas))
+
+    print(Fore.GREEN + f"\n✅ Plantilla generada: {path}")
+    print(Fore.WHITE + f"   {_n(len(filas), 'aula')} · diligencia la columna "
+                       f"'{COLUMNA_DISENO}' (desplegable) y vuelve a «Movimiento "
+                       "de Subcuentas».")
+    return path
+
+
+def menu_movimiento(client: CanvasClient, sesion: "Sesion") -> None:
+    """Las tres opciones del movimiento de aulas.
+
+    Tras un movimiento real el inventario en memoria miente (las aulas ya no
+    están donde dice), así que se descarta para que el siguiente informe las
+    vuelva a pedir.
+    """
+    def _mover(tipo):
+        _generar(lambda: ejecutar_movimiento(client, sesion.datos(), tipo))
+        sesion.refrescar()
+
+    recorrer_menu("🚚 Movimiento de Aulas Máster", [
+        Opcion("📝 Plantilla de diseño instruccional (genera el archivo)",
+               lambda: _generar(lambda: generar_plantilla_disenos(sesion.datos()))),
+        Opcion("🏫 Movimiento de Subcuentas  ✏️ ESCRIBE EN CANVAS",
+               lambda: _mover(MOVIMIENTO_SUBCUENTA)),
+        Opcion("📅 Movimiento de Periodo  ✏️ ESCRIBE EN CANVAS",
+               lambda: _mover(MOVIMIENTO_PERIODO)),
+    ])
+
+
 # ── Sesión y menú ────────────────────────────────────────────────────────
 
 class Sesion:
@@ -2536,8 +3569,12 @@ def main() -> None:
                              Opcion("📢 Anuncios recientes en la portada  ✏️ ESCRIBE",
                                     lambda: menu_anuncios(client, sesion)),
                          ])),
+                  Opcion("🧭 Navegación del curso  ✏️ ESCRIBE EN CANVAS",
+                         lambda: menu_navegacion(client, sesion)),
                   Opcion("🧰 Herramientas del profesor: Validación de módulo",
                          lambda: menu_lti(client, sesion, VALIDACION_MODULO)),
+                  Opcion("🚚 Movimiento de Aulas Máster",
+                         lambda: menu_movimiento(client, sesion)),
                   Opcion("🔐 Permisos"),
               ]),
         Grupo("📦 Contenidos — qué recursos tiene cada aula",

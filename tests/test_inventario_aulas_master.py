@@ -8,6 +8,7 @@ devuelve la API.
 
 import importlib.util
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +21,11 @@ RAIZ = Path(__file__).resolve().parent.parent
 SCRIPT = RAIZ / "scripts" / "02_courses" / "03_aulas_master" / "inventario_aulas_master.py"
 _spec = importlib.util.spec_from_file_location("inventario_aulas_master", SCRIPT)
 inv = importlib.util.module_from_spec(_spec)
+# El módulo se registra ANTES de ejecutarlo. El script usa anotaciones
+# diferidas (from __future__ import annotations), y @dataclass las resuelve
+# mirando sys.modules[cls.__module__].__dict__: si el módulo no está ahí,
+# eso es None y la clase revienta al construirse.
+sys.modules["inventario_aulas_master"] = inv
 _spec.loader.exec_module(inv)
 
 
@@ -1209,6 +1215,206 @@ class TestMenu(unittest.TestCase):
         self.assertEqual(estado["n"], 2)
 
 
+def aula_movible(curso_id=1, sis=None, nivel="Pregrado", periodo="105",
+                 subcuenta_id=205, subcuenta="Cursos Master Banner"):
+    codigo = f"ART-4{curso_id}" if nivel == "Pregrado" else f"CPE-5{curso_id}"
+    return {"periodo_id": periodo, "periodo": "MV" if periodo == "105" else "MVE",
+            "curso_id": curso_id, "sis_id": sis or f"{codigo}-000000",
+            "codigo_materia": codigo, "nivel": nivel,
+            "nombre_curso": f"Curso {curso_id}",
+            "subcuenta_id": subcuenta_id, "subcuenta": subcuenta,
+            "url": f"https://poli.instructure.com/courses/{curso_id}"}
+
+
+SUBCUENTAS = [
+    inv.Subcuenta(319, "Máster-Pregrados-Escenarios"),
+    inv.Subcuenta(317, "Máster-Pregrados-Tradicional"),
+    inv.Subcuenta(323, "Máster-Posgrados-Unidades"),
+]
+
+
+class TestDisenoInstruccional(unittest.TestCase):
+    def test_los_cuatro_valores_se_reconocen(self):
+        for valor in ("Tradicional", "Escenarios", "Unidades", "Secuencial"):
+            self.assertEqual(inv.normalizar_diseno(valor), valor)
+
+    def test_se_acepta_como_lo_escriba_el_area(self):
+        # Lo diligencian personas: mayúsculas y espacios sobrantes son normales.
+        self.assertEqual(inv.normalizar_diseno("  escenarios "), "Escenarios")
+        self.assertEqual(inv.normalizar_diseno("UNIDADES"), "Unidades")
+
+    def test_no_se_adivinan_sinonimos(self):
+        # Un destino adivinado manda el aula a una subcuenta equivocada, y eso
+        # no se nota hasta que alguien la busca donde ya no está.
+        for valor in ("Por Escenarios", "Modelo 2022", "escenario", ""):
+            self.assertEqual(inv.normalizar_diseno(valor), "")
+
+    def test_el_nombre_del_destino_cruza_nivel_y_diseno(self):
+        self.assertEqual(inv.nombre_subcuenta_destino("Pregrado", "Escenarios"),
+                         "Máster-Pregrados-Escenarios")
+        self.assertEqual(inv.nombre_subcuenta_destino("Posgrado", "Unidades"),
+                         "Máster-Posgrados-Unidades")
+
+    def test_sin_nivel_legible_no_hay_destino(self):
+        # Hay aulas como MV-2324-000000, que no son ni pregrado ni posgrado.
+        self.assertEqual(inv.nombre_subcuenta_destino("", "Escenarios"), "")
+
+
+class TestResolverDestino(unittest.TestCase):
+    def setUp(self):
+        self.por_nombre = inv.indexar_subcuentas(SUBCUENTAS)
+
+    def test_resuelve_la_subcuenta_desde_el_archivo(self):
+        aula = aula_movible(1, sis="ART-41341-000000")
+        mov, motivo = inv.resolver_destino_subcuenta(
+            aula, {"ART-41341-000000": "Escenarios"}, self.por_nombre)
+        self.assertEqual(motivo, "")
+        self.assertEqual(mov.destino_id, 319)
+        self.assertEqual(mov.campo, "course[account_id]")
+
+    def test_el_aula_sin_diligenciar_no_se_mueve(self):
+        # El archivo trae las 1231 y el área lo llena por tandas: no diligenciar
+        # no es un error, es "todavía no".
+        mov, motivo = inv.resolver_destino_subcuenta(aula_movible(2), {}, self.por_nombre)
+        self.assertIsNone(mov)
+        self.assertIn("sin diseño instruccional", motivo)
+
+    def test_subcuenta_inexistente_en_canvas_se_reporta(self):
+        aula = aula_movible(3, sis="ART-43-000000")
+        mov, motivo = inv.resolver_destino_subcuenta(
+            aula, {"ART-43-000000": "Secuencial"}, self.por_nombre)
+        self.assertIsNone(mov)
+        self.assertIn("no existe en Canvas", motivo)
+
+    def test_el_periodo_sale_del_nivel_sin_archivo(self):
+        aula = aula_movible(4, nivel="Posgrado", periodo="105")
+        mov, motivo = inv.resolver_destino_periodo(aula, {"106": "MVE"})
+        self.assertEqual(motivo, "")
+        self.assertEqual(mov.destino_id, "106")
+        self.assertEqual(mov.campo, "course[term_id]")
+
+    def test_sin_nivel_no_hay_periodo_destino(self):
+        aula = aula_movible(5)
+        aula["nivel"] = ""
+        mov, motivo = inv.resolver_destino_periodo(aula, {"105": "MV"})
+        self.assertIsNone(mov)
+        self.assertIn("no dice el nivel", motivo)
+
+
+class TestMoverAula(unittest.TestCase):
+    def _mov(self, aula, destino_id=319, tipo=None):
+        return inv.Movimiento(aula, tipo or inv.MOVIMIENTO_SUBCUENTA,
+                              destino_id, "Máster-Pregrados-Escenarios")
+
+    def test_mover_manda_solo_el_account_id(self):
+        # Un PUT que además tocara el periodo o el estado sería un problema
+        # silencioso repetido 1200 veces.
+        client = ClienteEscritura()
+        fila = inv.mover_aula(client, self._mov(aula_movible(7836)), simular=False)
+        self.assertEqual(client.puts,
+                         [("PUT", "courses/7836", {"course[account_id]": 319})])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+        self.assertEqual(fila["origen_id"], 205)
+        self.assertEqual(fila["destino_id"], 319)
+
+    def test_mover_de_periodo_manda_term_id(self):
+        client = ClienteEscritura()
+        aula = aula_movible(9, nivel="Posgrado", periodo="105")
+        inv.mover_aula(client, inv.Movimiento(aula, inv.MOVIMIENTO_PERIODO, "106", "MVE"),
+                       simular=False)
+        self.assertEqual(client.puts[0][2], {"course[term_id]": "106"})
+
+    def test_la_simulacion_no_escribe(self):
+        client = ClienteEscritura()
+        fila = inv.mover_aula(client, self._mov(aula_movible(10)), simular=True)
+        self.assertEqual(client.puts, [], "una simulación no debe escribir en Canvas")
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+
+    def test_no_toca_la_que_ya_esta_en_destino(self):
+        client = ClienteEscritura()
+        aula = aula_movible(11, subcuenta_id=319, subcuenta="Máster-Pregrados-Escenarios")
+        fila = inv.mover_aula(client, self._mov(aula), simular=False)
+        self.assertEqual(client.puts, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+
+    def test_la_negativa_de_canvas_se_reporta_y_no_revienta(self):
+        client = ClienteEscritura(rechaza=[12])
+        fila = inv.mover_aula(client, self._mov(aula_movible(12)), simular=False)
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        # El aula queda donde estaba, no donde se pretendía dejarla.
+        self.assertEqual(fila["origen_id"], 205)
+        self.assertIn("401", fila["detalle"])
+
+    def test_la_fila_lleva_todas_las_columnas(self):
+        fila = inv.mover_aula(ClienteEscritura(), self._mov(aula_movible(13)),
+                              simular=True)
+        self.assertEqual(set(fila), set(inv.COLUMNAS_MOVIMIENTO))
+
+    def test_mover_de_subcuenta_no_cambia_la_coherencia_de_periodo(self):
+        # Un posgrado alojado en 105 sigue mal alojado después de moverlo de
+        # subcuenta: son dos defectos independientes.
+        aula = aula_movible(14, nivel="Posgrado", periodo="105")
+        fila = inv.mover_aula(ClienteEscritura(),
+                              inv.Movimiento(aula, inv.MOVIMIENTO_SUBCUENTA, 323,
+                                             "Máster-Posgrados-Unidades"),
+                              simular=True)
+        self.assertEqual(fila["nivel_coherente_despues"], "No")
+
+    def test_mover_de_periodo_repara_la_coherencia(self):
+        aula = aula_movible(15, nivel="Posgrado", periodo="105")
+        fila = inv.mover_aula(ClienteEscritura(),
+                              inv.Movimiento(aula, inv.MOVIMIENTO_PERIODO, "106", "MVE"),
+                              simular=True)
+        self.assertEqual(fila["nivel_coherente_despues"], "Sí")
+
+
+class TestLeerDisenos(unittest.TestCase):
+    def _escribir(self, filas):
+        ruta = Path(tempfile.mkdtemp()) / inv.ARCHIVO_DISENOS
+        pd.DataFrame(filas).to_excel(ruta, sheet_name=inv.HOJA_DISENOS, index=False)
+        return ruta
+
+    def test_lee_solo_lo_diligenciado(self):
+        ruta = self._escribir([
+            {"sis_id": "ART-41341-000000", "diseno_instruccional": "Escenarios"},
+            {"sis_id": "CSC-42239-000000", "diseno_instruccional": ""},
+        ])
+        disenos, rechazadas = inv.leer_disenos(ruta)
+        self.assertEqual(disenos, {"ART-41341-000000": "Escenarios"})
+        self.assertEqual(rechazadas, [])
+
+    def test_el_valor_no_reconocido_se_rechaza_y_no_se_adivina(self):
+        ruta = self._escribir([
+            {"sis_id": "ART-41341-000000", "diseno_instruccional": "Por Escenarios"},
+        ])
+        disenos, rechazadas = inv.leer_disenos(ruta)
+        self.assertEqual(disenos, {})
+        self.assertEqual(rechazadas,
+                         [{"sis_id": "ART-41341-000000", "valor_escrito": "Por Escenarios"}])
+
+    def test_sin_la_columna_esperada_dice_cual_falta(self):
+        ruta = self._escribir([{"sis_id": "ART-41341-000000", "otra_cosa": "x"}])
+        with self.assertRaises(ValueError) as e:
+            inv.leer_disenos(ruta)
+        self.assertIn("diseno_instruccional", str(e.exception))
+
+
+class TestResolverLote(unittest.TestCase):
+    def test_separa_las_resolubles_de_las_que_no(self):
+        aulas = [aula_movible(1, sis="A-41-000000"), aula_movible(2, sis="B-42-000000")]
+        movimientos, sin_destino = inv._resolver_movimientos(
+            aulas, inv.MOVIMIENTO_SUBCUENTA, {"A-41-000000": "Escenarios"},
+            inv.indexar_subcuentas(SUBCUENTAS), {})
+        self.assertEqual([m.aula["sis_id"] for m in movimientos], ["A-41-000000"])
+        self.assertEqual([f["sis_id"] for f in sin_destino], ["B-42-000000"])
+
+    def test_la_fila_sin_destino_lleva_sus_columnas(self):
+        _, sin_destino = inv._resolver_movimientos(
+            [aula_movible(1)], inv.MOVIMIENTO_SUBCUENTA, {},
+            inv.indexar_subcuentas(SUBCUENTAS), {})
+        self.assertEqual(set(sin_destino[0]), set(inv.COLUMNAS_SIN_DESTINO))
+
+
 class TestConfiguracion(unittest.TestCase):
     def test_periodos_por_defecto(self):
         anterior = os.environ.pop("AULAS_MASTER_TERM_IDS", None)
@@ -1222,6 +1428,279 @@ class TestConfiguracion(unittest.TestCase):
         os.environ["AULAS_MASTER_TERM_IDS"] = " 105 ; 106, 210 "
         self.addCleanup(os.environ.pop, "AULAS_MASTER_TERM_IDS", None)
         self.assertEqual(inv.terms_configurados(), ["105", "106", "210"])
+
+
+def tab(tab_id, label, hidden=False, unused=False, position=1):
+    """Un tab como lo devuelve Canvas DE VERDAD.
+
+    `hidden` no viaja como False: cuando el ítem es visible la clave no
+    aparece (comprobado contra la instancia). Si el falso la mandara siempre,
+    los tests pasarían con un código que contra Canvas leería mal el estado.
+    """
+    crudo = {"id": tab_id, "label": label, "position": position,
+             "visibility": "admins" if (hidden or unused) else "public"}
+    if hidden:
+        crudo["hidden"] = True
+    if unused:
+        crudo["unused"] = True
+    return crudo
+
+
+# La navegación real de un aula máster, recortada a lo que distingue casos.
+TABS_AULA = [
+    tab("home", "Página de Inicio", position=1),
+    tab("announcements", "Anuncios", unused=True, position=2),
+    tab("files", "Archivos", hidden=True, position=3),
+    tab("modules", "Módulos", position=4),
+    tab("context_external_tool_38", "Chat", position=5),
+    tab("settings", "Configuraciones", position=6),
+]
+
+
+class ClienteTabs:
+    """courses/:id/tabs de mentira, con la mecánica real de Canvas.
+
+    Los PUT sobre un tab `unused` devuelven 200 y NO cambian nada, que es lo
+    que hace Canvas y la razón de que exista RESULTADO_SIN_EFECTO.
+    """
+
+    class _Resp:
+        def __init__(self, status, text=""):
+            self.status_code, self.text = status, text
+
+    def __init__(self, tabs_por_curso=None, rechaza_get=()):
+        self.tabs = tabs_por_curso or {}
+        self.rechaza_get = set(rechaza_get)
+        self.puts = []
+
+    def get(self, endpoint, params=None, operation=""):
+        curso = int(endpoint.split("/")[1])
+        if curso in self.rechaza_get:
+            raise inv.CanvasAPIError(endpoint=endpoint, status_code=403,
+                                     body="Forbidden", operation=operation)
+        return [dict(t) for t in self.tabs.get(curso, TABS_AULA)]
+
+    def request(self, metodo, endpoint, data=None, **kw):
+        partes = endpoint.split("/")
+        curso, tab_id = int(partes[1]), partes[3]
+        self.puts.append((curso, tab_id, dict(data or {})))
+
+        actuales = self.tabs.setdefault(curso, [dict(t) for t in TABS_AULA])
+        destino = next((t for t in actuales if t["id"] == tab_id), None)
+        if destino is None:
+            return self._Resp(404, '{"error":"no existe"}')
+        if tab_id in inv.TABS_NO_ADMINISTRABLES:
+            return self._Resp(400, '{"error":"No se puede administrar %s"}' % tab_id)
+        if destino.get("unused"):
+            return self._Resp(200)  # Canvas acepta y no cambia nada
+        if data.get("hidden") == "true":
+            destino["hidden"] = True
+        else:
+            destino.pop("hidden", None)
+        return self._Resp(200)
+
+
+class TestLeerNavegacion(unittest.TestCase):
+    def test_los_tres_estados_van_por_separado(self):
+        items = inv.leer_navegacion(ClienteTabs(), 1)
+        por_etiqueta = {i.etiqueta: i.estado for i in items}
+        self.assertEqual(por_etiqueta["Módulos"], inv.ESTADO_VISIBLE)
+        self.assertEqual(por_etiqueta["Archivos"], inv.ESTADO_OCULTO)
+        # 'Sin usar' no es lo mismo que 'oculto': uno lo decidió alguien y el
+        # otro es consecuencia de que la sección esté vacía.
+        self.assertEqual(por_etiqueta["Anuncios"], inv.ESTADO_VACIO)
+
+    def test_visible_es_la_ausencia_del_campo(self):
+        # Canvas quita 'hidden' al mostrar en vez de mandarlo como False.
+        item = inv.buscar_item(inv.leer_navegacion(ClienteTabs(), 1), "Módulos")
+        self.assertFalse(item.oculto)
+
+    def test_home_y_settings_no_son_administrables(self):
+        items = {i.etiqueta: i for i in inv.leer_navegacion(ClienteTabs(), 1)}
+        self.assertFalse(items["Página de Inicio"].administrable)
+        self.assertFalse(items["Configuraciones"].administrable)
+        self.assertTrue(items["Módulos"].administrable)
+
+
+class TestBuscarItem(unittest.TestCase):
+    def setUp(self):
+        self.items = inv.leer_navegacion(ClienteTabs(), 1)
+
+    def test_por_nombre_ignorando_tildes_y_mayusculas(self):
+        self.assertEqual(inv.buscar_item(self.items, "modulos").tab_id, "modules")
+        self.assertEqual(inv.buscar_item(self.items, "MÓDULOS").tab_id, "modules")
+
+    def test_el_id_de_las_lti_cambia_entre_aulas_y_el_nombre_manda(self):
+        # 'Office 365' es context_external_tool_160 en unas aulas y _45 en
+        # otras: buscar por id daría 'no lo tiene' en la mitad de ellas.
+        otra_aula = [tab("context_external_tool_45", "Chat", position=1)]
+        item = inv.buscar_item(inv.leer_navegacion(ClienteTabs({9: otra_aula}), 9),
+                               "Chat", tab_id="context_external_tool_38")
+        self.assertEqual(item.tab_id, "context_external_tool_45")
+
+    def test_el_id_sirve_de_respaldo_si_el_nombre_no_coincide(self):
+        renombrado = [tab("modules", "Unidades del curso", position=1)]
+        item = inv.buscar_item(inv.leer_navegacion(ClienteTabs({9: renombrado}), 9),
+                               "Módulos", tab_id="modules")
+        self.assertEqual(item.etiqueta, "Unidades del curso")
+
+    def test_lo_que_no_esta_devuelve_none(self):
+        self.assertIsNone(inv.buscar_item(self.items, "Office 365"))
+
+
+class TestCambiarNavegacion(unittest.TestCase):
+    def test_ocultar_manda_hidden_true(self):
+        client = ClienteTabs()
+        fila = inv.cambiar_navegacion(client, aula(1), "Módulos", ocultar=True,
+                                      simular=False)
+        self.assertEqual(client.puts, [(1, "modules", {"hidden": "true"})])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+        self.assertEqual(fila["estado_antes"], inv.ESTADO_VISIBLE)
+        self.assertEqual(fila["estado_despues"], inv.ESTADO_OCULTO)
+
+    def test_habilitar_manda_hidden_false(self):
+        client = ClienteTabs()
+        fila = inv.cambiar_navegacion(client, aula(1), "Archivos", ocultar=False,
+                                      simular=False)
+        self.assertEqual(client.puts, [(1, "files", {"hidden": "false"})])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+
+    def test_no_escribe_si_ya_esta_asi(self):
+        client = ClienteTabs()
+        fila = inv.cambiar_navegacion(client, aula(1), "Archivos", ocultar=True,
+                                      simular=False)
+        self.assertEqual(client.puts, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+
+    def test_la_simulacion_lee_pero_no_escribe(self):
+        client = ClienteTabs()
+        fila = inv.cambiar_navegacion(client, aula(1), "Módulos", ocultar=True,
+                                      simular=True)
+        self.assertEqual(client.puts, [], "una simulación no debe escribir")
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+
+    def test_una_seccion_vacia_se_reporta_sin_efecto_y_no_se_escribe(self):
+        # Canvas contesta 200 a un PUT sobre un tab 'unused' y no cambia nada
+        # (comprobado). Contarlo como "cambiado" seria reportar un cambio que
+        # no ocurrio.
+        client = ClienteTabs()
+        fila = inv.cambiar_navegacion(client, aula(1), "Anuncios", ocultar=False,
+                                      simular=False)
+        self.assertEqual(client.puts, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_EFECTO)
+        self.assertEqual(fila["estado_despues"], inv.ESTADO_VACIO)
+        self.assertIn("vacía", fila["detalle"])
+
+    def test_el_aula_que_no_tiene_el_item_no_es_un_fallo(self):
+        client = ClienteTabs()
+        fila = inv.cambiar_navegacion(client, aula(1), "Office 365", ocultar=True,
+                                      simular=False)
+        self.assertEqual(client.puts, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_NO_ESTA)
+
+    def test_los_no_administrables_no_llegan_a_escribirse(self):
+        client = ClienteTabs()
+        fila = inv.cambiar_navegacion(client, aula(1), "Página de Inicio",
+                                      ocultar=True, simular=False)
+        self.assertEqual(client.puts, [], "Canvas responderia 400; no se gasta la llamada")
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+
+    def test_un_get_fallido_no_se_lee_como_ya_estaba(self):
+        client = ClienteTabs(rechaza_get=[1])
+        fila = inv.cambiar_navegacion(client, aula(1), "Módulos", ocultar=True,
+                                      simular=False)
+        self.assertEqual(client.puts, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("no se pudo leer", fila["detalle"])
+
+    def test_la_fila_lleva_todas_las_columnas(self):
+        fila = inv.cambiar_navegacion(ClienteTabs(), aula(1), "Módulos",
+                                      ocultar=True, simular=True)
+        self.assertEqual(set(fila), set(inv.COLUMNAS_NAVEGACION))
+
+    def test_un_fallo_no_detiene_el_lote(self):
+        client = ClienteTabs(rechaza_get=[2])
+        filas, errores = inv._revisar_en_paralelo(
+            lambda a: inv.cambiar_navegacion(client, a, "Módulos", True, simular=False),
+            [aula(1), aula(2), aula(3)])
+        self.assertEqual(errores, [])
+        por_curso = {f["curso_id"]: f["resultado"] for f in filas}
+        self.assertEqual(por_curso[1], inv.RESULTADO_CAMBIADA)
+        self.assertEqual(por_curso[2], inv.RESULTADO_ERROR)
+        self.assertEqual(por_curso[3], inv.RESULTADO_CAMBIADA)
+
+
+class TestCatalogoNavegacion(unittest.TestCase):
+    def test_lee_una_sola_aula(self):
+        client = ClienteTabs()
+        items, muestra = inv.catalogo_navegacion(client, [aula(1), aula(2), aula(3)])
+        self.assertEqual(muestra["curso_id"], 1)
+        self.assertEqual(len(items), len(TABS_AULA))
+
+    def test_si_la_primera_falla_prueba_con_la_siguiente(self):
+        client = ClienteTabs(rechaza_get=[1])
+        items, muestra = inv.catalogo_navegacion(client, [aula(1), aula(2)])
+        self.assertEqual(muestra["curso_id"], 2)
+        self.assertTrue(items)
+
+    def test_sin_ninguna_legible_devuelve_vacio(self):
+        client = ClienteTabs(rechaza_get=[1, 2])
+        items, muestra = inv.catalogo_navegacion(client, [aula(1), aula(2)])
+        self.assertEqual(items, [])
+        self.assertIsNone(muestra)
+
+
+class TestElegirItems(unittest.TestCase):
+    def setUp(self):
+        self.items = inv.leer_navegacion(ClienteTabs(), 1)
+
+    def _responder(self, texto):
+        inv.input = lambda _: texto
+        self.addCleanup(lambda: hasattr(inv, "input") and delattr(inv, "input"))
+
+    def test_varios_numeros(self):
+        # Los no administrables no se numeran: 1=Anuncios, 2=Archivos,
+        # 3=Modulos, 4=Chat.
+        self._responder("2,3")
+        self.assertEqual([e for e, _ in inv.elegir_items(self.items)],
+                         ["Archivos", "Módulos"])
+
+    def test_enter_cancela(self):
+        self._responder("")
+        self.assertEqual(inv.elegir_items(self.items), [])
+
+    def test_un_nombre_que_no_esta_en_la_muestra_se_acepta(self):
+        # 'Office 365' solo esta en algunas aulas: escribirlo a mano es la via
+        # para los items que el aula de muestra no tiene.
+        self._responder("Office 365")
+        self.assertEqual(inv.elegir_items(self.items), [("Office 365", "")])
+
+    def test_los_no_administrables_se_rechazan_aunque_se_escriban(self):
+        self._responder("Página de Inicio")
+        self.assertEqual(inv.elegir_items(self.items), [])
+
+    def test_no_se_repite_el_mismo_item(self):
+        self._responder("3,3,Módulos")
+        self.assertEqual(inv.elegir_items(self.items), [("Módulos", "modules")])
+
+
+class TestResumenNavegacion(unittest.TestCase):
+    def test_separa_los_cambios_de_lo_que_no_tuvo_efecto(self):
+        filas = [
+            inv._fila_navegacion(aula(1), "Anuncios", inv.RESULTADO_SIN_EFECTO),
+            inv._fila_navegacion(aula(2), "Anuncios", inv.RESULTADO_SIN_EFECTO),
+            inv._fila_navegacion(aula(3), "Módulos", inv.RESULTADO_CAMBIADA),
+            inv._fila_navegacion(aula(4), "Módulos", inv.RESULTADO_NO_ESTA),
+        ]
+        resumen = {f["indicador"]: f["valor"] for f in inv._resumen_navegacion(
+            [("Anuncios", "announcements"), ("Módulos", "modules")],
+            filas, ocultar=False, simular=False, errores=0)}
+        self.assertEqual(resumen["Sin efecto (sección vacía)"], 2)
+        self.assertEqual(resumen["Cambiados"], 1)
+        self.assertEqual(resumen["Aulas que no tienen el ítem"], 1)
+        # Y el desglose por ítem, que es lo que se mira cuando se eligen varios.
+        self.assertEqual(resumen["«Anuncios» — cambiados"], 0)
+        self.assertEqual(resumen["«Módulos» — cambiados"], 1)
 
 
 if __name__ == "__main__":
