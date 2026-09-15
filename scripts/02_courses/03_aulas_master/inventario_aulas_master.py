@@ -24,6 +24,31 @@ académicos con estudiantes— así que aquí van como constante
 (TERMS_POR_DEFECTO) y se pueden cambiar sin tocar el código con la variable
 de entorno AULAS_MASTER_TERM_IDS.
 
+EL MISMO KIT, TAMBIÉN SOBRE LOS CURSOS DE UN PERIODO
+----------------------------------------------------
+El script nació sobre esos dos periodos, pero ninguna de las acciones que
+escriben pregunta si el curso es un aula máster: todas reciben una fila de
+`fila_de_curso` y solo usan curso_id, estado y las columnas del informe. Lo
+único atado a las semillas era de dónde salía la LISTA.
+
+Eso lo desata `Origen` (ver su sección más abajo), que se elige con «Cambiar
+el origen» en el menú principal:
+
+    Aulas Máster          los periodos 105/106, se actúa sobre las activas
+    Periodos académicos   los que se elijan por nivel e INGRESO, se actúa
+                          sobre TODOS los cursos del término
+
+Los periodos académicos NO se listan a mano: los resuelve
+`canvas_toolkit.cli.seleccionar_periodos`, el mismo menú (nivel de estudio →
+lote vigente / INGRESO / term_id crudo) que usa 01_fechas_actividades.py.
+Reusarlo es lo que hace que un periodo se elija igual en todo el repositorio.
+
+La única acción que sigue siendo exclusiva de las semillas es el MOVIMIENTO
+de aulas, y no por descuido: sus dos destinos se deducen de reglas que solo
+existen para ellas —subcuenta = nivel del código + diseño instruccional del
+archivo del área; periodo = NIVEL_POR_PERIODO—. Sobre un curso con NRC no hay
+destino que resolver, así que se rechaza con un mensaje en vez de inventarlo.
+
 QUÉ ES UN AULA MÁSTER "ACTIVA"
 ------------------------------
 Lo dice el ID SIS, no el estado del curso: un aula máster activa tiene un
@@ -116,6 +141,7 @@ no tienen nada colgando (✔ = hecho):
     📣 Comunicación              anuncios y foros
          Anuncios
          Foros
+    🌐 Cambiar el origen (Aulas Máster / periodos académicos)
     🔄 Refrescar los cursos desde Canvas
 
 Declararlo entero es lo que fija DÓNDE entra cada función que venga, para que
@@ -130,13 +156,24 @@ que añadir una función es una línea más en la rama que le toca, no otro
 
 EL ALCANCE DE LAS ACCIONES QUE ESCRIBEN
 ---------------------------------------
-Todas pasan por `_elegir_alcance`: todas las aulas, un periodo, o UN SOLO
-CURSO pegando su URL (o su ID). Esa última vía resuelve el curso contra
-Canvas en vez de buscarlo en el inventario —puede no estar en los periodos
-105/106, y probar sobre uno cualquiera es justamente el caso— y avisa
-cuando lo pegado no es un aula máster activa, sin impedir la acción: es la
-forma de ver el efecto real en Canvas antes de soltarlo sobre las mil
+Todas pasan por `_elegir_alcance`: todos los cursos del origen, un periodo, o
+UN SOLO CURSO pegando su URL (o su ID). Esa última vía resuelve el curso
+contra Canvas en vez de buscarlo en el inventario —puede no estar en los
+periodos 105/106, y probar sobre uno cualquiera es justamente el caso— y
+avisa cuando lo pegado no es un aula máster activa, sin impedir la acción: es
+la forma de ver el efecto real en Canvas antes de soltarlo sobre las mil
 doscientas.
+
+Trabajando sobre un periodo académico el menú añade un filtro por
+CLASIFICACIÓN (cursos con NRC, sin ID SIS, otro formato...): en esos periodos
+entran todos los cursos del término, y separar los que llevan NRC de lo que
+comparte periodo sin serlo es lo que allí hace de filtro.
+
+Y ahí las salvaguardas suben de tono, porque el error ya no se corrige
+volviendo a copiar un aula: el aviso de estudiantes matriculados sale en los
+DOS sentidos —en una semilla lo delicado es que Canvas rechace despublicar;
+en un periodo, PUBLICAR es lo que le destapa el curso a gente matriculada— y
+la ejecución real sobre cursos con estudiantes pide una segunda confirmación.
 
 Todo sale de UNA sola descarga de cursos por corrida (se piden con include[]
 para no gastar una petición por curso) y se guarda en data/03_aulas_master/.
@@ -227,9 +264,11 @@ from canvas_toolkit import CanvasAPIError, CanvasClient, config
 from canvas_toolkit.asignaturas import PATRON_SIS_CURSO
 from canvas_toolkit.cli import (
     a_fecha_local, confirmar, contar as _n, elegir_opcion,
-    listar_cursos_por_termino, pedir_cursos_por_id, preguntar_modo, titulo,
+    listar_cursos_por_termino, pedir_cursos_por_id, preguntar_modo,
+    seleccionar_periodos, titulo,
 )
 from canvas_toolkit.io_utils import backup_file, generate_timestamp, get_output_dir
+from canvas_toolkit.terms import TermsFileNoEncontrado, cargar_terms
 
 init(autoreset=True)
 
@@ -442,13 +481,38 @@ def nombre_periodo(client: CanvasClient, term_id: str, cursos: Sequence[dict]) -
 
 @dataclass
 class Inventario:
-    """El censo de una corrida: las filas y los periodos de los que salieron."""
+    """El censo de una corrida: las filas y los periodos de los que salieron.
+
+    `solo_master` dice de qué universo salieron (ver `Origen`): de los periodos
+    semilla 105/106, donde lo que interesa son las aulas bien codificadas, o de
+    periodos académicos, donde los cursos llevan NRC y no hay ninguna aula
+    activa que filtrar. Viaja con los datos y no como parámetro suelto porque
+    las acciones ya reciben el inventario, y un flag que se pasa aparte se
+    acaba olvidando justo en la llamada que importa.
+    """
     filas: List[dict] = field(default_factory=list)
     periodos: Dict[str, str] = field(default_factory=dict)  # term_id -> nombre
+    solo_master: bool = True
 
     @property
     def activas(self) -> List[dict]:
         return [f for f in self.filas if f["clasificacion"] == CLASIF_ACTIVA]
+
+    @property
+    def objetivo(self) -> List[dict]:
+        """Los cursos sobre los que actúan las acciones que escriben.
+
+        Es el reemplazo de `activas` al principio de cada `ejecutar_*`: en las
+        aulas máster devuelve exactamente lo de antes, y en un periodo
+        académico devuelve todos los cursos del término.
+        """
+        return self.activas if self.solo_master else self.filas
+
+    @property
+    def etiqueta_objetivo(self) -> Tuple[str, str]:
+        """(singular, plural) de lo que se está tocando, para los mensajes."""
+        return ("aula máster activa", "aulas máster activas") if self.solo_master \
+            else ("curso", "cursos")
 
     @property
     def en_periodo_equivocado(self) -> List[dict]:
@@ -473,9 +537,14 @@ class Inventario:
         return conteo
 
 
-def descargar(client: CanvasClient, term_ids: Sequence[str]) -> Inventario:
-    """Los cursos de cada periodo, clasificados. Una llamada paginada por periodo."""
-    inventario = Inventario()
+def descargar(client: CanvasClient, term_ids: Sequence[str],
+              solo_master: bool = True) -> Inventario:
+    """Los cursos de cada periodo, clasificados. Una llamada paginada por periodo.
+
+    `solo_master` no cambia lo que se descarga —siempre son todos los cursos
+    del término— sino cómo se lee después: ver `Inventario.objetivo`.
+    """
+    inventario = Inventario(solo_master=solo_master)
     for term_id in term_ids:
         print(Fore.WHITE + f"\n📥 Periodo {term_id}: listando cursos…")
         cursos = listar_cursos_por_termino(client, term_id, ACCOUNT_ID, include=INCLUDES)
@@ -486,8 +555,15 @@ def descargar(client: CanvasClient, term_ids: Sequence[str]) -> Inventario:
         inventario.filas.extend(filas)
 
         activas = sum(1 for f in filas if f["clasificacion"] == CLASIF_ACTIVA)
-        print(Fore.GREEN + f"   ✅ {periodo} — {_n(len(filas), 'curso')}, "
-                           f"{_n(activas, 'aula máster activa', 'aulas máster activas')}")
+        # En un periodo académico contar aulas activas no dice nada (son cero
+        # por definición: sus cursos llevan NRC), así que se informa de lo que
+        # sí importa allí — cuántos cursos con NRC trae el periodo.
+        if solo_master:
+            detalle = _n(activas, "aula máster activa", "aulas máster activas")
+        else:
+            con_nrc = sum(1 for f in filas if f["clasificacion"] == CLASIF_CURSO_NRC)
+            detalle = f"{_n(con_nrc, 'curso')} con NRC"
+        print(Fore.GREEN + f"   ✅ {periodo} — {_n(len(filas), 'curso')}, {detalle}")
     return inventario
 
 
@@ -1024,13 +1100,20 @@ def _revisar_en_paralelo(revisar: Callable[[dict], Any], aulas: Sequence[dict],
 
 
 def generar_informe_simuladores(client: CanvasClient, inventario: Inventario) -> Optional[Path]:
-    """Informe de qué Aulas Máster tienen el simulador PLEXIN y dónde."""
-    aulas = inventario.activas
+    """Informe de qué cursos tienen el simulador PLEXIN y dónde.
+
+    Es solo lectura y la sonda no distingue aulas de cursos con NRC, así que
+    sirve igual para un periodo académico: saber qué cursos del periodo
+    heredaron el simulador de su semilla es justamente una de las preguntas
+    que se hacen tras el despliegue.
+    """
+    aulas = inventario.objetivo
     if not aulas:
-        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas que revisar.")
+        print(Fore.YELLOW + f"\n⚠️  No hay {inventario.etiqueta_objetivo[1]} que revisar.")
         return None
 
-    titulo(f"🎮 Simuladores (LTI PLEXIN) — {_n(len(aulas), 'aula')} por revisar")
+    unidad = "aula" if inventario.solo_master else "curso"
+    titulo(f"🎮 Simuladores (LTI PLEXIN) — {_n(len(aulas), unidad)} por revisar")
     print(Fore.WHITE + "Se busca la LTI PLEXIN en la herramienta instalada, los ítems de "
                        "módulo,\nlas actividades y la navegación del curso.")
 
@@ -1289,13 +1372,19 @@ def _fila_ebooks(revision: RevisionCurso) -> dict:
 
 
 def generar_informe_ebooks(client: CanvasClient, inventario: Inventario) -> Optional[Path]:
-    """Informe de qué Aulas Máster tienen E-Books, cuántos y en qué página."""
-    aulas = inventario.activas
+    """Informe de qué cursos tienen E-Books, cuántos y en qué página.
+
+    Solo lectura, y las dos páginas donde vive el botón ('Inicio' y 'Material
+    de trabajo') son las mismas en un curso con NRC que en su semilla, porque
+    se copian de ella.
+    """
+    aulas = inventario.objetivo
     if not aulas:
-        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas que revisar.")
+        print(Fore.YELLOW + f"\n⚠️  No hay {inventario.etiqueta_objetivo[1]} que revisar.")
         return None
 
-    titulo(f"📚 E-Books — {_n(len(aulas), 'aula')} por revisar")
+    unidad = "aula" if inventario.solo_master else "curso"
+    titulo(f"📚 E-Books — {_n(len(aulas), unidad)} por revisar")
     print(Fore.WHITE + f"Se buscan enlaces a {DOMINIO_EBOOKS} dentro del HTML de las páginas\n"
                        "'Inicio' y 'Material de trabajo', que es donde se inserta el botón.")
 
@@ -1520,8 +1609,9 @@ def cambiar_publicacion(client: CanvasClient, aula: dict, evento: str,
 
 
 def _elegir_alcance(inventario: Inventario, aulas: List[dict],
-                    client: Optional[CanvasClient] = None) -> Optional[List[dict]]:
-    """Sobre qué aulas se va a actuar. None si el usuario se echa atrás.
+                    client: Optional[CanvasClient] = None,
+                    solo_master: bool = True) -> Optional[List[dict]]:
+    """Sobre qué cursos se va a actuar. None si el usuario se echa atrás.
 
     Actuar sobre las 1200 de golpe es lo normal aquí, pero poder acotar a un
     periodo es la diferencia entre probar y no probar antes de soltar el
@@ -1531,25 +1621,57 @@ def _elegir_alcance(inventario: Inventario, aulas: List[dict],
 
     Con `client` se ofrece esa opción; sin él el menú queda como estaba, para
     no obligar a todos los llamadores a pasarlo.
+
+    `solo_master` distingue los dos universos (ver `Origen`). En las aulas
+    máster la lista ya viene filtrada a las activas y el menú habla de aulas.
+    En un periodo académico entran TODOS los cursos del término, así que se
+    añade el filtro por clasificación: es la forma de separar los cursos con
+    NRC de lo que comparte periodo con ellos sin serlo.
     """
-    etiquetas = [f"Todas las aulas máster activas ({_n(len(aulas), 'aula')})"]
+    nombre_uno, nombre_varios = ("aula", "aulas") if solo_master else ("curso", "cursos")
+    todas = (f"Todas las aulas máster activas ({_n(len(aulas), 'aula')})" if solo_master
+             else f"Todos los cursos de los periodos ({_n(len(aulas), 'curso')})")
+
+    etiquetas = [todas]
     periodos = list(inventario.periodos.items())
     for term_id, nombre in periodos:
         cuantas = sum(1 for a in aulas if a["periodo_id"] == term_id)
-        etiquetas.append(f"Solo el periodo {term_id} — {nombre} ({_n(cuantas, 'aula')})")
+        etiquetas.append(f"Solo el periodo {term_id} — {nombre} "
+                         f"({_n(cuantas, nombre_uno, nombre_varios)})")
+
+    # Solo tiene sentido ofrecer el filtro cuando hay más de una clasificación
+    # entre los cursos: en las aulas máster todas son activas por definición.
+    clasificaciones: List[str] = []
+    if not solo_master:
+        presentes = {a["clasificacion"] for a in aulas}
+        clasificaciones = [c for c in CLASIFICACIONES if c in presentes]
+        if len(clasificaciones) > 1:
+            for clasificacion in clasificaciones:
+                cuantos = sum(1 for a in aulas if a["clasificacion"] == clasificacion)
+                etiquetas.append(f"Solo «{clasificacion}» ({_n(cuantos, 'curso')})")
+        else:
+            clasificaciones = []
+
     if client is not None:
         etiquetas.append("Un solo curso, pegando su URL o su ID")
     etiquetas.append("Cancelar")
 
-    opcion = int(elegir_opcion("¿Sobre qué aulas?", etiquetas))
+    pregunta = "¿Sobre qué aulas?" if solo_master else "¿Sobre qué cursos?"
+    opcion = int(elegir_opcion(pregunta, etiquetas))
     if opcion == len(etiquetas):
         return None
     if opcion == 1:
         return aulas
     if client is not None and opcion == len(etiquetas) - 1:
         return _elegir_curso_suelto(client, aulas)
-    term_id = periodos[opcion - 2][0]
-    return [a for a in aulas if a["periodo_id"] == term_id]
+
+    indice = opcion - 2
+    if indice < len(periodos):
+        term_id = periodos[indice][0]
+        return [a for a in aulas if a["periodo_id"] == term_id]
+
+    clasificacion = clasificaciones[indice - len(periodos)]
+    return [a for a in aulas if a["clasificacion"] == clasificacion]
 
 
 def _elegir_curso_suelto(client: CanvasClient,
@@ -1579,18 +1701,19 @@ def _elegir_curso_suelto(client: CanvasClient,
 
 def ejecutar_publicacion(client: CanvasClient, inventario: Inventario,
                          evento: str) -> Optional[Path]:
-    """Publica o despublica en bloque las Aulas Máster elegidas."""
+    """Publica o despublica en bloque los cursos elegidos."""
     verbo = VERBO[evento]
     objetivo = ESTADO_OBJETIVO[evento]
 
-    aulas = inventario.activas
+    aulas = inventario.objetivo
     if not aulas:
-        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
+        print(Fore.YELLOW + f"\n⚠️  No hay {inventario.etiqueta_objetivo[1]}.")
         return None
 
-    titulo(f"🚦 {verbo.capitalize()} Aulas Máster — ESCRIBE EN CANVAS")
+    que = "Aulas Máster" if inventario.solo_master else "cursos"
+    titulo(f"🚦 {verbo.capitalize()} {que} — ESCRIBE EN CANVAS")
 
-    elegidas = _elegir_alcance(inventario, aulas, client)
+    elegidas = _elegir_alcance(inventario, aulas, client, inventario.solo_master)
     if elegidas is None:
         print(Fore.YELLOW + "Cancelado.")
         return None
@@ -1601,27 +1724,45 @@ def ejecutar_publicacion(client: CanvasClient, inventario: Inventario,
     por_cambiar = [a for a in elegidas if a["estado"] != objetivo]
     ya_estaban = [a for a in elegidas if a["estado"] == objetivo]
 
-    print(Fore.WHITE + f"\n  Aulas elegidas:      {len(elegidas)}")
+    unidad = "aula" if inventario.solo_master else "curso"
+    print(Fore.WHITE + f"\n  {unidad.capitalize()}s elegidos:   {len(elegidas)}")
     print(Fore.WHITE + f"  Ya están «{objetivo}»: {len(ya_estaban)} (no se tocan)")
     print(Fore.CYAN + Style.BRIGHT + f"  Se van a {verbo}:    {len(por_cambiar)}")
 
     if not por_cambiar:
-        print(Fore.GREEN + f"\n✅ No hay nada que hacer: todas están ya «{objetivo}».")
+        print(Fore.GREEN + f"\n✅ No hay nada que hacer: todos están ya «{objetivo}».")
         return None
 
-    if evento == EVENTO_DESPUBLICAR:
-        con_estudiantes = [a for a in por_cambiar if (a["estudiantes"] or 0) > 0]
-        if con_estudiantes:
-            print(Fore.YELLOW + f"\n⚠️  {_n(len(con_estudiantes), 'de esas aulas tiene', 'de esas aulas tienen')} "
-                                "estudiantes matriculados.")
-            print(Fore.WHITE + "   Canvas rechaza despublicar un curso que ya tenga entregas; "
-                               "esas\n   aulas fallarán y quedarán como están, anotadas en el informe.")
+    # El aviso de estudiantes va en los DOS sentidos, y no solo al despublicar
+    # como cuando el kit vivía únicamente sobre las semillas. En un aula máster
+    # tener estudiantes es la excepción y lo único delicado es que Canvas
+    # rechace despublicar; en un periodo académico es la norma, y PUBLICAR es
+    # justamente lo que le destapa el curso a gente matriculada.
+    con_estudiantes = [a for a in por_cambiar if (a["estudiantes"] or 0) > 0]
+    if con_estudiantes and evento == EVENTO_DESPUBLICAR:
+        print(Fore.YELLOW + f"\n⚠️  {_n(len(con_estudiantes), f'de esos {unidad}s tiene', f'de esos {unidad}s tienen')} "
+                            "estudiantes matriculados.")
+        print(Fore.WHITE + "   Canvas rechaza despublicar un curso que ya tenga entregas; "
+                           f"esos\n   {unidad}s fallarán y quedarán como están, anotados en el informe.")
+    elif con_estudiantes:
+        print(Fore.YELLOW + f"\n⚠️  {_n(len(con_estudiantes), f'de esos {unidad}s tiene', f'de esos {unidad}s tienen')} "
+                            "estudiantes matriculados.")
+        print(Fore.WHITE + "   Publicarlos les destapa el contenido de inmediato. "
+                           "Revisa el informe\n   de simulación antes de aplicar.")
 
     simular = preguntar_modo()
     if not simular and not confirmar(
-            f"\n¿Confirmas {verbo.upper()} {_n(len(por_cambiar), 'aula')} en Canvas?"):
+            f"\n¿Confirmas {verbo.upper()} {_n(len(por_cambiar), unidad)} en Canvas?"):
         print(Fore.YELLOW + "Cancelado.")
         return None
+
+    # Segunda confirmación solo fuera de las semillas: aquí un error no se
+    # corrige volviendo a copiar el aula, lo ven estudiantes reales.
+    if not simular and not inventario.solo_master and con_estudiantes:
+        if not confirmar(f"⚠️  {_n(len(con_estudiantes), 'curso')} con estudiantes "
+                         "matriculados. ¿Seguro?"):
+            print(Fore.YELLOW + "Cancelado.")
+            return None
 
     filas, errores = _revisar_en_paralelo(
         lambda aula: cambiar_publicacion(client, aula, evento, simular),
@@ -1794,14 +1935,14 @@ def aplicar_ajuste(client: CanvasClient, aula: dict, ajuste: Ajuste,
 def ejecutar_ajuste(client: CanvasClient, inventario: Inventario,
                     ajuste: Ajuste) -> Optional[Path]:
     """Aplica un ajuste de configuración a las Aulas Máster elegidas."""
-    aulas = inventario.activas
+    aulas = inventario.objetivo
     if not aulas:
-        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
+        print(Fore.YELLOW + f"\n⚠️  No hay {inventario.etiqueta_objetivo[1]}.")
         return None
 
     titulo(f"🔧 {ajuste.nombre} — ESCRIBE EN CANVAS")
 
-    elegidas = _elegir_alcance(inventario, aulas, client)
+    elegidas = _elegir_alcance(inventario, aulas, client, inventario.solo_master)
     if elegidas is None:
         print(Fore.YELLOW + "Cancelado.")
         return None
@@ -2131,14 +2272,14 @@ def ejecutar_navegacion(client: CanvasClient, inventario: Inventario,
                         ocultar: bool) -> Optional[Path]:
     """Habilita o deshabilita ítems de navegación en las Aulas Máster elegidas."""
     verbo = "deshabilitar" if ocultar else "habilitar"
-    aulas = inventario.activas
+    aulas = inventario.objetivo
     if not aulas:
-        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
+        print(Fore.YELLOW + f"\n⚠️  No hay {inventario.etiqueta_objetivo[1]}.")
         return None
 
     titulo(f"🧭 Navegación: {verbo} ítems — ESCRIBE EN CANVAS")
 
-    elegidas = _elegir_alcance(inventario, aulas, client)
+    elegidas = _elegir_alcance(inventario, aulas, client, inventario.solo_master)
     if elegidas is None:
         print(Fore.YELLOW + "Cancelado.")
         return None
@@ -2432,9 +2573,9 @@ def ordenar_navegacion(client: CanvasClient, aula: dict,
 
 def ejecutar_orden(client: CanvasClient, inventario: Inventario) -> Optional[Path]:
     """Aplica el orden canónico de navegación a las Aulas Máster elegidas."""
-    aulas = inventario.activas
+    aulas = inventario.objetivo
     if not aulas:
-        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
+        print(Fore.YELLOW + f"\n⚠️  No hay {inventario.etiqueta_objetivo[1]}.")
         return None
 
     titulo("↕️  Orden de la navegación — ESCRIBE EN CANVAS")
@@ -2445,7 +2586,7 @@ def ejecutar_orden(client: CanvasClient, inventario: Inventario) -> Optional[Pat
                        "  instale después) quedan detrás, conservando su orden actual.")
     print(Fore.CYAN + "  La visibilidad NO se toca: para eso están habilitar y deshabilitar.")
 
-    elegidas = _elegir_alcance(inventario, aulas, client)
+    elegidas = _elegir_alcance(inventario, aulas, client, inventario.solo_master)
     if elegidas is None:
         print(Fore.YELLOW + "Cancelado.")
         return None
@@ -2542,7 +2683,8 @@ def aulas_para_lti(inventario: Inventario, solo_sin_lti: bool = False,
     que no tienen la herramienta: crearla es lo único donde el alcance no se
     puede elegir a ojo, porque cuáles faltan no se sabe hasta preguntarlo.
     """
-    elegidas = _elegir_alcance(inventario, inventario.activas)
+    elegidas = _elegir_alcance(inventario, inventario.objetivo, None,
+                               inventario.solo_master)
     if elegidas is None or not solo_sin_lti:
         return elegidas
 
@@ -2798,10 +2940,10 @@ def _fila_lti(estado: EstadoLTI, herramienta: HerramientaLTI) -> dict:
 
 def generar_informe_lti(client: CanvasClient, inventario: Inventario,
                         herramienta: HerramientaLTI) -> Optional[Path]:
-    """Informe 1: qué aulas tienen la LTI, cómo se llama y dónde está."""
-    aulas = inventario.activas
+    """Informe 1: qué cursos tienen la LTI, cómo se llama y dónde está."""
+    aulas = inventario.objetivo
     if not aulas:
-        print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
+        print(Fore.YELLOW + f"\n⚠️  No hay {inventario.etiqueta_objetivo[1]}.")
         return None
 
     titulo(f"🧰 {herramienta.nombre} — inventario (solo lectura)")
@@ -3412,6 +3554,19 @@ def ejecutar_movimiento(client: CanvasClient, inventario: Inventario,
     es_subcuenta = tipo == MOVIMIENTO_SUBCUENTA
     etiqueta = "Subcuenta" if es_subcuenta else "Periodo"
 
+    # La ÚNICA acción que sigue siendo exclusiva de las aulas máster, y no por
+    # descuido: los dos destinos se deducen de reglas que solo existen para las
+    # semillas —subcuenta = nivel del código + diseño instruccional del archivo
+    # del área; periodo = NIVEL_POR_PERIODO (105/106)—. Sobre un curso con NRC
+    # no hay destino que resolver, y mover un curso con estudiantes de periodo
+    # o de subcuenta es una operación distinta que nadie ha pedido aquí.
+    if not inventario.solo_master:
+        print(Fore.YELLOW + "\n⚠️  El movimiento de aulas solo aplica a las Aulas Máster.")
+        print(Fore.WHITE + "   Sus destinos se deducen del código SIS y del diseño "
+                           "instruccional,\n   que solo existen para las semillas. "
+                           "Cambia el origen a Aulas Máster.")
+        return None
+
     aulas = inventario.activas
     if not aulas:
         print(Fore.YELLOW + "\n⚠️  No hay aulas máster activas.")
@@ -3688,6 +3843,99 @@ def menu_movimiento(client: CanvasClient, sesion: "Sesion") -> None:
     ])
 
 
+# ── El universo de cursos: aulas máster o periodos académicos ────────────
+#
+# El kit nació sobre los periodos 105/106, pero NINGUNA de las acciones que
+# escriben pregunta si el curso es un aula máster: todas reciben una fila de
+# `fila_de_curso` y solo usan curso_id, estado y las columnas del informe. La
+# prueba ya estaba en el script — `cursos_por_id_como_aulas` fabrica esas
+# mismas filas para cursos cualesquiera pegados por URL, y `_elegir_curso_suelto`
+# los deja pasar con un aviso, no con un bloqueo.
+#
+# Así que lo único atado a las aulas máster era de dónde salía la LISTA. Eso es
+# lo que `Origen` desata: qué términos se inventarían y cómo se lee lo que hay
+# dentro. Con `solo_master` se conserva el comportamiento de siempre (actuar
+# sobre `inventario.activas`); sin él, el universo son todos los cursos del
+# periodo y la clasificación pasa a ser un filtro que se ofrece, no una regla.
+#
+# Los periodos académicos NO se listan a mano: los resuelve
+# `canvas_toolkit.cli.seleccionar_periodos`, el mismo menú (nivel de estudio →
+# lote vigente / INGRESO / term_id crudo) que usa 01_fechas_actividades.py.
+# Reusarlo es lo que hace que un periodo se elija igual en todo el repositorio.
+
+
+@dataclass(frozen=True)
+class Origen:
+    """De dónde salen los cursos de una corrida, y cómo leerlos.
+
+    `solo_master` no es cosmético: decide si las acciones actúan sobre
+    `inventario.activas` (las aulas bien codificadas) o sobre todos los cursos
+    del término. En un periodo académico no hay ninguna aula activa —sus
+    cursos llevan NRC—, así que mantener el filtro dejaría el kit sin nada
+    sobre lo que actuar.
+    """
+    term_ids: Tuple[str, ...]
+    etiqueta: str
+    solo_master: bool = True
+
+    @classmethod
+    def aulas_master(cls) -> "Origen":
+        ids = tuple(terms_configurados())
+        return cls(term_ids=ids, etiqueta=f"Aulas Máster (periodos {', '.join(ids)})",
+                   solo_master=True)
+
+    @classmethod
+    def periodos(cls, seleccionados: Sequence[Any]) -> "Origen":
+        """Desde los PeriodoSeleccionado que devuelve el toolkit."""
+        ids = tuple(str(p.term_id) for p in seleccionados)
+        etiquetas = [p.etiqueta for p in seleccionados]
+        # La etiqueta se recorta: un lote de doce periodos no cabe en el
+        # encabezado del menú, y lo que importa ahí es reconocer el origen.
+        visibles = ", ".join(etiquetas[:3])
+        if len(etiquetas) > 3:
+            visibles += f" (+{len(etiquetas) - 3} más)"
+        return cls(term_ids=ids, etiqueta=f"Periodos académicos: {visibles}",
+                   solo_master=False)
+
+
+def elegir_origen() -> Optional[Origen]:
+    """Menú del universo de cursos. None si el usuario se echa atrás.
+
+    Los periodos académicos se eligen con el selector del toolkit, que ya
+    cubre las cuatro vías (lote vigente, INGRESO, term_id crudo) y valida el
+    INGRESO contra el CSV antes de gastar una sola llamada a la API. Por eso
+    no recibe cliente: aquí no se habla con Canvas — la descarga la hace
+    después `Sesion.datos()` con los términos que salgan de aquí.
+    """
+    opcion = elegir_opcion("🌐 ¿Sobre qué cursos vas a trabajar?", [
+        f"Aulas Máster — los periodos {', '.join(terms_configurados())}",
+        "Cursos de periodos académicos — se eligen por nivel e INGRESO",
+        "Cancelar",
+    ])
+    if opcion == "3":
+        return None
+    if opcion == "1":
+        return Origen.aulas_master()
+
+    try:
+        df_terms = cargar_terms()
+    except (TermsFileNoEncontrado, ValueError) as e:
+        print(Fore.RED + f"\n❌ No se pudieron leer los periodos: {e}")
+        return None
+
+    seleccionados = seleccionar_periodos(df_terms)
+    if not seleccionados:
+        return None
+
+    print(Fore.YELLOW + "\n  ⚠️  Vas a trabajar sobre CURSOS CON ESTUDIANTES, no sobre "
+                        "aulas semilla.")
+    print(Fore.WHITE + "     Las acciones que escriben afectan lo que ven los "
+                       "estudiantes matriculados.")
+    if not confirmar("\n¿Continuar con estos periodos?"):
+        return None
+    return Origen.periodos(seleccionados)
+
+
 # ── Sesión y menú ────────────────────────────────────────────────────────
 
 class Sesion:
@@ -3695,12 +3943,21 @@ class Sesion:
 
     Los dos informes salen de los mismos datos: bajarlos una vez y generarlos
     seguidos cuesta la mitad de cuota de API que hacerlo por separado.
+
+    El `origen` viaja con la sesión porque decide dos cosas a la vez: qué
+    términos se descargan y si las acciones actúan sobre las aulas activas o
+    sobre todos los cursos. Cambiarlo invalida el inventario en memoria — son
+    otros cursos.
     """
 
-    def __init__(self, client: CanvasClient, term_ids: Sequence[str]):
+    def __init__(self, client: CanvasClient, origen: Origen):
         self.client = client
-        self.term_ids = list(term_ids)
+        self.origen = origen
         self._inventario: Optional[Inventario] = None
+
+    @property
+    def term_ids(self) -> List[str]:
+        return list(self.origen.term_ids)
 
     @property
     def descargado(self) -> bool:
@@ -3708,8 +3965,17 @@ class Sesion:
 
     def datos(self) -> Inventario:
         if self._inventario is None:
-            self._inventario = descargar(self.client, self.term_ids)
+            self._inventario = descargar(self.client, self.origen.term_ids,
+                                         solo_master=self.origen.solo_master)
         return self._inventario
+
+    def objetivo(self) -> List[dict]:
+        """Los cursos sobre los que actúan las acciones, según el origen."""
+        return self.datos().objetivo
+
+    def cambiar_origen(self, origen: Origen) -> None:
+        self.origen = origen
+        self.refrescar()
 
     def refrescar(self) -> None:
         self._inventario = None
@@ -3718,6 +3984,16 @@ class Sesion:
         self.refrescar()
         print(Fore.GREEN + "\n✅ Cursos descartados: el próximo informe "
                            "los vuelve a descargar de Canvas.")
+
+    def elegir_origen_y_avisar(self) -> None:
+        nuevo = elegir_origen()
+        if nuevo is None:
+            print(Fore.YELLOW + "Sin cambios: se sigue en "
+                  + self.origen.etiqueta + ".")
+            return
+        self.cambiar_origen(nuevo)
+        print(Fore.GREEN + f"\n✅ Ahora se trabaja sobre: {nuevo.etiqueta}")
+        print(Fore.WHITE + "   Los cursos se descargan en el próximo informe o acción.")
 
 
 MARCA_PENDIENTE = "· (pendiente)"
@@ -3839,15 +4115,16 @@ def main() -> None:
     if not config.validate():
         sys.exit(1)
 
-    titulo("🌱 Canvas LMS — Inventario de Aulas Máster")
+    titulo("🌱 Canvas LMS — Aulas Máster y cursos de periodo")
 
-    term_ids = terms_configurados()
-    print(Fore.WHITE + f"Periodos de Canvas a inventariar: {', '.join(term_ids)}")
+    print(Fore.WHITE + "Arranca sobre las Aulas Máster. Con «Cambiar el origen» se pasa a "
+                       "los cursos\nde cualquier periodo académico, y el mismo kit de "
+                       "acciones aplica sobre ellos.")
     print(Fore.WHITE + "Un aula máster activa es la que tiene ID SIS "
                        "'<CÓDIGO>-000000' (p. ej. TIC-52650-000000).")
 
     client = CanvasClient(timeout=TIMEOUT_HTTP)
-    sesion = Sesion(client, term_ids)
+    sesion = Sesion(client, Origen.aulas_master())
 
     # El árbol completo. Las opciones sin acción son las que faltan por
     # construir: se muestran marcadas para que el menú sea también el mapa de
@@ -3911,11 +4188,15 @@ def main() -> None:
               ]),
     ]
 
-    extras = [Opcion("🔄 Refrescar los cursos desde Canvas", sesion.refrescar_y_avisar)]
+    extras = [
+        Opcion("🌐 Cambiar el origen (Aulas Máster / periodos académicos)",
+               sesion.elegir_origen_y_avisar),
+        Opcion("🔄 Refrescar los cursos desde Canvas", sesion.refrescar_y_avisar),
+    ]
 
     def encabezado() -> str:
         estado = "en memoria" if sesion.descargado else "sin descargar"
-        return f"🧭 Menú principal — periodos {', '.join(term_ids)} · cursos {estado}"
+        return f"🧭 Menú principal — {sesion.origen.etiqueta} · cursos {estado}"
 
     recorrer_menu(encabezado, menu_principal(grupos, extras), etiqueta_salida="🚪 Salir")
     print(Fore.YELLOW + "\n👋 Hasta pronto.")

@@ -272,11 +272,15 @@ Migra los contenidos de un Aula Máster ya montada en Canvas a sus NRC hijos. **
 
 ### `scripts/02_courses/03_aulas_master/inventario_aulas_master.py` `canvas_toolkit`
 
-Censo, control de calidad y administracion de las Aulas Máster (cursos semilla / BluePrint) alojadas en los periodos de Canvas 105 y 106. **Solo lectura.** Menú jerárquico declarado entero —`Catálogo de aulas`, `Configuración del aula`, `Contenidos`, `Usuarios`, `Comunicación`— con las funciones aún no construidas visibles y marcadas `(pendiente)`, para que el propio menú sirva de mapa de lo previsto. Todo sale de una sola descarga de cursos por corrida.
+Censo, control de calidad y administracion de las Aulas Máster (cursos semilla / BluePrint) alojadas en los periodos de Canvas 105 y 106. Menú jerárquico declarado entero —`Catálogo de aulas`, `Configuración del aula`, `Contenidos`, `Usuarios`, `Comunicación`— con las funciones aún no construidas visibles y marcadas `(pendiente)`, para que el propio menú sirva de mapa de lo previsto. Todo sale de una sola descarga de cursos por corrida.
+
+**El mismo kit aplica a los cursos de cualquier periodo académico.** Ninguna de las acciones pregunta si el curso es un aula máster: lo único atado a las semillas era de dónde salía la lista. Con «Cambiar el origen» se pasa de los periodos 105/106 a los periodos que se elijan por nivel e INGRESO — reutilizando `canvas_toolkit.cli.seleccionar_periodos`, el mismo selector de `01_fechas_actividades.py` — y allí se actúa sobre todos los cursos del término. La única excepción es el movimiento de aulas, que se rechaza fuera de las semillas porque sus destinos se deducen del código SIS y del diseño instruccional.
 
 | | |
 |---|---|
-| **Entrada** | Ninguna: los periodos son constantes del script (`105`, `106`), configurables con `AULAS_MASTER_TERM_IDS` |
+| **Entrada** | Ninguna para las Aulas Máster: los periodos son constantes del script (`105`, `106`), configurables con `AULAS_MASTER_TERM_IDS`. Para los cursos de periodo, el INGRESO o el ID de término, vía `data/00_terms/terms_power_bi.csv` |
+| **Origen de los cursos** | `Aulas Máster` (105/106, se actúa sobre las activas) o `Periodos académicos` (se actúa sobre todos los cursos del término, con filtro opcional por clasificación). El movimiento de aulas solo existe en el primero |
+| **Salvaguardas fuera de las semillas** | El aviso de estudiantes matriculados sale en los dos sentidos (publicar destapa el curso; despublicar lo rechaza Canvas si hay entregas) y la ejecución real sobre cursos con estudiantes pide una segunda confirmación |
 | **Salida** | `data/03_aulas_master/`: `inventario_aulas_master_<ts>.xlsx`, `aulas_master_activas_<ts>.xlsx` y `simuladores_plexin_<ts>.xlsx` |
 | **Clasificación** | Aula máster activa (ID SIS `<CÓDIGO>-000000`, p. ej. `TIC-52650-000000`) · Termina en -000000 con código irregular · Curso con NRC · Sin ID SIS · ID SIS con otro formato |
 | **Reglas que verifica** | Un código, una sola aula (hoja `Codigos_Duplicados`) · el nivel del código concuerda con su periodo — 4=Pregrado→105, 5=Posgrado→106 (hoja `Periodo_Equivocado`) |

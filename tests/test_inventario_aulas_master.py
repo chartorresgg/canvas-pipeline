@@ -243,6 +243,152 @@ class TestInformes(unittest.TestCase):
         self.assertTrue(hojas["Aulas_Master_Activas"].empty)
 
 
+class TestOrigen(unittest.TestCase):
+    """De dónde salen los cursos de una corrida (aulas máster o periodos)."""
+
+    def test_aulas_master_usa_los_terminos_configurados(self):
+        origen = inv.Origen.aulas_master()
+        self.assertTrue(origen.solo_master)
+        self.assertEqual(list(origen.term_ids), inv.terms_configurados())
+
+    def test_periodos_academicos_no_filtran_por_aula_master(self):
+        # Es la decisión central: un periodo académico no tiene ni una aula
+        # activa (sus cursos llevan NRC), así que mantener el filtro dejaría
+        # el kit sin nada sobre lo que actuar.
+        seleccionados = [
+            inv_periodo_falso("1163", "202680-K1"),
+            inv_periodo_falso("1164", "202680-K2"),
+        ]
+        origen = inv.Origen.periodos(seleccionados)
+        self.assertFalse(origen.solo_master)
+        self.assertEqual(list(origen.term_ids), ["1163", "1164"])
+        self.assertIn("202680-K1", origen.etiqueta)
+
+    def test_la_etiqueta_se_recorta_en_lotes_grandes(self):
+        # Doce periodos no caben en el encabezado del menú.
+        seleccionados = [inv_periodo_falso(str(1000 + i), f"20268{i}-K1")
+                         for i in range(6)]
+        etiqueta = inv.Origen.periodos(seleccionados).etiqueta
+        self.assertIn("+3 más", etiqueta)
+
+
+class _PeriodoFalso:
+    """Lo mínimo que Origen.periodos usa de un PeriodoSeleccionado."""
+
+    def __init__(self, term_id, etiqueta):
+        self.term_id = term_id
+        self.etiqueta = etiqueta
+
+
+def inv_periodo_falso(term_id, etiqueta):
+    return _PeriodoFalso(term_id, etiqueta)
+
+
+class TestObjetivoDelInventario(unittest.TestCase):
+    """Qué cursos ve una acción según el universo del que salieron."""
+
+    def test_en_aulas_master_solo_las_activas(self):
+        inventario = inventario_de_prueba()          # solo_master por defecto
+        self.assertTrue(inventario.solo_master)
+        self.assertEqual([f["curso_id"] for f in inventario.objetivo], [1, 2, 5])
+
+    def test_en_un_periodo_academico_entran_todos_los_cursos(self):
+        inventario = inventario_de_prueba()
+        inventario.solo_master = False
+        self.assertEqual(len(inventario.objetivo), 6)
+        # Y el objetivo es justamente lo que 'activas' dejaba fuera.
+        self.assertEqual(len(inventario.activas), 3)
+
+    def test_la_etiqueta_acompana_al_universo(self):
+        inventario = inventario_de_prueba()
+        self.assertEqual(inventario.etiqueta_objetivo[1], "aulas máster activas")
+        inventario.solo_master = False
+        self.assertEqual(inventario.etiqueta_objetivo, ("curso", "cursos"))
+
+    def test_descargar_estampa_el_universo_en_el_inventario(self):
+        # El flag viaja con los datos: una acción que recibe el inventario no
+        # necesita que se lo pasen aparte.
+        class ClienteVacio:
+            def paginate(self, *a, **k):
+                return []
+
+            def get(self, *a, **k):
+                return {"name": "PERIODO 202680"}
+
+        original = inv.listar_cursos_por_termino
+        inv.listar_cursos_por_termino = lambda *a, **k: []
+        self.addCleanup(setattr, inv, "listar_cursos_por_termino", original)
+
+        self.assertFalse(
+            inv.descargar(ClienteVacio(), ["1163"], solo_master=False).solo_master)
+        self.assertTrue(
+            inv.descargar(ClienteVacio(), ["105"]).solo_master)
+
+
+class TestElegirAlcance(unittest.TestCase):
+    """El menú de alcance, que es el único sitio que estaba atado a 105/106."""
+
+    def setUp(self):
+        self.respuestas = []
+        original = inv.elegir_opcion
+        inv.elegir_opcion = self._responder
+        self.addCleanup(setattr, inv, "elegir_opcion", original)
+        self.ultimas_etiquetas = []
+
+    def _responder(self, encabezado, etiquetas):
+        self.ultimas_etiquetas = etiquetas
+        return str(self.respuestas.pop(0))
+
+    def test_en_aulas_master_el_menu_no_ofrece_clasificaciones(self):
+        inventario = inventario_de_prueba()
+        self.respuestas = [1]
+        elegidas = inv._elegir_alcance(inventario, inventario.activas,
+                                       None, solo_master=True)
+        self.assertEqual(len(elegidas), 3)
+        self.assertFalse(any("Solo «" in e for e in self.ultimas_etiquetas))
+
+    def test_en_un_periodo_se_puede_acotar_por_clasificacion(self):
+        # Con varias clasificaciones presentes, separar los cursos con NRC de
+        # lo que comparte periodo sin serlo es el filtro que hace falta.
+        inventario = inventario_de_prueba()
+        inventario.solo_master = False
+        etiqueta_nrc = f"Solo «{inv.CLASIF_CURSO_NRC}»"
+
+        self.respuestas = [1]
+        inv._elegir_alcance(inventario, inventario.filas, None, solo_master=False)
+        opciones = self.ultimas_etiquetas
+        indice = next(i for i, e in enumerate(opciones, start=1)
+                      if e.startswith(etiqueta_nrc))
+
+        self.respuestas = [indice]
+        elegidas = inv._elegir_alcance(inventario, inventario.filas,
+                                       None, solo_master=False)
+        self.assertEqual([f["curso_id"] for f in elegidas], [3])
+
+    def test_acotar_por_periodo_sigue_funcionando(self):
+        inventario = inventario_de_prueba()
+        self.respuestas = [2]   # 1 = todas, 2 = primer periodo (105)
+        elegidas = inv._elegir_alcance(inventario, inventario.activas,
+                                       None, solo_master=True)
+        self.assertEqual({f["periodo_id"] for f in elegidas}, {"105"})
+
+    def test_cancelar_devuelve_none(self):
+        inventario = inventario_de_prueba()
+        self.respuestas = [len(inventario.periodos) + 2]  # la última: Cancelar
+        self.assertIsNone(inv._elegir_alcance(inventario, inventario.activas,
+                                              None, solo_master=True))
+
+
+class TestMovimientoSoloEnAulasMaster(unittest.TestCase):
+    def test_se_rechaza_en_un_periodo_academico(self):
+        # Sus destinos se deducen del código SIS y del diseño instruccional,
+        # que solo existen para las semillas.
+        inventario = inventario_de_prueba()
+        inventario.solo_master = False
+        self.assertIsNone(
+            inv.ejecutar_movimiento(None, inventario, inv.MOVIMIENTO_PERIODO))
+
+
 class TestDeteccionPlexin(unittest.TestCase):
     def test_reconoce_por_nombre_y_por_dominio(self):
         self.assertTrue(inv.es_plexin("PLEXIN"))
