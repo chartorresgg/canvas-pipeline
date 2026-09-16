@@ -36,7 +36,7 @@ tienen nada colgando:
 | Rama | Contesta | Opciones |
 |---|---|---|
 | 📚 Catálogo de aulas | ¿qué aulas hay y cuáles cumplen? | ✔ Inventario completo · ✔ Solo las activas · Nombres del aula |
-| ⚙️ Configuración del aula | ¿cómo está montada? | ✔ Configuraciones del curso (informe pendiente · **✔ publicar / despublicar**) · Permisos |
+| ⚙️ Configuración del aula | ¿cómo está montada? | ✔ Configuraciones del curso (informe pendiente · **✔ publicar / despublicar** · SpeedGrader · anuncios) · ✔ Navegación · ✔ Herramientas del profesor · **✔ Gestión de LTI** · ✔ Movimiento de aulas · Permisos |
 | 📦 Contenidos | ¿qué recursos tiene cada aula? | ✔ Simuladores (PLEXIN) · Actividades · Importación de contenidos |
 | 👥 Usuarios | ¿quién está dentro del aula? | Usuarios matriculados |
 | 📣 Comunicación | anuncios y foros | Anuncios · Foros |
@@ -146,6 +146,154 @@ arrastra, para que la comprobación se pueda repetir antes de cada corrida.
 `Creación de preguntas` (`.../pregunta/lticanvas`) tiene exactamente la misma
 forma: darle el mismo tratamiento es declarar otra `HerramientaLTI` y
 colgarla del menú.
+
+### Gestión de LTI: las que viven dentro de un módulo
+
+`LTI_Asistencia_Encuentros` —la de `https://ltiasesorias.poligran.edu.co`— está
+montada de **otra forma** que la de arriba: no es una actividad sino un **ítem
+de módulo** (`ExternalTool`), y su "bloque" es un **módulo** de Canvas.
+
+Eso son dos objetos distintos, cada uno con su propio publicado/despublicado,
+y de ahí que sean cuatro interruptores y no dos:
+
+| Acción | Endpoint | Campos |
+|---|---|---|
+| Publicar / despublicar la LTI | `PUT courses/:id/modules/:mid/items/:iid` | `module_item[published]` |
+| Publicar / despublicar el bloque | `PUT courses/:id/modules/:mid` | `module[published]` + `module[skip_content_tags]` |
+| Renombrar la LTI | `PUT courses/:id/modules/:mid/items/:iid` | `module_item[title]` |
+| Renombrar el bloque | `PUT courses/:id/modules/:mid` | `module[name]` |
+| Crear la LTI | `POST courses/:id/modules/:mid/items` | `type=ExternalTool` + `content_id` + `external_url` |
+| Eliminar la LTI | `DELETE courses/:id/modules/:mid/items/:iid` | — |
+| Eliminar el bloque | `DELETE courses/:id/modules/:mid` | — |
+| Eliminar duplicados | los dos DELETE anteriores, sobre las copias que sobran | — |
+
+`skip_content_tags` es lo que hace que el bloque se toque **solo a él**: sin
+ese campo Canvas arrastra a su contenido (el "Publicar módulo y todos los
+elementos" de la interfaz), y entonces publicar el bloque publicaría además
+la LTI, dejando sin sentido la opción de publicarla aparte. Ojo con la
+consecuencia práctica, que el menú avisa: **un módulo despublicado esconde su
+contenido aunque el ítem de dentro siga publicado**.
+
+**El módulo se encuentra siguiendo al ítem, nunca por su nombre.** Lo que se
+vio al muestrear 40 de las 1233 aulas:
+
+| | Observado |
+|---|---|
+| Título del ítem | `LTI_Asistencia_Encuentros` en 40/40 |
+| Nombre del módulo | `Asistencia` en 26, `Asistencia de encuentros sincrónicos` en 13 |
+| Ítems dentro del módulo | 1 (solo la LTI) en todas |
+| Casos borde | un aula **sin** la LTI; un aula con la LTI **dos veces**, en dos módulos |
+
+Buscar el módulo por nombre dejaría fuera a un tercio de las aulas. Cuando la
+LTI está **repetida** se actúa sobre **todas** sus ubicaciones y la fila lo
+dice en el detalle: dejar una a medias es peor que las dos iguales, y decidir
+cuál es "la buena" no le toca a este script.
+
+#### Los nombres estándar
+
+| | Acordado | Lo que hay hoy (150 aulas) |
+|---|---|---|
+| La LTI | `LTI: Asistencia de encuentros sincrónicos` | `LTI_Asistencia_Encuentros` en 146, otra variante en 1 |
+| El bloque | `Registro de asistencia` | `Asistencia` en 105, `Asistencia de encuentros sincrónicos` en 42 |
+
+**No los lleva ni una sola aula**, que es justo lo que viene a corregir
+`Renombrar`. Y es también la razón de identificar por URL: por nombre no se
+encontraría ninguna.
+
+Renombrar no genera conflicto con la LTI, por dos cosas comprobadas:
+
+1. **El título del ítem es independiente del nombre de la herramienta.** La
+   LTI de asistencia está instalada en la **cuenta** —`external_tools` solo la
+   devuelve con `include_parents`— y el ítem la apunta por `content_id`. La
+   prueba está en el propio corpus: `ECA-51263-000000` tiene hoy el ítem
+   titulado `Asistencia de encuentros sincrónicos` apuntando a la misma
+   herramienta `2525`, que se sigue llamando `LTI_Asistencia_Encuentros`.
+2. **Nada se busca por nombre**, así que después de renombrar el informe y los
+   interruptores la siguen encontrando.
+
+A diferencia del grupo de tareas de `Validación de módulo`, renombrar el
+bloque **no arrastra a nadie**: los 147 medidos contienen solo la LTI.
+
+#### Crear
+
+Reutiliza el bloque de asistencia que ya exista (se llame como se llame, se
+compara normalizado) y solo crea `Registro de asistencia` cuando no hay
+ninguno — las 4 aulas sin la LTI que se midieron no tienen **ningún** módulo.
+El bloque nuevo va **de primero** (146 de 147 lo están) y queda como las
+demás: **bloque publicado, LTI despublicada**.
+
+Dos rarezas de Canvas que el código sortea, ninguna documentada: el endpoint
+de creación de módulos **no acepta `published`** (nacen despublicados, así que
+el estado se pone después con un PUT y `skip_content_tags` para no arrastrar
+al ítem), y el de creación de ítems tampoco, así que el estado del ítem se
+fuerza explícitamente en vez de confiar en el que herede del bloque. El
+`content_id` se resuelve buscando la herramienta por dominio; si no hay
+ninguna instalada para esa URL el ítem se crea igual y el informe lo avisa —
+sin herramienta detrás, no lanza.
+
+#### Eliminar — lo único que no se deshace
+
+Todo lo demás de este script se corrige volviendo a lanzar la acción
+contraria. Un borrado, no. Por eso lleva tres cosas que las otras acciones no
+tienen:
+
+1. **Segunda confirmación** antes de escribir (`confirmacion_extra`).
+2. **El informe deja los ids** del ítem y del módulo borrados, para poder
+   reconstruirlo con `Crear`.
+3. **Se niega a borrar un bloque que contenga algo más que la LTI.** Hoy no
+   pasa en ninguna de las 147 medidas, pero el día que pase el script no debe
+   ser quien lo descubra borrándolo.
+
+Y el orden importa: borrar el bloque **se lleva la LTI dentro**; al revés es
+imposible, porque al bloque se llega siguiendo al ítem — si la LTI ya no está,
+no hay rastro que seguir.
+
+#### Eliminar duplicados
+
+Cada aula debe tener **una sola** LTI de asistencia. En el censo completo de
+las 1227 aulas máster activas:
+
+| | |
+|---|---|
+| Con una sola | 1217 |
+| **Con dos** | **10** (8 en el periodo 105, 2 en el 106) |
+| Sin la LTI | 0 |
+
+Las 10 tienen la misma forma: dos bloques distintos, los dos llamados
+`Registro de asistencia`, cada uno con un solo ítem, uno en la posición 1 y
+otro en la 2.
+
+Cuál se queda lo decide una **regla fija**, para que la misma aula se resuelva
+igual se corra cuando se corra:
+
+1. La que esté en un bloque con el **nombre estándar**, si solo una lo está —
+   si alguien ya arregló una de las dos, esa es la buena.
+2. Si no, la que esté **más arriba** en el curso (menor posición del módulo), y
+   a igual posición **la más antigua** (menor id).
+
+La publicación **no** entra en el criterio: las dos copias suelen estar igual,
+y elegir por ahí haría que la misma aula se resolviera distinto según cuándo
+se corra.
+
+De cada copia que sobra se borra el ítem **y su bloque si queda vacío** — el
+caso normal. Un bloque con más contenido se conserva: lo que sobra es la LTI
+repetida, no lo que la acompañe. Un aula con una sola copia, o sin la LTI, se
+reporta `Ya estaba así` y no como error: pasarla sobre las 1227 no debe
+producir mil errores para decir que casi todas están bien.
+
+#### El informe
+
+El informe (`lti_asistencia_encuentros_<ts>.xlsx`) trae una fila **por
+ubicación**, no por aula, con el módulo donde vive, los dos nombres, los dos
+estados de publicación y qué más hay en el bloque; y hojas aparte para
+`Sin_La_LTI`, `LTI_Despublicada`, `Modulo_Despublicado`, `Nombre_Distinto`,
+`Bloque_Distinto` y `Duplicadas`.
+
+Las nueve acciones comparten el tronco de las otras LTI —alcance (incluido
+**un solo curso pegando su URL**, que es como se prueba antes de soltar el
+lote), simulación por defecto, confirmación con el número delante e informe
+con el antes y el después—. Añadir la siguiente LTI de esta forma es declarar
+otra `LtiDeModulo` y colgarla del menú.
 
 ### Simuladores (PLEXIN)
 

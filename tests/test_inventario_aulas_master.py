@@ -1315,6 +1315,570 @@ class TestCrearLTI(unittest.TestCase):
         self.assertIn("400", fila["detalle"])
 
 
+# ── La otra forma de LTI: la que vive dentro de un módulo ────────────────
+
+URL_ASIS = "https://ltiasesorias.poligran.edu.co"
+
+
+def item_lti(iid, titulo, url, publicado=True):
+    return {"id": iid, "title": titulo, "type": "ExternalTool",
+            "external_url": url, "published": publicado}
+
+
+def modulo(mid, nombre, items, publicado=True):
+    return {"id": mid, "name": nombre, "published": publicado,
+            "items_count": len(items), "items": list(items)}
+
+
+class ClienteModulos:
+    """Curso de mentira con módulos y sus ítems."""
+
+    class _Resp:
+        def __init__(self, status, cuerpo=None, text=""):
+            self.status_code, self._c, self.text = status, cuerpo, text
+
+        def json(self):
+            return self._c
+
+    def __init__(self, modulos, sin_items=(), falla=False, herramientas=(),
+                 item_nace_publicado=False):
+        self.modulos = list(modulos)
+        # Las LTI instaladas que devuelve external_tools con include_parents.
+        self.herramientas = list(herramientas)
+        self.item_nace_publicado = item_nace_publicado
+        # Los módulos cuyos ítems Canvas NO devuelve en el listado: hay que
+        # ir a buscarlos aparte o se pierden justo los más cargados.
+        self.sin_items = set(sin_items)
+        self.falla = falla
+        self.escrituras = []
+
+    def paginate(self, endpoint, params=None, operation="", strict=True):
+        if self.falla:
+            raise RuntimeError("Canvas se cayó")
+        if endpoint.endswith("/external_tools"):
+            return iter(list(self.herramientas))
+        if endpoint.endswith("/modules"):
+            return iter([{**m, "items": None} if m["id"] in self.sin_items else dict(m)
+                         for m in self.modulos])
+        if "/modules/" in endpoint and endpoint.endswith("/items"):
+            mid = int(endpoint.split("/modules/")[1].split("/")[0])
+            for m in self.modulos:
+                if m["id"] == mid:
+                    return iter(list(m["items"]))
+        return iter([])
+
+    def request(self, metodo, endpoint, data=None, json=None, **kw):
+        self.escrituras.append((metodo, endpoint, dict(data or {})))
+        if metodo == "POST" and endpoint.endswith("/modules"):
+            nuevo = {"id": 700, "name": (data or {}).get("module[name]")}
+            self.modulos.append({**nuevo, "published": False,
+                                 "items_count": 0, "items": []})
+            return self._Resp(200, nuevo)
+        if metodo == "POST" and endpoint.endswith("/items"):
+            return self._Resp(200, {"id": 800,
+                                    "published": self.item_nace_publicado})
+        return self._Resp(200, {})
+
+
+class TestLeerEstadoLtiModulo(unittest.TestCase):
+    def test_encuentra_la_lti_aunque_el_modulo_se_llame_distinto(self):
+        # En la instancia real el módulo se llama "Asistencia" en unas aulas
+        # y "Asistencia de encuentros sincrónicos" en otras: buscar por
+        # nombre dejaría fuera a un tercio.
+        for nombre in ("Asistencia", "Asistencia de encuentros sincrónicos"):
+            client = ClienteModulos([modulo(50, nombre,
+                                            [item_lti(1, "LTI_Asistencia_Encuentros",
+                                                      URL_ASIS)])])
+            estado = inv.leer_estado_lti_modulo(client, aula(7),
+                                                inv.ASISTENCIA_ENCUENTROS)
+            self.assertTrue(estado.existe, nombre)
+            self.assertEqual(estado.ubicaciones[0].modulo["name"], nombre)
+
+    def test_se_identifica_por_el_dominio_y_no_por_el_titulo(self):
+        client = ClienteModulos([modulo(50, "Otro nombre",
+                                        [item_lti(1, "Asistencia a encuentros",
+                                                  URL_ASIS + "/?x=1")])])
+        self.assertTrue(inv.leer_estado_lti_modulo(
+            client, aula(7), inv.ASISTENCIA_ENCUENTROS).existe)
+
+    def test_no_confunde_otra_lti(self):
+        client = ClienteModulos([modulo(50, "Simuladores",
+                                        [item_lti(1, "PLEXIN",
+                                                  "https://apiplexin.poligran.edu.co")])])
+        self.assertFalse(inv.leer_estado_lti_modulo(
+            client, aula(7), inv.ASISTENCIA_ENCUENTROS).existe)
+
+    def test_recoge_las_dos_cuando_el_aula_la_tiene_repetida(self):
+        # Pasa de verdad: dos módulos "Asistencia" en la misma aula. Quedarse
+        # con el primero es actuar sobre la mitad del aula en silencio.
+        client = ClienteModulos([
+            modulo(50, "Asistencia", [item_lti(1, "LTI_Asistencia_Encuentros", URL_ASIS)]),
+            modulo(51, "Asistencia", [item_lti(2, "LTI_Asistencia_Encuentros", URL_ASIS)]),
+        ])
+        estado = inv.leer_estado_lti_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS)
+        self.assertTrue(estado.duplicada)
+        self.assertEqual([u.item["id"] for u in estado.ubicaciones], [1, 2])
+
+    def test_rescata_los_items_que_canvas_no_devuelve_en_el_listado(self):
+        client = ClienteModulos(
+            [modulo(50, "Asistencia",
+                    [item_lti(1, "LTI_Asistencia_Encuentros", URL_ASIS)])],
+            sin_items=[50])
+        self.assertTrue(inv.leer_estado_lti_modulo(
+            client, aula(7), inv.ASISTENCIA_ENCUENTROS).existe)
+
+    def test_recoge_lo_que_mas_vive_en_el_bloque(self):
+        client = ClienteModulos([modulo(50, "Asistencia", [
+            item_lti(1, "LTI_Asistencia_Encuentros", URL_ASIS),
+            {"id": 2, "title": "Guía de la sesión", "type": "Page", "published": True},
+        ])])
+        estado = inv.leer_estado_lti_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS)
+        self.assertEqual(estado.ubicaciones[0].hermanos, ["Guía de la sesión"])
+
+    def test_un_curso_que_no_se_puede_leer_avisa_en_vez_de_reventar(self):
+        estado = inv.leer_estado_lti_modulo(ClienteModulos([], falla=True), aula(7),
+                                            inv.ASISTENCIA_ENCUENTROS)
+        self.assertFalse(estado.existe)
+        self.assertIn("no se pudo leer", estado.aviso)
+
+    def test_la_fila_separa_los_dos_estados_de_publicacion(self):
+        # "La LTI publicada" y "el bloque publicado" son dos cosas distintas
+        # y se administran por separado.
+        client = ClienteModulos([modulo(50, "Asistencia",
+                                        [item_lti(1, "Otro nombre", URL_ASIS,
+                                                  publicado=False)],
+                                        publicado=True)])
+        estado = inv.leer_estado_lti_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS)
+        fila = inv.filas_lti_modulo(estado, inv.ASISTENCIA_ENCUENTROS)[0]
+        self.assertEqual(set(fila), set(inv.COLUMNAS_LTI_MODULO))
+        self.assertEqual(fila["tiene_lti"], "Sí")
+        self.assertEqual(fila["titulo_ok"], "No")
+        self.assertEqual(fila["lti_publicada"], "No")
+        self.assertEqual(fila["modulo_publicado"], "Sí")
+        self.assertEqual(fila["items_en_el_modulo"], 1)
+
+    def test_un_aula_sin_la_lti_ocupa_una_fila_igual(self):
+        estado = inv.leer_estado_lti_modulo(ClienteModulos([]), aula(7),
+                                            inv.ASISTENCIA_ENCUENTROS)
+        filas = inv.filas_lti_modulo(estado, inv.ASISTENCIA_ENCUENTROS)
+        self.assertEqual(len(filas), 1)
+        self.assertEqual(filas[0]["tiene_lti"], "No")
+        self.assertEqual(filas[0]["lti_publicada"], "")
+
+    def test_un_aula_duplicada_ocupa_dos_filas(self):
+        client = ClienteModulos([
+            modulo(50, "Asistencia", [item_lti(1, "LTI_Asistencia_Encuentros", URL_ASIS)]),
+            modulo(51, "Asistencia", [item_lti(2, "LTI_Asistencia_Encuentros", URL_ASIS)]),
+        ])
+        estado = inv.leer_estado_lti_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS)
+        filas = inv.filas_lti_modulo(estado, inv.ASISTENCIA_ENCUENTROS)
+        self.assertEqual(len(filas), 2)
+        self.assertEqual([f["veces_en_el_aula"] for f in filas], [2, 2])
+
+
+class TestAccionesLtiModulo(unittest.TestCase):
+    def _client(self, lti_publicada=True, modulo_publicado=True, hermanos=()):
+        items = [item_lti(1, "LTI_Asistencia_Encuentros", URL_ASIS, lti_publicada)]
+        items += [{"id": 90 + i, "title": h, "type": "Page", "published": True}
+                  for i, h in enumerate(hermanos)]
+        return ClienteModulos([modulo(50, "Asistencia", items, modulo_publicado)])
+
+    def test_despublicar_la_lti_toca_el_item(self):
+        client = self._client(lti_publicada=True)
+        fila = inv.accion_publicacion_lti_modulo(client, aula(7),
+                                                 inv.ASISTENCIA_ENCUENTROS, False, False)
+        self.assertEqual(client.escrituras,
+                         [("PUT", "courses/7/modules/50/items/1",
+                           {"module_item[published]": "false"})])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+        self.assertEqual((fila["valor_antes"], fila["valor_despues"]), ("Sí", "No"))
+
+    def test_publicar_el_modulo_no_arrastra_a_lo_de_dentro(self):
+        # skip_content_tags es lo que separa los dos interruptores: sin él,
+        # publicar el bloque publicaría además la LTI.
+        client = self._client(modulo_publicado=False)
+        inv.accion_publicacion_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS,
+                                      True, False)
+        self.assertEqual(client.escrituras,
+                         [("PUT", "courses/7/modules/50",
+                           {"module[published]": "true",
+                            "module[skip_content_tags]": "true"})])
+
+    def test_no_escribe_la_que_ya_esta_como_se_quiere(self):
+        client = self._client(lti_publicada=True, modulo_publicado=True)
+        for accion in (inv.accion_publicacion_lti_modulo, inv.accion_publicacion_modulo):
+            fila = accion(client, aula(7), inv.ASISTENCIA_ENCUENTROS, True, False)
+            self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+        self.assertEqual(client.escrituras, [])
+
+    def test_la_simulacion_no_escribe(self):
+        client = self._client(lti_publicada=True)
+        fila = inv.accion_publicacion_lti_modulo(client, aula(7),
+                                                 inv.ASISTENCIA_ENCUENTROS, False, True)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+
+    def test_el_aviso_del_bloque_dice_a_quien_esconde(self):
+        client = self._client(modulo_publicado=True, hermanos=("Guía de la sesión",))
+        fila = inv.accion_publicacion_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS,
+                                             False, True)
+        self.assertIn("Guía de la sesión", fila["detalle"])
+
+    def test_la_lti_repetida_se_toca_entera_y_la_fila_lo_dice(self):
+        client = ClienteModulos([
+            modulo(50, "Asistencia",
+                   [item_lti(1, "LTI_Asistencia_Encuentros", URL_ASIS, True)]),
+            modulo(51, "Asistencia",
+                   [item_lti(2, "LTI_Asistencia_Encuentros", URL_ASIS, False)]),
+        ])
+        fila = inv.accion_publicacion_lti_modulo(client, aula(7),
+                                                 inv.ASISTENCIA_ENCUENTROS, False, False)
+        self.assertEqual([e[1] for e in client.escrituras],
+                         ["courses/7/modules/50/items/1"], "la otra ya estaba así")
+        self.assertEqual(fila["valor_antes"], "Sí; No")
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+        self.assertIn("2 veces", fila["detalle"])
+
+    def test_un_curso_sin_la_lti_es_error_no_silencio(self):
+        client = ClienteModulos([])
+        for accion in (inv.accion_publicacion_lti_modulo, inv.accion_publicacion_modulo):
+            fila = accion(client, aula(7), inv.ASISTENCIA_ENCUENTROS, True, False)
+            self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+            self.assertIn("no tiene esta LTI", fila["detalle"])
+            self.assertEqual(set(fila), set(inv.COLUMNAS_ACCION_LTI))
+        self.assertEqual(client.escrituras, [])
+
+    def test_el_resumen_cuenta_aulas_y_no_ubicaciones(self):
+        # Con la LTI repetida hay dos filas de la misma aula: contarlas como
+        # dos aulas inflaría el informe.
+        client = ClienteModulos([
+            modulo(50, "Asistencia", [item_lti(1, "LTI_Asistencia_Encuentros", URL_ASIS)]),
+            modulo(51, "Asistencia", [item_lti(2, "LTI_Asistencia_Encuentros", URL_ASIS)]),
+        ])
+        estado = inv.leer_estado_lti_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS)
+        resumen = {r["indicador"]: r["valor"] for r in inv._resumen_lti_modulo(
+            inv.filas_lti_modulo(estado, inv.ASISTENCIA_ENCUENTROS),
+            inv.ASISTENCIA_ENCUENTROS, 0)}
+        self.assertEqual(resumen["Aulas revisadas"], 1)
+        self.assertEqual(resumen["Aulas con la LTI"], 1)
+        self.assertEqual(resumen["Aulas con la LTI más de una vez"], 1)
+
+
+class TestRenombrarLtiDeModulo(unittest.TestCase):
+    def test_renombrar_la_lti_toca_solo_el_titulo_del_item(self):
+        # Renombrar el ítem no toca la herramienta instalada en la cuenta:
+        # son dos objetos, y el ítem la apunta por content_id.
+        client = ClienteModulos([modulo(50, "Asistencia",
+                                        [item_lti(1, "LTI_Asistencia_Encuentros",
+                                                  URL_ASIS)])])
+        fila = inv.accion_renombrar_lti_modulo(client, aula(7),
+                                               inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual(client.escrituras,
+                         [("PUT", "courses/7/modules/50/items/1",
+                           {"module_item[title]":
+                            "LTI: Asistencia de encuentros sincrónicos"})])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+        self.assertEqual(fila["valor_antes"], "LTI_Asistencia_Encuentros")
+
+    def test_renombrar_el_bloque_no_toca_su_publicacion(self):
+        # Mandar module[published] aquí cambiaría en silencio lo que se ve,
+        # que es decisión de otra opción del menú.
+        client = ClienteModulos([modulo(50, "Asistencia",
+                                        [item_lti(1, "x", URL_ASIS)])])
+        inv.accion_renombrar_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS, False)
+        metodo, endpoint, datos = client.escrituras[0]
+        self.assertEqual((metodo, endpoint), ("PUT", "courses/7/modules/50"))
+        self.assertEqual(datos, {"module[name]": "Registro de asistencia"})
+
+    def test_no_renombra_las_que_ya_estan_bien(self):
+        client = ClienteModulos([modulo(50, "Registro de asistencia", [
+            item_lti(1, "LTI: Asistencia de encuentros sincrónicos", URL_ASIS)])])
+        for accion in (inv.accion_renombrar_lti_modulo, inv.accion_renombrar_modulo):
+            fila = accion(client, aula(7), inv.ASISTENCIA_ENCUENTROS, False)
+            self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+        self.assertEqual(client.escrituras, [])
+
+    def test_la_simulacion_no_renombra(self):
+        client = ClienteModulos([modulo(50, "Asistencia",
+                                        [item_lti(1, "x", URL_ASIS)])])
+        fila = inv.accion_renombrar_modulo(client, aula(7),
+                                           inv.ASISTENCIA_ENCUENTROS, True)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+        self.assertEqual(fila["valor_despues"], "Registro de asistencia")
+
+    def test_renombrar_no_rompe_la_deteccion(self):
+        # Todo se busca por URL, así que tras renombrar se sigue encontrando.
+        client = ClienteModulos([modulo(50, "Registro de asistencia", [
+            item_lti(1, "LTI: Asistencia de encuentros sincrónicos", URL_ASIS)])])
+        estado = inv.leer_estado_lti_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS)
+        self.assertTrue(estado.existe)
+        fila = inv.filas_lti_modulo(estado, inv.ASISTENCIA_ENCUENTROS)[0]
+        self.assertEqual((fila["titulo_ok"], fila["bloque_ok"]), ("Sí", "Sí"))
+
+
+class TestEliminarLtiDeModulo(unittest.TestCase):
+    def test_eliminar_la_lti_borra_el_item_y_deja_el_bloque(self):
+        client = ClienteModulos([modulo(50, "Asistencia",
+                                        [item_lti(1, "LTI_Asistencia_Encuentros",
+                                                  URL_ASIS)])])
+        fila = inv.accion_eliminar_lti_modulo(client, aula(7),
+                                              inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual(client.escrituras,
+                         [("DELETE", "courses/7/modules/50/items/1", {})])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+        self.assertEqual(fila["valor_despues"], "eliminada")
+
+    def test_eliminar_el_bloque_borra_el_modulo(self):
+        client = ClienteModulos([modulo(50, "Asistencia",
+                                        [item_lti(1, "x", URL_ASIS)])])
+        inv.accion_eliminar_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual(client.escrituras, [("DELETE", "courses/7/modules/50", {})])
+
+    def test_no_borra_un_bloque_que_lleve_algo_mas_dentro(self):
+        # Borrar el módulo se lo lleva todo: el script no debe ser quien lo
+        # descubra borrándolo.
+        client = ClienteModulos([modulo(50, "Asistencia", [
+            item_lti(1, "x", URL_ASIS),
+            {"id": 2, "title": "Guía de la sesión", "type": "Page", "published": True},
+        ])])
+        fila = inv.accion_eliminar_modulo(client, aula(7),
+                                          inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("Guía de la sesión", fila["detalle"])
+
+    def test_el_detalle_deja_el_rastro_para_reconstruirla(self):
+        client = ClienteModulos([modulo(50, "Asistencia",
+                                        [item_lti(1, "x", URL_ASIS)])])
+        fila = inv.accion_eliminar_modulo(client, aula(7),
+                                          inv.ASISTENCIA_ENCUENTROS, True)
+        self.assertEqual(client.escrituras, [], "la simulación no borra")
+        self.assertIn("50", fila["detalle"])
+        self.assertIn("1", fila["detalle"])
+
+    def test_borrar_en_un_curso_sin_la_lti_no_borra_nada(self):
+        client = ClienteModulos([modulo(50, "Otro", [
+            {"id": 9, "title": "Algo", "type": "Page", "published": True}])])
+        for accion in (inv.accion_eliminar_lti_modulo, inv.accion_eliminar_modulo):
+            fila = accion(client, aula(7), inv.ASISTENCIA_ENCUENTROS, False)
+            self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertEqual(client.escrituras, [])
+
+
+class TestCrearLtiDeModulo(unittest.TestCase):
+    def test_crea_el_bloque_estandar_cuando_el_aula_esta_vacia(self):
+        # Las 4 aulas sin la LTI que se midieron no tienen NINGÚN módulo.
+        client = ClienteModulos([])
+        fila = inv.accion_crear_lti_modulo(client, aula(7),
+                                           inv.ASISTENCIA_ENCUENTROS, False)
+        creacion = client.escrituras[0]
+        self.assertEqual(creacion[:2], ("POST", "courses/7/modules"))
+        self.assertEqual(creacion[2], {"module[name]": "Registro de asistencia",
+                                       "module[position]": "1"})
+        # Canvas crea los módulos despublicados y no acepta `published` al
+        # crear: el estado se pone después, sin arrastrar al contenido.
+        publicacion = client.escrituras[1]
+        self.assertEqual(publicacion[:2], ("PUT", "courses/7/modules/700"))
+        self.assertEqual(publicacion[2], {"module[published]": "true",
+                                          "module[skip_content_tags]": "true"})
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+
+    def test_el_item_nace_con_el_nombre_estandar_y_atado_a_la_herramienta(self):
+        client = ClienteModulos([], herramientas=[
+            {"id": 2525, "name": "LTI_Asistencia_Encuentros", "url": URL_ASIS}])
+        inv.accion_crear_lti_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS, False)
+        post = [e for e in client.escrituras if e[1].endswith("/items")][0]
+        self.assertEqual(post[2]["module_item[title]"],
+                         "LTI: Asistencia de encuentros sincrónicos")
+        self.assertEqual(post[2]["module_item[type]"], "ExternalTool")
+        self.assertEqual(post[2]["module_item[external_url]"], URL_ASIS)
+        self.assertEqual(post[2]["module_item[content_id]"], "2525")
+
+    def test_avisa_cuando_no_hay_herramienta_instalada_para_esa_url(self):
+        # El ítem se crea igual, pero sin herramienta detrás no lanza.
+        client = ClienteModulos([], herramientas=[])
+        fila = inv.accion_crear_lti_modulo(client, aula(7),
+                                           inv.ASISTENCIA_ENCUENTROS, False)
+        post = [e for e in client.escrituras if e[1].endswith("/items")][0]
+        self.assertNotIn("module_item[content_id]", post[2])
+        self.assertIn("no hay herramienta instalada", fila["detalle"])
+
+    def test_reutiliza_el_bloque_de_asistencia_que_ya_exista(self):
+        # Aunque se llame de otra forma: dejar dos bloques de asistencia en
+        # la misma aula es peor que reutilizar el que hay.
+        client = ClienteModulos([modulo(50, "Asistencia de encuentros sincrónicos", [])])
+        fila = inv.accion_crear_lti_modulo(client, aula(7),
+                                           inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual([e[1] for e in client.escrituras if e[0] == "POST"],
+                         ["courses/7/modules/50/items"])
+        self.assertIn("se reutiliza el bloque", fila["detalle"])
+
+    def test_la_lti_nace_despublicada(self):
+        client = ClienteModulos([modulo(50, "Asistencia", [])], item_nace_publicado=True)
+        inv.accion_crear_lti_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS, False)
+        ultimo = client.escrituras[-1]
+        self.assertEqual(ultimo[0], "PUT")
+        self.assertEqual(ultimo[2], {"module_item[published]": "false"})
+
+    def test_no_duplica_la_que_ya_esta(self):
+        client = ClienteModulos([modulo(50, "Asistencia",
+                                        [item_lti(1, "x", URL_ASIS)])])
+        fila = inv.accion_crear_lti_modulo(client, aula(7),
+                                           inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+        self.assertIn("ya la tiene", fila["detalle"])
+
+    def test_la_simulacion_no_crea_ni_el_bloque(self):
+        client = ClienteModulos([])
+        fila = inv.accion_crear_lti_modulo(client, aula(7),
+                                           inv.ASISTENCIA_ENCUENTROS, True)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+        self.assertIn("habría que crear el bloque", fila["detalle"])
+
+    def test_crea_con_la_url_que_se_le_pase(self):
+        client = ClienteModulos([modulo(50, "Asistencia", [])])
+        inv.accion_crear_lti_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS,
+                                    False, url="https://otra.poligran.edu.co")
+        post = [e for e in client.escrituras if e[1].endswith("/items")][0]
+        self.assertEqual(post[2]["module_item[external_url]"],
+                         "https://otra.poligran.edu.co")
+
+
+class TestEliminarDuplicados(unittest.TestCase):
+    def _dos(self, nombre1="Registro de asistencia", nombre2="Registro de asistencia",
+             pos1=1, pos2=2, id1=50, id2=51, hermanos2=()):
+        items2 = [item_lti(2, "x", URL_ASIS)]
+        items2 += [{"id": 90 + i, "title": h, "type": "Page", "published": True}
+                   for i, h in enumerate(hermanos2)]
+        uno = {**modulo(id1, nombre1, [item_lti(1, "x", URL_ASIS)]), "position": pos1}
+        dos = {**modulo(id2, nombre2, items2), "position": pos2}
+        return ClienteModulos([uno, dos])
+
+    def test_deja_la_de_mas_arriba_y_borra_la_otra_con_su_bloque(self):
+        # En las 10 aulas duplicadas reales una copia está en la posición 1 y
+        # la otra en la 2, con los dos bloques ya con el nombre estándar.
+        client = self._dos()
+        fila = inv.accion_eliminar_duplicados(client, aula(7),
+                                              inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual(client.escrituras,
+                         [("DELETE", "courses/7/modules/51/items/2", {}),
+                          ("DELETE", "courses/7/modules/51", {})])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+        self.assertEqual((fila["valor_antes"], fila["valor_despues"]), (2, 1))
+        self.assertIn("se conserva el ítem 1", fila["detalle"])
+
+    def test_el_orden_del_listado_no_decide_cual_se_queda(self):
+        # Aunque Canvas devuelva primero la de la posición 2.
+        client = self._dos(pos1=2, pos2=1)
+        inv.accion_eliminar_duplicados(client, aula(7), inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual([e[1] for e in client.escrituras],
+                         ["courses/7/modules/50/items/1", "courses/7/modules/50"])
+
+    def test_gana_la_del_bloque_estandar_si_solo_una_lo_tiene(self):
+        # Si alguien ya arregló una de las dos, esa es la buena aunque esté
+        # más abajo.
+        client = self._dos(nombre1="Asistencia", pos1=1,
+                           nombre2="Registro de asistencia", pos2=2)
+        inv.accion_eliminar_duplicados(client, aula(7), inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual([e[1] for e in client.escrituras],
+                         ["courses/7/modules/50/items/1", "courses/7/modules/50"])
+
+    def test_a_igual_posicion_se_queda_la_mas_antigua(self):
+        client = self._dos(pos1=1, pos2=1, id1=80, id2=40)
+        inv.accion_eliminar_duplicados(client, aula(7), inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual([e[1] for e in client.escrituras],
+                         ["courses/7/modules/80/items/1", "courses/7/modules/80"])
+
+    def test_el_bloque_con_mas_cosas_dentro_se_conserva(self):
+        # Lo que sobra es la LTI repetida, no lo que la acompañe.
+        client = self._dos(hermanos2=("Guía de la sesión",))
+        fila = inv.accion_eliminar_duplicados(client, aula(7),
+                                              inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual(client.escrituras,
+                         [("DELETE", "courses/7/modules/51/items/2", {})])
+        self.assertIn("se conserva con: Guía de la sesión", fila["detalle"])
+
+    def test_un_aula_con_una_sola_no_se_toca(self):
+        client = ClienteModulos([modulo(50, "Registro de asistencia",
+                                        [item_lti(1, "x", URL_ASIS)])])
+        fila = inv.accion_eliminar_duplicados(client, aula(7),
+                                              inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+        self.assertIn("no está duplicada", fila["detalle"])
+
+    def test_un_aula_sin_la_lti_no_es_un_error(self):
+        # Pasarla sobre las 1227 no debe producir mil errores para decir que
+        # casi todas están bien.
+        client = ClienteModulos([])
+        fila = inv.accion_eliminar_duplicados(client, aula(7),
+                                              inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+        self.assertEqual(fila["valor_antes"], 0)
+        self.assertIn("no tiene la LTI", fila["detalle"])
+
+    def test_la_simulacion_no_borra_pero_dice_que_borraria(self):
+        client = self._dos()
+        fila = inv.accion_eliminar_duplicados(client, aula(7),
+                                              inv.ASISTENCIA_ENCUENTROS, True)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+        self.assertEqual(fila["valor_despues"], 1)
+        self.assertIn("se borraría", fila["detalle"])
+
+    def test_un_curso_que_no_se_puede_leer_es_error(self):
+        fila = inv.accion_eliminar_duplicados(ClienteModulos([], falla=True), aula(7),
+                                              inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertEqual(set(fila), set(inv.COLUMNAS_ACCION_LTI))
+
+
+class TestConfirmacionExtra(unittest.TestCase):
+    """Lo que borra pide una confirmación más; decir que no no escribe nada."""
+
+    def setUp(self):
+        temporal = tempfile.TemporaryDirectory()
+        self.addCleanup(temporal.cleanup)
+        self.addCleanup(setattr, inv, "OUTPUT_DIR", inv.OUTPUT_DIR)
+        self.addCleanup(setattr, inv, "preguntar_modo", inv.preguntar_modo)
+        self.addCleanup(setattr, inv, "confirmar", inv.confirmar)
+        inv.OUTPUT_DIR = Path(temporal.name)
+        inv.preguntar_modo = lambda *a, **k: False      # ejecución real
+        self.tocadas = []
+
+    def _responder(self, *respuestas):
+        contestadas = iter(respuestas)
+        inv.confirmar = lambda *a, **k: next(contestadas)
+
+    def _hacer(self, aula_, simular):
+        self.tocadas.append(aula_)
+        return inv._fila_accion(aula_, "prueba", inv.RESULTADO_CAMBIADA)
+
+    def _ejecutar(self, **kw):
+        return inv.ejecutar_accion_lti(None, [aula(7)], inv.ASISTENCIA_ENCUENTROS,
+                                       inv.ACCION_ELIMINAR_MODULO, self._hacer, **kw)
+
+    def test_negar_la_segunda_confirmacion_no_escribe(self):
+        self._responder(True, False)      # sí a la primera, no a la segunda
+        self.assertIsNone(self._ejecutar(confirmacion_extra="¿Seguro?"))
+        self.assertEqual(self.tocadas, [])
+
+    def test_aceptar_las_dos_confirmaciones_sí_aplica(self):
+        self._responder(True, True)
+        self.assertIsNotNone(self._ejecutar(confirmacion_extra="¿Seguro?"))
+        self.assertEqual(len(self.tocadas), 1)
+
+    def test_sin_confirmacion_extra_solo_se_pregunta_una_vez(self):
+        # Una segunda pregunta agotaría el iterador y reventaría el test:
+        # las acciones que no borran conservan el flujo de siempre.
+        self._responder(True)
+        self.assertIsNotNone(self._ejecutar())
+        self.assertEqual(len(self.tocadas), 1)
+
+
 class TestMenu(unittest.TestCase):
     def test_la_salida_va_de_ultima_y_devuelve_el_control(self):
         elegidas = []

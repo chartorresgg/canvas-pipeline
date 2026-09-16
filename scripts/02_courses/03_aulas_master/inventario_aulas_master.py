@@ -126,6 +126,15 @@ no tienen nada colgando (✔ = hecho):
          ✔ Renombrar la LTI / renombrar su grupo ✏️ escribe en Canvas
          ✔ Publicar / despublicar la LTI         ✏️ escribe en Canvas
          ✔ Crearla donde falte, o en cursos por ID ✏️ escribe en Canvas
+       ✔ Gestión de LTI (las que viven en un módulo)
+         ✔ LTI: Asistencia de encuentros sincrónicos
+           ✔ Informe (módulo, nombres y publicación de ambos)
+           ✔ Publicar / despublicar la LTI       ✏️ escribe en Canvas
+           ✔ Publicar / despublicar su módulo    ✏️ escribe en Canvas
+           ✔ Renombrar la LTI / renombrar su módulo ✏️ escribe en Canvas
+           ✔ Crear la LTI donde falte            ✏️ escribe en Canvas
+           ✔ Eliminar la LTI / eliminar su módulo 🗑️ BORRA en Canvas
+           ✔ Eliminar duplicados (una sola por aula) 🗑️ BORRA en Canvas
        ✔ Movimiento de Aulas Máster
          ✔ Plantilla de diseño instruccional (genera el archivo)
          ✔ Movimiento de Subcuentas              ✏️ escribe en Canvas
@@ -233,6 +242,49 @@ en qué orden se ve son decisiones distintas. `position` INSERTA y desplaza
 al resto, así que los ítems se colocan de arriba abajo uno a uno en vez de
 mandarle a cada uno el número que ocupa en la lista. Los ítems que la lista
 no nombra —SCORM entre ellos— quedan detrás conservando su orden.
+
+GESTIÓN DE LTI: LAS QUE VIVEN DENTRO DE UN MÓDULO
+-------------------------------------------------
+Hay dos formas de montar una LTI en estas aulas y no se administran igual.
+`Validación de módulo` (arriba) es una ACTIVIDAD, y su bloque es un grupo de
+tareas. `LTI_Asistencia_Encuentros` —la de https://ltiasesorias.poligran.edu.co—
+es un ÍTEM DE MÓDULO, y su bloque es un MÓDULO de Canvas.
+
+Eso son dos objetos con su propio publicado/despublicado, y por eso son
+cuatro interruptores y no dos: publicar/despublicar la LTI toca el ítem;
+publicar/despublicar el bloque toca el módulo y NO arrastra al ítem
+(`module[skip_content_tags]`, que es lo que manda la interfaz al elegir
+"Publicar solo el módulo"). Ojo con la consecuencia práctica: un módulo
+despublicado esconde su contenido aunque el ítem de dentro siga publicado.
+
+El módulo se encuentra siguiendo al ítem, nunca por su nombre: se llama
+`Asistencia` en unas aulas y `Asistencia de encuentros sincrónicos` en otras.
+
+Sobre esa base se puede además CREAR la LTI donde falte (reutilizando el
+bloque de asistencia que haya, o creando «Registro de asistencia» de primero,
+con el bloque publicado y la LTI despublicada, que es como están las demás),
+RENOMBRAR las dos cosas a los nombres acordados —hoy no los lleva ni una de
+las 150 medidas— y ELIMINARLAS.
+
+Renombrar es seguro por dos razones comprobadas: el título del ítem es
+independiente del nombre de la herramienta, que vive en la CUENTA (el aula
+ECA-51263-000000 ya tiene hoy un título distinto apuntando a la misma
+herramienta), y nada aquí se busca por nombre, así que después de renombrar
+se sigue encontrando todo igual.
+
+ELIMINAR ES LO ÚNICO DE ESTE SCRIPT QUE NO SE DESHACE. Va con una segunda
+confirmación, deja los ids de lo borrado en el informe para poder
+reconstruirlo con «Crear», y se NIEGA a borrar un bloque que contenga algo
+más que la LTI. Borrar el bloque se lleva la LTI dentro; al revés no se
+puede, porque al bloque se llega siguiendo al ítem.
+
+Y hay una tercera forma de borrar, la de ELIMINAR DUPLICADOS: cada aula debe
+tener UNA sola LTI de asistencia, y en el censo de las 1227 hay 10 que la
+tienen dos veces, en dos bloques distintos. Deja una y borra las demás con su
+bloque. Cuál se queda se decide con una regla fija —la que esté en un bloque
+con el nombre estándar si solo una lo está; si no, la de más arriba del
+curso, y a igual posición la más antigua— para que la misma aula se resuelva
+igual se corra cuando se corra. La publicación NO entra en el criterio.
 
 Requisitos:
 - pip install requests pandas openpyxl colorama
@@ -3149,9 +3201,10 @@ def accion_crear_lti(client, aula, herramienta, simular, url: Optional[str] = No
 
 
 def ejecutar_accion_lti(client: CanvasClient, aulas: Sequence[dict],
-                        herramienta: HerramientaLTI, accion: str,
+                        herramienta: Union[HerramientaLTI, LtiDeModulo], accion: str,
                         hacer: Callable[[dict, bool], dict],
-                        aviso: str = "") -> Optional[Path]:
+                        aviso: str = "",
+                        confirmacion_extra: str = "") -> Optional[Path]:
     """Tronco común de las acciones sobre la LTI: confirmar, aplicar, informar."""
     if not aulas:
         print(Fore.YELLOW + "\n⚠️  No hay cursos sobre los que actuar.")
@@ -3161,12 +3214,18 @@ def ejecutar_accion_lti(client: CanvasClient, aulas: Sequence[dict],
     print(Fore.WHITE + f"  Cursos elegidos: {len(aulas)}")
     if aviso:
         print(Fore.YELLOW + f"  {aviso}")
-    print(Fore.WHITE + "  Hay que leer las actividades de cada curso para saber cuáles\n"
+    print(Fore.WHITE + "  Hay que leer el contenido de cada curso para saber cuáles\n"
                        "  hay que tocar, así que se visitan todos.")
 
     simular = preguntar_modo()
     if not simular and not confirmar(
             f"\n¿Confirmas «{accion}» sobre {_n(len(aulas), 'curso')}?"):
+        print(Fore.YELLOW + "Cancelado.")
+        return None
+
+    # Segunda confirmación para lo que no se deshace. Las demás acciones se
+    # corrigen volviendo a lanzarlas al revés; un borrado, no.
+    if not simular and confirmacion_extra and not confirmar(confirmacion_extra):
         print(Fore.YELLOW + "Cancelado.")
         return None
 
@@ -3204,7 +3263,7 @@ def ejecutar_accion_lti(client: CanvasClient, aulas: Sequence[dict],
     return path
 
 
-def _resumen_accion_lti(accion: str, herramienta: HerramientaLTI,
+def _resumen_accion_lti(accion: str, herramienta: Union[HerramientaLTI, LtiDeModulo],
                         filas: Sequence[dict], simular: bool,
                         errores: int) -> List[dict]:
     def _cuenta(resultado) -> int:
@@ -3222,6 +3281,846 @@ def _resumen_accion_lti(accion: str, herramienta: HerramientaLTI,
         {"indicador": "Fallidos", "valor": _cuenta(RESULTADO_ERROR)},
         {"indicador": "No se pudieron procesar", "valor": errores},
     ]
+
+
+# ── Gestión de LTI: las que viven dentro de un módulo ────────────────────
+#
+# OTRA FORMA DE MONTAR UNA LTI, Y POR ESO OTRO MOTOR
+# -------------------------------------------------
+# `Validación de módulo` (arriba) es una ACTIVIDAD con entrega por LTI, y su
+# "bloque" es un grupo de tareas. `LTI_Asistencia_Encuentros` no: es un ÍTEM
+# DE MÓDULO de tipo ExternalTool, y su bloque es un MÓDULO de Canvas. Son dos
+# objetos distintos, con endpoints distintos y con un publicado/despublicado
+# cada uno, así que comparten el tronco de ejecución (`ejecutar_accion_lti`,
+# el alcance, la simulación y el informe) pero no la lectura ni la escritura.
+#
+# SE IDENTIFICA POR LA URL, NUNCA POR EL NOMBRE DEL MÓDULO. Comprobado sobre
+# una muestra de 40 aulas de las 1.233: el título del ítem es siempre
+# `LTI_Asistencia_Encuentros`, pero el módulo que lo contiene se llama
+# `Asistencia` en unas y `Asistencia de encuentros sincrónicos` en otras.
+# Buscar el módulo por nombre dejaría fuera un tercio de las aulas.
+#
+# Lo demás que se vio en esa muestra y que el código tiene que soportar:
+#
+#   - el módulo trae UN solo ítem (la LTI) en todas;
+#   - hay aulas SIN la LTI;
+#   - hay aulas con la LTI DOS VECES, en dos módulos distintos. Se actúa
+#     sobre las dos y la fila lo dice: dejar una a medias es peor que las dos
+#     iguales, y elegir cuál es "la buena" no es decisión de este script.
+#
+# EL MÓDULO SE TOCA SOLO: `module[skip_content_tags]`
+# ---------------------------------------------------
+# Publicar un módulo en Canvas arrastra por defecto a su contenido (es el
+# "Publicar módulo y todos los elementos" de la interfaz). Aquí no interesa:
+# son dos interruptores separados —la LTI y su bloque— y si publicar el
+# bloque publicara además la LTI, la opción de publicarla aparte no serviría
+# de nada. `skip_content_tags` es lo que la propia interfaz manda cuando se
+# elige "Publicar solo el módulo".
+
+
+@dataclass(frozen=True)
+class LtiDeModulo:
+    """Una LTI que vive como ítem de un módulo, con la URL que la identifica.
+
+    Mismos campos que `HerramientaLTI`, pero `bloque` es el nombre que el
+    módulo DEBE tener, no aquel con el que se le busca: al bloque se llega
+    siguiendo al ítem, nunca por su nombre. `nombre` y `slug` son los que lee
+    `ejecutar_accion_lti`, que es común a las dos formas.
+    """
+    nombre: str
+    url: str
+    bloque: str
+    slug: str
+
+    @property
+    def dominio(self) -> str:
+        """El host de la URL, que es con lo que de verdad se compara.
+
+        La URL configurada y la guardada en Canvas pueden diferir en la barra
+        final, en el esquema o en un parámetro pegado detrás; el host no.
+        """
+        return self.url.split("//", 1)[-1].strip("/").lower()
+
+
+# Los nombres son los ACORDADOS, no los que hay hoy: en la muestra de 150
+# aulas no los lleva ni una —el ítem se llama `LTI_Asistencia_Encuentros` en
+# 146 y el bloque `Asistencia` en 105—, que es justo lo que viene a corregir
+# la acción de renombrar. Que el corpus entero esté mal es precisamente la
+# razón de identificar por URL: por nombre no se encontraría ninguna.
+ASISTENCIA_ENCUENTROS = LtiDeModulo(
+    nombre="LTI: Asistencia de encuentros sincrónicos",
+    url="https://ltiasesorias.poligran.edu.co",
+    bloque="Registro de asistencia",
+    slug="asistencia_encuentros")
+
+# Cómo queda un aula donde hay que crearla, copiado de cómo están las demás:
+# el bloque publicado y la LTI despublicada dentro. Crearla distinta dejaría
+# al aula nueva fuera de línea con las otras mil doscientas justo en el
+# proceso que existe para uniformarlas.
+BLOQUE_PUBLICADO_AL_CREAR = True
+LTI_PUBLICADA_AL_CREAR = False
+# Dónde queda el bloque nuevo: 146 de los 147 medidos están de primeros.
+POSICION_BLOQUE = 1
+
+COLUMNAS_LTI_MODULO = [
+    "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
+    "nombre_curso", "tiene_lti", "titulo_item", "titulo_ok", "lti_publicada",
+    "modulo", "bloque_ok", "modulo_publicado", "items_en_el_modulo",
+    "otros_en_el_modulo",
+    "veces_en_el_aula", "item_id", "modulo_id", "url_lti", "aviso", "url",
+]
+
+
+@dataclass(frozen=True)
+class Ubicacion:
+    """Dónde está la LTI dentro de un curso: el ítem y el módulo que lo lleva."""
+    modulo: dict
+    item: dict
+    hermanos: List[str] = field(default_factory=list)
+
+
+@dataclass
+class EstadoLtiModulo:
+    """Lo que un curso tiene hoy de esa LTI. Puede no tenerla, o tenerla dos veces."""
+    aula: dict
+    ubicaciones: List[Ubicacion] = field(default_factory=list)
+    aviso: str = ""
+
+    @property
+    def existe(self) -> bool:
+        return bool(self.ubicaciones)
+
+    @property
+    def duplicada(self) -> bool:
+        return len(self.ubicaciones) > 1
+
+
+def leer_estado_lti_modulo(client: CanvasClient, aula: dict,
+                           lti: LtiDeModulo) -> EstadoLtiModulo:
+    """Busca la LTI en los módulos de un curso y devuelve su estado. No lanza.
+
+    Recorre TODOS los módulos aunque ya haya encontrado uno: las aulas con la
+    LTI duplicada existen, y quedarse con la primera es actuar sobre la mitad
+    del aula sin que el informe lo diga.
+    """
+    estado = EstadoLtiModulo(aula=aula)
+    course_id = aula["curso_id"]
+    try:
+        modulos = list(client.paginate(
+            f"courses/{course_id}/modules",
+            params={"include[]": ["items"], "per_page": 100},
+            operation=f"Módulos del curso {course_id}"))
+    except Exception as e:  # noqa: BLE001
+        estado.aviso = f"no se pudo leer: {type(e).__name__}"
+        return estado
+
+    for modulo in modulos:
+        # Canvas omite la clave 'items' cuando el módulo tiene demasiados; sin
+        # este rescate se perderían justo los módulos más cargados.
+        items = modulo.get("items")
+        if items is None and modulo.get("items_count"):
+            try:
+                items = list(client.paginate(
+                    f"courses/{course_id}/modules/{modulo['id']}/items",
+                    params={"per_page": 100},
+                    operation=f"Ítems del módulo {modulo['id']}"))
+            except Exception as e:  # noqa: BLE001
+                estado.aviso = f"módulo {modulo.get('id')} sin leer: {type(e).__name__}"
+                continue
+        items = items or []
+
+        for item in items:
+            url = str(item.get("external_url") or "").lower()
+            if lti.dominio not in url:
+                continue
+            estado.ubicaciones.append(Ubicacion(
+                modulo=modulo, item=item,
+                # Qué más vive en el bloque: publicar o despublicar el módulo
+                # no los toca (ver skip_content_tags), pero sí cambia si el
+                # estudiante los ve, y eso hay que poder mirarlo antes.
+                hermanos=[str(o.get("title") or "") for o in items
+                          if o.get("id") != item.get("id")]))
+    return estado
+
+
+def _fila_lti_modulo(estado: EstadoLtiModulo, lti: LtiDeModulo,
+                     ubicacion: Optional[Ubicacion]) -> dict:
+    """Una fila por UBICACIÓN, no por aula: un aula duplicada ocupa dos."""
+    aula = estado.aula
+    modulo = ubicacion.modulo if ubicacion else {}
+    item = ubicacion.item if ubicacion else {}
+    titulo_item = str(item.get("title") or "")
+    hermanos = ubicacion.hermanos if ubicacion else []
+
+    return {
+        "periodo_id": aula["periodo_id"], "periodo": aula["periodo"],
+        "curso_id": aula["curso_id"], "sis_id": aula["sis_id"],
+        "codigo_materia": aula["codigo_materia"], "nivel": aula["nivel"],
+        "nombre_curso": aula["nombre_curso"],
+        "tiene_lti": "Sí" if ubicacion else "No",
+        "titulo_item": titulo_item,
+        "titulo_ok": _booleano(titulo_item == lti.nombre) if ubicacion else "",
+        "lti_publicada": _booleano(item.get("published")) if ubicacion else "",
+        "modulo": str(modulo.get("name") or ""),
+        "bloque_ok": _booleano(str(modulo.get("name") or "") == lti.bloque)
+        if ubicacion else "",
+        "modulo_publicado": _booleano(modulo.get("published")) if ubicacion else "",
+        "items_en_el_modulo": len(hermanos) + 1 if ubicacion else "",
+        "otros_en_el_modulo": "; ".join(hermanos),
+        "veces_en_el_aula": len(estado.ubicaciones),
+        "item_id": item.get("id", ""),
+        "modulo_id": modulo.get("id", ""),
+        "url_lti": str(item.get("external_url") or ""),
+        "aviso": estado.aviso,
+        "url": aula["url"],
+    }
+
+
+def filas_lti_modulo(estado: EstadoLtiModulo, lti: LtiDeModulo) -> List[dict]:
+    """Las filas de un aula: una por ubicación, o una sola si no la tiene."""
+    if not estado.existe:
+        return [_fila_lti_modulo(estado, lti, None)]
+    return [_fila_lti_modulo(estado, lti, u) for u in estado.ubicaciones]
+
+
+def generar_informe_lti_modulo(client: CanvasClient, inventario: Inventario,
+                               lti: LtiDeModulo) -> Optional[Path]:
+    """Informe: qué aulas la tienen, en qué módulo, y qué está publicado."""
+    aulas = inventario.objetivo
+    if not aulas:
+        print(Fore.YELLOW + f"\n⚠️  No hay {inventario.etiqueta_objetivo[1]}.")
+        return None
+
+    titulo(f"🧰 {lti.nombre} — inventario (solo lectura)")
+    print(Fore.WHITE + f"Se busca por la URL del ítem ({lti.url}), no por el\n"
+                       "nombre del módulo: el módulo se llama distinto según el aula.")
+
+    estados, errores = _revisar_en_paralelo(
+        lambda aula: leer_estado_lti_modulo(client, aula, lti), aulas)
+    filas = [f for estado in estados for f in filas_lti_modulo(estado, lti)]
+    con = [f for f in filas if f["tiene_lti"] == "Sí"]
+
+    path = OUTPUT_DIR / f"lti_{lti.slug}_{generate_timestamp()}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen", _resumen_lti_modulo(filas, lti, len(errores)),
+              ["indicador", "valor"])
+        _hoja(writer, "Aulas", filas, COLUMNAS_LTI_MODULO)
+        _hoja(writer, "Sin_La_LTI",
+              [f for f in filas if f["tiene_lti"] == "No"], COLUMNAS_LTI_MODULO)
+        _hoja(writer, "LTI_Despublicada",
+              [f for f in con if f["lti_publicada"] == "No"], COLUMNAS_LTI_MODULO)
+        _hoja(writer, "Modulo_Despublicado",
+              [f for f in con if f["modulo_publicado"] == "No"], COLUMNAS_LTI_MODULO)
+        _hoja(writer, "Nombre_Distinto",
+              [f for f in con if f["titulo_ok"] == "No"], COLUMNAS_LTI_MODULO)
+        _hoja(writer, "Bloque_Distinto",
+              [f for f in con if f["bloque_ok"] == "No"], COLUMNAS_LTI_MODULO)
+        _hoja(writer, "Duplicadas",
+              [f for f in con if f["veces_en_el_aula"] > 1], COLUMNAS_LTI_MODULO)
+        _hoja(writer, "Errores", errores, COLUMNAS_ERRORES)
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    print(Fore.WHITE + f"   {_n(len(con), 'ubicación', 'ubicaciones')} de la LTI en "
+                       f"{_n(len(aulas), 'aula')} · "
+                       f"{sum(1 for f in con if f['lti_publicada'] == 'No')} con la LTI "
+                       f"despublicada · "
+                       f"{sum(1 for f in con if f['modulo_publicado'] == 'No')} con el "
+                       f"módulo despublicado")
+    return path
+
+
+def _resumen_lti_modulo(filas: Sequence[dict], lti: LtiDeModulo,
+                        errores: int) -> List[dict]:
+    con = [f for f in filas if f["tiene_lti"] == "Sí"]
+
+    def _cuenta(campo, valor):
+        return sum(1 for f in con if f[campo] == valor)
+
+    return [
+        {"indicador": "Herramienta", "valor": lti.nombre},
+        {"indicador": "URL con la que se identifica", "valor": lti.url},
+        {"indicador": "Aulas revisadas", "valor": len({f["curso_id"] for f in filas})},
+        {"indicador": "Aulas con la LTI", "valor": len({f["curso_id"] for f in con})},
+        {"indicador": "Aulas SIN la LTI",
+         "valor": sum(1 for f in filas if f["tiene_lti"] == "No")},
+        {"indicador": "Aulas con la LTI más de una vez",
+         "valor": len({f["curso_id"] for f in con if f["veces_en_el_aula"] > 1})},
+        {"indicador": "LTI publicada", "valor": _cuenta("lti_publicada", "Sí")},
+        {"indicador": "LTI despublicada", "valor": _cuenta("lti_publicada", "No")},
+        {"indicador": "Módulo publicado", "valor": _cuenta("modulo_publicado", "Sí")},
+        {"indicador": "Módulo despublicado", "valor": _cuenta("modulo_publicado", "No")},
+        {"indicador": f"La LTI se llama «{lti.nombre}»",
+         "valor": _cuenta("titulo_ok", "Sí")},
+        {"indicador": "La LTI se llama de otra forma",
+         "valor": _cuenta("titulo_ok", "No")},
+        {"indicador": f"El bloque se llama «{lti.bloque}»",
+         "valor": _cuenta("bloque_ok", "Sí")},
+        {"indicador": "El bloque se llama de otra forma",
+         "valor": _cuenta("bloque_ok", "No")},
+        {"indicador": "Módulos con algo más dentro",
+         "valor": sum(1 for f in con if f["otros_en_el_modulo"])},
+        {"indicador": "Con avisos de lectura",
+         "valor": sum(1 for f in filas if f["aviso"])},
+        {"indicador": "No se pudieron revisar", "valor": errores},
+    ]
+
+
+# ── Acciones sobre la LTI de módulo ──────────────────────────────────────
+#
+# Todas menos crear operan sobre las UBICACIONES que devuelve la lectura, así
+# que comparten `_accion_en_ubicaciones`: recorrerlas, quedarse con el peor
+# resultado y resumirlo en una fila. Lo que cambia de una a otra cabe en
+# `tratar(ubicacion)`, que decide qué mirar y qué escribir.
+
+ACCION_RENOMBRAR_MODULO = "Renombrar el módulo"
+ACCION_PUBLICAR_MODULO = "Publicar el módulo"
+ACCION_DESPUBLICAR_MODULO = "Despublicar el módulo"
+ACCION_ELIMINAR_LTI = "Eliminar la LTI"
+ACCION_ELIMINAR_MODULO = "Eliminar el módulo"
+
+
+@dataclass(frozen=True)
+class Paso:
+    """Lo que UNA ubicación aportó a la fila: cómo estaba y qué le pasó."""
+    resultado: str
+    antes: str = ""
+    detalle: str = ""
+
+
+def _accion_en_ubicaciones(client: CanvasClient, aula: dict, lti: LtiDeModulo,
+                           accion: str, tratar: Callable[[Ubicacion], Paso],
+                           despues: Any) -> dict:
+    """Aplica `tratar` a cada ubicación de la LTI y devuelve UNA fila. No lanza.
+
+    Actúa sobre TODAS las ubicaciones cuando el aula tiene la LTI repetida:
+    dejar una a medias es peor que las dos iguales, y elegir cuál es "la
+    buena" no es decisión de este script. La fila las resume — `valor_antes`
+    las lista separadas por ';' y el resultado se queda con el PEOR (un error
+    tapa a un cambio, y un cambio tapa a un "ya estaba así")—, que es lo que
+    hay que ir a mirar.
+    """
+    estado = leer_estado_lti_modulo(client, aula, lti)
+    if not estado.existe:
+        return _fila_accion(aula, accion, RESULTADO_ERROR,
+                            detalle=estado.aviso or "el curso no tiene esta LTI")
+
+    pasos = [tratar(u) for u in estado.ubicaciones]
+    resultado = next((r for r in (RESULTADO_ERROR, RESULTADO_CAMBIADA, RESULTADO_SIMULADA)
+                      if any(p.resultado == r for p in pasos)), RESULTADO_SIN_CAMBIO)
+
+    detalles = [p.detalle for p in pasos if p.detalle]
+    if estado.duplicada:
+        detalles.append(f"la LTI está {len(estado.ubicaciones)} veces en el aula; "
+                        "se actuó sobre todas")
+
+    antes = "; ".join(p.antes for p in pasos)
+    valor_despues = despues if resultado in (RESULTADO_CAMBIADA, RESULTADO_SIMULADA) else antes
+    return _fila_accion(aula, accion, resultado, antes, valor_despues,
+                        " · ".join(detalles))
+
+
+def _borrar(client: CanvasClient, endpoint: str) -> Tuple[bool, str]:
+    """DELETE que reporta el fallo en vez de lanzarlo, como `_put`."""
+    respuesta = client.request("DELETE", endpoint)
+    if 200 <= respuesta.status_code < 300:
+        return True, ""
+    return False, f"HTTP {respuesta.status_code}: {(respuesta.text or '')[:200]}"
+
+
+def _endpoint_modulo(aula: dict, ubicacion: Ubicacion) -> str:
+    return f"courses/{aula['curso_id']}/modules/{ubicacion.modulo['id']}"
+
+
+def _endpoint_item(aula: dict, ubicacion: Ubicacion) -> str:
+    return f"{_endpoint_modulo(aula, ubicacion)}/items/{ubicacion.item['id']}"
+
+
+# ── Publicar y despublicar ───────────────────────────────────────────────
+
+def _peticion_publicacion(aula: dict, ubicacion: Ubicacion, publicar: bool,
+                          sobre_modulo: bool) -> Tuple[str, dict]:
+    """(endpoint, datos) del PUT que cambia la publicación.
+
+    El ítem y el módulo son dos objetos distintos de Canvas, con su propio
+    estado y su propio endpoint: de ahí que sean dos opciones de menú y no
+    una con un matiz.
+    """
+    valor = "true" if publicar else "false"
+    if sobre_modulo:
+        # skip_content_tags = "solo el módulo": sin él Canvas arrastraría
+        # también a los ítems de dentro, y aquí los dos estados se manejan
+        # por separado a propósito. Comprobado contra la instancia en el aula
+        # 92284: despublicar el bloque dejó la LTI publicada.
+        return _endpoint_modulo(aula, ubicacion), {
+            "module[published]": valor, "module[skip_content_tags]": "true"}
+    return _endpoint_item(aula, ubicacion), {"module_item[published]": valor}
+
+
+def _accion_publicacion_en_modulo(client: CanvasClient, aula: dict, lti: LtiDeModulo,
+                                  publicar: bool, simular: bool,
+                                  sobre_modulo: bool) -> dict:
+    """Publica o despublica la LTI —o su módulo— en UN curso."""
+    if sobre_modulo:
+        accion = ACCION_PUBLICAR_MODULO if publicar else ACCION_DESPUBLICAR_MODULO
+    else:
+        accion = ACCION_PUBLICAR if publicar else ACCION_DESPUBLICAR
+    objetivo = _booleano(publicar)
+
+    def tratar(u: Ubicacion) -> Paso:
+        objeto = u.modulo if sobre_modulo else u.item
+        actual = _booleano(objeto.get("published"))
+        # Despublicar el bloque esconde lo que tenga dentro aunque siga
+        # publicado, así que hay que poder ver a quién se lleva por delante.
+        nota = ("en el módulo también hay: " + "; ".join(u.hermanos)
+                if sobre_modulo and u.hermanos else "")
+        if actual == objetivo:
+            return Paso(RESULTADO_SIN_CAMBIO, actual, nota)
+        if simular:
+            return Paso(RESULTADO_SIMULADA, actual, nota)
+        ok, fallo = _put(client, *_peticion_publicacion(aula, u, publicar, sobre_modulo))
+        return Paso(RESULTADO_CAMBIADA if ok else RESULTADO_ERROR, actual, fallo or nota)
+
+    return _accion_en_ubicaciones(client, aula, lti, accion, tratar, objetivo)
+
+
+def accion_publicacion_lti_modulo(client, aula, lti, publicar, simular) -> dict:
+    return _accion_publicacion_en_modulo(client, aula, lti, publicar, simular,
+                                         sobre_modulo=False)
+
+
+def accion_publicacion_modulo(client, aula, lti, publicar, simular) -> dict:
+    return _accion_publicacion_en_modulo(client, aula, lti, publicar, simular,
+                                         sobre_modulo=True)
+
+
+# ── Renombrar ────────────────────────────────────────────────────────────
+#
+# Renombrar el ítem NO toca la herramienta instalada. La LTI de asistencia
+# vive en la CUENTA (sale en courses/:id/external_tools solo con
+# include_parents), y el ítem de módulo es un objeto aparte que la apunta por
+# content_id. La prueba está en el propio corpus: el aula ECA-51263-000000
+# tiene hoy el ítem titulado "Asistencia de encuentros sincrónicos" apuntando
+# a la misma herramienta 2525, que se sigue llamando "LTI_Asistencia_Encuentros".
+#
+# Y renombrar no rompe nada de lo demás porque aquí NADA se busca por nombre:
+# el ítem se encuentra por la URL y el bloque siguiendo al ítem. Después de
+# renombrar, el informe y los interruptores la siguen encontrando igual.
+
+def accion_renombrar_lti_modulo(client, aula, lti, simular) -> dict:
+    """Deja el título del ítem en el nombre estándar."""
+
+    def tratar(u: Ubicacion) -> Paso:
+        actual = str(u.item.get("title") or "")
+        if actual == lti.nombre:
+            return Paso(RESULTADO_SIN_CAMBIO, actual)
+        if simular:
+            return Paso(RESULTADO_SIMULADA, actual)
+        ok, fallo = _put(client, _endpoint_item(aula, u),
+                         {"module_item[title]": lti.nombre})
+        return Paso(RESULTADO_CAMBIADA if ok else RESULTADO_ERROR, actual, fallo)
+
+    return _accion_en_ubicaciones(client, aula, lti, ACCION_NOMBRE, tratar, lti.nombre)
+
+
+def accion_renombrar_modulo(client, aula, lti, simular) -> dict:
+    """Deja el nombre del bloque en el estándar.
+
+    A diferencia del grupo de tareas de `Validación de módulo`, aquí no
+    arrastra a nadie: los 147 bloques medidos tienen dentro SOLO la LTI. Aun
+    así, si alguno trae más cosas se anota en el detalle — el nombre del
+    bloque también les cambia el contexto a ellas.
+    """
+
+    def tratar(u: Ubicacion) -> Paso:
+        actual = str(u.modulo.get("name") or "")
+        nota = ("el bloque también contiene: " + "; ".join(u.hermanos)
+                if u.hermanos else "")
+        if actual == lti.bloque:
+            return Paso(RESULTADO_SIN_CAMBIO, actual, nota)
+        if simular:
+            return Paso(RESULTADO_SIMULADA, actual, nota)
+        # Solo el nombre: mandar `module[published]` aquí cambiaría en
+        # silencio lo que se ve, que es decisión de otra opción del menú.
+        ok, fallo = _put(client, _endpoint_modulo(aula, u), {"module[name]": lti.bloque})
+        return Paso(RESULTADO_CAMBIADA if ok else RESULTADO_ERROR, actual, fallo or nota)
+
+    return _accion_en_ubicaciones(client, aula, lti, ACCION_RENOMBRAR_MODULO,
+                                  tratar, lti.bloque)
+
+
+# ── Eliminar ─────────────────────────────────────────────────────────────
+#
+# LO ÚNICO DE ESTE SCRIPT QUE NO SE DESHACE. Todo lo demás se corrige
+# volviendo a lanzar la acción contraria; un borrado, no: hay que volver a
+# crear la LTI y el aula pierde lo que el bloque tuviera dentro.
+#
+# Por eso van con tres cosas que las otras no tienen: una segunda
+# confirmación antes de escribir, el informe con los ids de lo borrado (para
+# poder reconstruirlo con «Crear»), y la NEGATIVA a borrar un bloque que
+# contenga algo más que la LTI. Hoy eso no pasa en ninguna de las 147
+# medidas, pero el día que pase el script no debe ser quien lo descubra
+# borrándolo.
+#
+# Y el orden importa: borrar el bloque se lleva la LTI con él. Al revés es
+# imposible — si se borra la LTI primero, el bloque queda vacío y ya no se le
+# puede seguir la pista, porque a él se llega SIGUIENDO al ítem.
+
+def accion_eliminar_lti_modulo(client, aula, lti, simular) -> dict:
+    """Borra el ítem de módulo. El bloque queda, vacío."""
+
+    def tratar(u: Ubicacion) -> Paso:
+        actual = str(u.item.get("title") or "")
+        rastro = (f"ítem {u.item.get('id')} del módulo "
+                  f"«{u.modulo.get('name')}» ({u.modulo.get('id')})")
+        if simular:
+            return Paso(RESULTADO_SIMULADA, actual, rastro)
+        ok, fallo = _borrar(client, _endpoint_item(aula, u))
+        return Paso(RESULTADO_CAMBIADA if ok else RESULTADO_ERROR, actual,
+                    fallo or rastro)
+
+    return _accion_en_ubicaciones(client, aula, lti, ACCION_ELIMINAR_LTI,
+                                  tratar, "eliminada")
+
+
+def accion_eliminar_modulo(client, aula, lti, simular) -> dict:
+    """Borra el bloque entero, con la LTI dentro.
+
+    Se niega si hay algo más ahí: borrar el módulo se lo lleva todo, y lo que
+    acompañe a la LTI no es asunto de esta acción.
+    """
+
+    def tratar(u: Ubicacion) -> Paso:
+        actual = str(u.modulo.get("name") or "")
+        if u.hermanos:
+            return Paso(RESULTADO_ERROR, actual,
+                        "no se borra: el bloque contiene además "
+                        + "; ".join(u.hermanos))
+        rastro = (f"módulo {u.modulo.get('id')} y su LTI "
+                  f"«{u.item.get('title')}» ({u.item.get('id')})")
+        if simular:
+            return Paso(RESULTADO_SIMULADA, actual, rastro)
+        ok, fallo = _borrar(client, _endpoint_modulo(aula, u))
+        return Paso(RESULTADO_CAMBIADA if ok else RESULTADO_ERROR, actual,
+                    fallo or rastro)
+
+    return _accion_en_ubicaciones(client, aula, lti, ACCION_ELIMINAR_MODULO,
+                                  tratar, "eliminado")
+
+
+ACCION_ELIMINAR_DUPLICADOS = "Eliminar duplicados"
+
+
+def ubicacion_que_se_queda(estado: EstadoLtiModulo, lti: LtiDeModulo) -> Ubicacion:
+    """Cuál de las repetidas sobrevive. Regla determinista y explicable.
+
+    1. La que ya esté en un bloque con el nombre estándar, si solo una lo
+       está: si alguien ya arregló una de las dos, esa es la buena.
+    2. Si no, la que esté MÁS ARRIBA en el curso (menor posición del módulo),
+       y a igual posición la más antigua (menor id de módulo).
+
+    Lo que NO se usa como criterio es la publicación: las dos copias suelen
+    estar igual, y elegir por ahí haría que la misma aula se resolviera
+    distinto según cuándo se corra.
+    """
+    estandar = [u for u in estado.ubicaciones
+                if str(u.modulo.get("name") or "").strip() == lti.bloque]
+    candidatas = estandar if len(estandar) == 1 else list(estado.ubicaciones)
+    return min(candidatas, key=lambda u: (u.modulo.get("position") or 10 ** 6,
+                                          u.modulo.get("id") or 0))
+
+
+def accion_eliminar_duplicados(client, aula, lti, simular) -> dict:
+    """Deja UNA sola copia de la LTI en el aula. No lanza.
+
+    De cada copia que sobra se borra el ítem, y también su bloque SI queda
+    vacío — que es el caso normal, porque el bloque de asistencia solo lleva
+    la LTI dentro. Un bloque con más contenido se conserva: lo que sobra es
+    la LTI repetida, no lo que la acompañe.
+
+    No tener la LTI, o tener una sola, es el estado que esta acción persigue,
+    así que se reporta «Ya estaba así» y no como error: pasarla sobre las
+    1233 no debe producir mil errores para decir que casi todas están bien.
+    """
+    estado = leer_estado_lti_modulo(client, aula, lti)
+    if estado.aviso and not estado.existe:
+        return _fila_accion(aula, ACCION_ELIMINAR_DUPLICADOS, RESULTADO_ERROR,
+                            detalle=estado.aviso)
+
+    veces = len(estado.ubicaciones)
+    if veces <= 1:
+        return _fila_accion(aula, ACCION_ELIMINAR_DUPLICADOS, RESULTADO_SIN_CAMBIO,
+                            veces, veces,
+                            "no tiene la LTI" if veces == 0 else "no está duplicada")
+
+    se_queda = ubicacion_que_se_queda(estado, lti)
+    sobran = [u for u in estado.ubicaciones if u is not se_queda]
+    detalles = [f"se conserva el ítem {se_queda.item.get('id')} del bloque "
+                f"«{se_queda.modulo.get('name')}» ({se_queda.modulo.get('id')})"]
+
+    borradas, fallos = 0, 0
+    for u in sobran:
+        # El bloque se va con el ítem solo si se queda vacío: lo que sobra es
+        # la LTI repetida, no lo que la acompañe dentro.
+        arrastra_bloque = not u.hermanos
+        que = (f"ítem {u.item.get('id')} y su bloque «{u.modulo.get('name')}» "
+               f"({u.modulo.get('id')})" if arrastra_bloque
+               else f"ítem {u.item.get('id')}, el bloque «{u.modulo.get('name')}» "
+                    f"se conserva con: {'; '.join(u.hermanos)}")
+        if simular:
+            detalles.append(f"se borraría el {que}")
+            borradas += 1
+            continue
+
+        ok, fallo = _borrar(client, _endpoint_item(aula, u))
+        if ok and arrastra_bloque:
+            ok, fallo = _borrar(client, _endpoint_modulo(aula, u))
+        if ok:
+            borradas += 1
+            detalles.append(f"borrado el {que}")
+        else:
+            fallos += 1
+            detalles.append(f"no se pudo borrar el ítem {u.item.get('id')}: {fallo}")
+
+    if fallos:
+        resultado = RESULTADO_ERROR
+    elif simular:
+        resultado = RESULTADO_SIMULADA
+    else:
+        resultado = RESULTADO_CAMBIADA
+    # Cuántas quedarían: una, salvo que algún borrado fallara.
+    quedan = veces - borradas if fallos else 1
+    return _fila_accion(aula, ACCION_ELIMINAR_DUPLICADOS, resultado, veces,
+                        quedan, " · ".join(detalles))
+
+
+# ── Crear ────────────────────────────────────────────────────────────────
+
+def _herramienta_instalada(client: CanvasClient, course_id: Any,
+                           url: str) -> Optional[Any]:
+    """El id de la herramienta LTI que atiende esa URL, o None.
+
+    Hace falta `include_parents`: la de asistencia está instalada en la
+    CUENTA, no en cada curso, así que sin él la búsqueda devuelve cero en los
+    1233. Se pasa como `content_id` al crear el ítem —es lo que hacen los que
+    ya existen (content_id 2525)— para que Canvas lo ate a la herramienta
+    buena en vez de dejar un enlace que no lanza.
+    """
+    dominio = url.split("//", 1)[-1].strip("/").lower().split("/")[0]
+    try:
+        for herramienta in client.paginate(
+                f"courses/{course_id}/external_tools",
+                params={"include_parents": "true", "per_page": 100},
+                operation=f"Herramientas del curso {course_id}"):
+            candidata = (str(herramienta.get("url") or "")
+                         + " " + str(herramienta.get("domain") or "")).lower()
+            if dominio in candidata:
+                return herramienta.get("id")
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _bloque_destino(client: CanvasClient, course_id: Any, lti: LtiDeModulo,
+                    simular: bool) -> Tuple[Optional[Any], str]:
+    """El módulo donde crear la LTI, creándolo si no hay ninguno que sirva.
+
+    Devuelve (id, detalle). Reutiliza un bloque de asistencia que ya exista
+    —aunque se llame de otra forma, que es lo normal— para no dejar dos en la
+    misma aula; solo crea `Registro de asistencia` cuando no hay ninguno. Las
+    4 aulas sin la LTI que se midieron no tienen NINGÚN módulo, así que ahí
+    siempre se crea.
+
+    En simulación no crea nada: si el bloque falta, devuelve None con la nota
+    de que habría que crearlo.
+    """
+    modulos = list(client.paginate(f"courses/{course_id}/modules",
+                                   params={"per_page": 100},
+                                   operation=f"Módulos del curso {course_id}"))
+    for modulo in modulos:
+        if str(modulo.get("name") or "").strip() == lti.bloque:
+            return modulo["id"], ""
+    for modulo in modulos:
+        # El bloque de asistencia se llama hoy "Asistencia" o "Asistencia de
+        # encuentros sincrónicos"; se compara normalizado porque la variante
+        # exacta cambia entre aulas.
+        if "asistencia" in normalizar_titulo(modulo.get("name")):
+            return modulo["id"], f"se reutiliza el bloque «{modulo.get('name')}»"
+    if simular:
+        return None, f"habría que crear el bloque «{lti.bloque}»"
+
+    respuesta = client.request(
+        "POST", f"courses/{course_id}/modules",
+        data={"module[name]": lti.bloque, "module[position]": str(POSICION_BLOQUE)})
+    if not 200 <= respuesta.status_code < 300:
+        return None, f"no se pudo crear el bloque: HTTP {respuesta.status_code}"
+    nuevo = respuesta.json() or {}
+    # Canvas crea los módulos DESPUBLICADOS y su endpoint de creación no
+    # acepta `published`, así que el estado se pone después — con
+    # skip_content_tags para no arrastrar al ítem que va a entrar.
+    if BLOQUE_PUBLICADO_AL_CREAR:
+        _put(client, f"courses/{course_id}/modules/{nuevo.get('id')}",
+             {"module[published]": "true", "module[skip_content_tags]": "true"})
+    return nuevo.get("id"), f"bloque «{lti.bloque}» creado"
+
+
+def accion_crear_lti_modulo(client, aula, lti, simular, url: Optional[str] = None) -> dict:
+    """Crea la LTI en un aula que no la tiene, replicando el patrón existente."""
+    url = url or lti.url
+    estado = leer_estado_lti_modulo(client, aula, lti)
+    if estado.aviso:
+        return _fila_accion(aula, ACCION_CREAR, RESULTADO_ERROR, detalle=estado.aviso)
+    if estado.existe:
+        return _fila_accion(aula, ACCION_CREAR, RESULTADO_SIN_CAMBIO,
+                            str(estado.ubicaciones[0].item.get("title") or ""), "",
+                            "ya la tiene; no se crea otra")
+
+    course_id = aula["curso_id"]
+    modulo_id, detalle = _bloque_destino(client, course_id, lti, simular)
+    if simular:
+        return _fila_accion(aula, ACCION_CREAR, RESULTADO_SIMULADA, "", lti.nombre,
+                            detalle)
+    if modulo_id is None:
+        return _fila_accion(aula, ACCION_CREAR, RESULTADO_ERROR, detalle=detalle)
+
+    datos = {
+        "module_item[title]": lti.nombre,
+        "module_item[type]": "ExternalTool",
+        "module_item[external_url]": url,
+        "module_item[position]": "1",
+        "module_item[indent]": "0",
+        "module_item[new_tab]": "false",
+    }
+    herramienta_id = _herramienta_instalada(client, course_id, url)
+    if herramienta_id is not None:
+        datos["module_item[content_id]"] = str(herramienta_id)
+    else:
+        detalle = f"{detalle} · ojo: no hay herramienta instalada para {url}".strip(" ·")
+
+    respuesta = client.request("POST", f"courses/{course_id}/modules/{modulo_id}/items",
+                               data=datos)
+    if not 200 <= respuesta.status_code < 300:
+        return _fila_accion(aula, ACCION_CREAR, RESULTADO_ERROR, "", "",
+                            f"HTTP {respuesta.status_code}: {(respuesta.text or '')[:200]}")
+
+    creado = respuesta.json() or {}
+    # El endpoint de creación tampoco acepta `published`, y el estado con el
+    # que nace depende de si el bloque ya estaba publicado. Se deja explícito
+    # en vez de confiar en el valor por defecto.
+    if bool(creado.get("published")) != LTI_PUBLICADA_AL_CREAR:
+        _put(client, f"courses/{course_id}/modules/{modulo_id}/items/{creado.get('id')}",
+             {"module_item[published]": "true" if LTI_PUBLICADA_AL_CREAR else "false"})
+    return _fila_accion(aula, ACCION_CREAR, RESULTADO_CAMBIADA, "", lti.nombre,
+                        f"{detalle} · ítem {creado.get('id')}".strip(" ·"))
+
+
+# ── El menú ──────────────────────────────────────────────────────────────
+
+def menu_lti_de_modulo(client: CanvasClient, sesion: "Sesion",
+                       lti: LtiDeModulo) -> None:
+    """Todo lo que se puede hacer con una LTI que vive dentro de un módulo."""
+
+    def _con_alcance(accion, hacer, aviso="", confirmacion_extra=""):
+        inventario = sesion.datos()
+        # Con `client` el menú del alcance ofrece además "un solo curso,
+        # pegando su URL": probar sobre uno y mirar el resultado en Canvas es
+        # el paso previo obligado a soltar esto sobre las mil doscientas.
+        aulas = _elegir_alcance(inventario, inventario.objetivo, client,
+                                inventario.solo_master)
+        if aulas is None:
+            print(Fore.YELLOW + "Cancelado.")
+            return
+        ejecutar_accion_lti(client, aulas, lti, accion, hacer, aviso, confirmacion_extra)
+
+    def _crear():
+        url = pedir_url_lti(lti)
+        if url is None:
+            return
+        _con_alcance(ACCION_CREAR,
+                     lambda aula, sim: accion_crear_lti_modulo(client, aula, lti,
+                                                               sim, url),
+                     aviso=f"Se creará apuntando a: {url}\n     Las aulas que ya la "
+                           "tengan se reportan «Ya estaba así» sin tocarlas.")
+
+    aviso_modulo = ("⚠️  Cambia SOLO el módulo: la LTI de dentro conserva su estado. "
+                    "Y un módulo\n     despublicado esconde su contenido aunque el "
+                    "ítem siga publicado.")
+
+    recorrer_menu(f"🧰 {lti.nombre}", [
+        Opcion("📋 Informe: en qué módulo está, cómo se llama y qué está publicado",
+               lambda: _generar(lambda: generar_informe_lti_modulo(
+                   client, sesion.datos(), lti))),
+        Opcion("✏️  Publicar la LTI  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_PUBLICAR,
+                   lambda aula, sim: accion_publicacion_lti_modulo(
+                       client, aula, lti, True, sim)))),
+        Opcion("✏️  Despublicar la LTI  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_DESPUBLICAR,
+                   lambda aula, sim: accion_publicacion_lti_modulo(
+                       client, aula, lti, False, sim)))),
+        Opcion("✏️  Publicar el módulo donde está  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_PUBLICAR_MODULO,
+                   lambda aula, sim: accion_publicacion_modulo(
+                       client, aula, lti, True, sim),
+                   aviso=aviso_modulo))),
+        Opcion("✏️  Despublicar el módulo donde está  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_DESPUBLICAR_MODULO,
+                   lambda aula, sim: accion_publicacion_modulo(
+                       client, aula, lti, False, sim),
+                   aviso=aviso_modulo))),
+        Opcion(f"✏️  Renombrar la LTI a «{lti.nombre}»  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_NOMBRE,
+                   lambda aula, sim: accion_renombrar_lti_modulo(client, aula, lti, sim)))),
+        Opcion(f"✏️  Renombrar el módulo a «{lti.bloque}»  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_RENOMBRAR_MODULO,
+                   lambda aula, sim: accion_renombrar_modulo(client, aula, lti, sim)))),
+        Opcion("✏️  Crear la LTI donde falte  ESCRIBE",
+               lambda: _generar(_crear)),
+        Opcion("🗑️  Eliminar la LTI (el módulo queda vacío)  BORRA",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_ELIMINAR_LTI,
+                   lambda aula, sim: accion_eliminar_lti_modulo(client, aula, lti, sim),
+                   aviso="🗑️  BORRA el ítem. No se deshace: para recuperarlo hay que "
+                         "volver a\n     crearlo con la opción de arriba.",
+                   confirmacion_extra="🗑️  Esto NO se deshace. ¿Seguro?"))),
+        Opcion("🗑️  Eliminar el módulo (se lleva la LTI dentro)  BORRA",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_ELIMINAR_MODULO,
+                   lambda aula, sim: accion_eliminar_modulo(client, aula, lti, sim),
+                   aviso="🗑️  BORRA el bloque Y la LTI que tiene dentro. No se deshace.\n"
+                         "     Los bloques que contengan algo más NO se borran: salen "
+                         "en el informe.",
+                   confirmacion_extra="🗑️  Se borra el bloque con su contenido y NO se "
+                                      "deshace. ¿Seguro?"))),
+        Opcion("🧹 Eliminar duplicados (dejar una sola por aula)  BORRA",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_ELIMINAR_DUPLICADOS,
+                   lambda aula, sim: accion_eliminar_duplicados(client, aula, lti, sim),
+                   aviso=f"🧹 Deja UNA copia y borra las que sobran con su bloque. Se "
+                         f"conserva la\n     que esté en «{lti.bloque}»; si no, la de "
+                         f"más arriba del curso.\n     Las aulas con una sola no se "
+                         f"tocan: míralas antes en la hoja 'Duplicadas'.",
+                   confirmacion_extra="🗑️  Se borran las copias que sobran y NO se "
+                                      "deshace. ¿Seguro?"))),
+    ])
+
+
+def menu_gestion_lti(client: CanvasClient, sesion: "Sesion") -> None:
+    """Una entrada por LTI administrada. Hoy solo la de asistencia.
+
+    Es rama propia y no una opción suelta porque lo que viene es más LTI con
+    esta misma forma: añadir la siguiente es declarar otra `LtiDeModulo` y
+    colgarla aquí.
+    """
+    recorrer_menu("🧰 Gestión de LTI", [
+        Opcion(f"📡 {ASISTENCIA_ENCUENTROS.nombre}",
+               lambda: menu_lti_de_modulo(client, sesion, ASISTENCIA_ENCUENTROS)),
+    ])
 
 
 # ── Movimiento de aulas: subcuenta y periodo ─────────────────────────────
@@ -4162,6 +5061,8 @@ def main() -> None:
                          lambda: menu_navegacion(client, sesion)),
                   Opcion("🧰 Herramientas del profesor: Validación de módulo",
                          lambda: menu_lti(client, sesion, VALIDACION_MODULO)),
+                  Opcion("🧰 Gestión de LTI  ✏️ ESCRIBE EN CANVAS",
+                         lambda: menu_gestion_lti(client, sesion)),
                   Opcion("🚚 Movimiento de Aulas Máster",
                          lambda: menu_movimiento(client, sesion)),
                   Opcion("🔐 Permisos"),
