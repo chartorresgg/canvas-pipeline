@@ -1747,6 +1747,411 @@ class TestCrearLtiDeModulo(unittest.TestCase):
                          "https://otra.poligran.edu.co")
 
 
+# ── El simulador: misma forma, otra manera de nacer ─────────────────────
+#
+# Estos tests existen porque `SIMULADOR_PLEXIN` reutiliza el motor de la LTI
+# de asistencia y lo único que cambia son los campos de la declaración. Lo
+# que hay que defender es justo eso: que los campos se respeten, y que
+# haberlos añadido no le haya cambiado nada a la de asistencia.
+
+URL_PLEXIN = "https://apiplexin.poligran.edu.co/ApiPlexin/Auth/AuthorizationCanvas"
+
+
+class TestCrearSimulador(unittest.TestCase):
+    def test_el_bloque_nace_publicado_y_en_la_posicion_2(self):
+        # Detrás de `Registro de asistencia`: los dos se crean arriba y sin
+        # esto se pelearían por el primer puesto.
+        client = ClienteModulos([])
+        inv.accion_crear_lti_modulo(client, aula(7), inv.SIMULADOR_PLEXIN, False)
+        creacion = client.escrituras[0]
+        self.assertEqual(creacion[:2], ("POST", "courses/7/modules"))
+        self.assertEqual(creacion[2], {"module[name]": "Simuladores",
+                                       "module[position]": "2"})
+        publicacion = client.escrituras[1]
+        self.assertEqual(publicacion[2], {"module[published]": "true",
+                                          "module[skip_content_tags]": "true"})
+
+    def test_la_lti_nace_publicada(self):
+        # Al revés que la de asistencia: el simulador se entrega funcionando.
+        client = ClienteModulos([modulo(50, "Simuladores", [])],
+                                item_nace_publicado=False)
+        inv.accion_crear_lti_modulo(client, aula(7), inv.SIMULADOR_PLEXIN, False)
+        ultimo = client.escrituras[-1]
+        self.assertEqual(ultimo[0], "PUT")
+        self.assertEqual(ultimo[2], {"module_item[published]": "true"})
+
+    def test_no_reescribe_la_publicacion_si_ya_nacio_publicada(self):
+        client = ClienteModulos([modulo(50, "Simuladores", [])],
+                                item_nace_publicado=True)
+        inv.accion_crear_lti_modulo(client, aula(7), inv.SIMULADOR_PLEXIN, False)
+        self.assertEqual([e for e in client.escrituras
+                          if "module_item[published]" in e[2]], [])
+
+    def test_abre_en_pestana_nueva(self):
+        # PLEXIN autentica contra su dominio y en el iframe de Canvas eso
+        # choca con las cookies de terceros.
+        client = ClienteModulos([modulo(50, "Simuladores", [])])
+        inv.accion_crear_lti_modulo(client, aula(7), inv.SIMULADOR_PLEXIN, False)
+        post = [e for e in client.escrituras if e[1].endswith("/items")][0]
+        self.assertEqual(post[2]["module_item[new_tab]"], "true")
+
+    def test_el_item_se_titula_plexin_a_secas(self):
+        client = ClienteModulos([modulo(50, "Simuladores", [])], herramientas=[
+            {"id": 3100, "name": "PLEXIN", "url": URL_PLEXIN}])
+        inv.accion_crear_lti_modulo(client, aula(7), inv.SIMULADOR_PLEXIN, False)
+        post = [e for e in client.escrituras if e[1].endswith("/items")][0]
+        self.assertEqual(post[2]["module_item[title]"], "PLEXIN")
+        self.assertEqual(post[2]["module_item[external_url]"], URL_PLEXIN)
+        self.assertEqual(post[2]["module_item[content_id]"], "3100")
+
+    def test_reutiliza_un_bloque_de_simuladores_que_se_llame_distinto(self):
+        for nombre in ("Simulador", "Simuladores", "SIMULADORES", "Simulador PLEXIN"):
+            client = ClienteModulos([modulo(50, nombre, [])])
+            fila = inv.accion_crear_lti_modulo(client, aula(7),
+                                               inv.SIMULADOR_PLEXIN, False)
+            self.assertEqual([e[1] for e in client.escrituras if e[0] == "POST"],
+                             ["courses/7/modules/50/items"], nombre)
+            if nombre != "Simuladores":
+                self.assertIn("se reutiliza el bloque", fila["detalle"], nombre)
+
+    def test_no_mete_el_simulador_en_el_bloque_de_asistencia(self):
+        # La pista es por LTI: "asistencia" no debe atraer al simulador ni
+        # "simulador" a la de asistencia. Meterlos en el mismo bloque sería
+        # el peor fallo posible de esta funcionalidad.
+        client = ClienteModulos([modulo(50, "Registro de asistencia", [])])
+        inv.accion_crear_lti_modulo(client, aula(7), inv.SIMULADOR_PLEXIN, False)
+        self.assertEqual(client.escrituras[0][:2], ("POST", "courses/7/modules"))
+        self.assertEqual(client.escrituras[0][2]["module[name]"], "Simuladores")
+
+    def test_no_mete_la_de_asistencia_en_el_bloque_de_simuladores(self):
+        client = ClienteModulos([modulo(50, "Simuladores", [])])
+        inv.accion_crear_lti_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual(client.escrituras[0][2]["module[name]"],
+                         "Registro de asistencia")
+
+    def test_una_lti_sin_pista_exige_el_nombre_exacto(self):
+        # Sin `pista_bloque` no se reutiliza nada: se crea el estándar.
+        suelta = inv.LtiDeModulo(nombre="X", url="https://x.poligran.edu.co",
+                                 bloque="Bloque X", slug="x")
+        client = ClienteModulos([modulo(50, "Bloque parecido a X", [])])
+        inv.accion_crear_lti_modulo(client, aula(7), suelta, False)
+        self.assertEqual(client.escrituras[0][2]["module[name]"], "Bloque X")
+
+
+class TestElegirLaHerramientaInstalada(unittest.TestCase):
+    """Cuando hay varias instalaciones para el mismo dominio, manda el nombre.
+
+    No es hipotetico: el curso 101371 tiene `PLEXIN` (2947), `PLEXIN2`
+    (2976) con la misma url de produccion y `PLEXIN LOCAL` (2977) apuntando a
+    localhost. Quedarse con la primera que devuelva Canvas seria acertar por
+    el orden y no por criterio.
+    """
+
+    # Tal como las devuelve la instancia real, con PLEXIN2 por delante para
+    # que el test falle si se vuelve a elegir "la primera".
+    TRES = [{"id": 2976, "name": "PLEXIN2", "url": URL_PLEXIN},
+            {"id": 2947, "name": "PLEXIN", "url": URL_PLEXIN},
+            {"id": 2977, "name": "PLEXIN LOCAL",
+             "url": "https://localhost:7174/ApiPlexin/Auth/AuthorizationCanvas"}]
+
+    def test_el_nombre_acordado_manda_sobre_el_orden(self):
+        client = ClienteModulos([], herramientas=self.TRES)
+        elegida, aviso = inv._herramienta_instalada(
+            client, 101371, inv.SIMULADOR_PLEXIN.url, inv.SIMULADOR_PLEXIN.nombre)
+        self.assertEqual(elegida, 2947)
+        self.assertIn("PLEXIN2", aviso)
+
+    def test_la_de_localhost_no_es_candidata(self):
+        # Su dominio no contiene apiplexin, asi que ni entra en la lista.
+        client = ClienteModulos([], herramientas=[self.TRES[2]])
+        self.assertEqual(inv._herramienta_instalada(
+            client, 101371, inv.SIMULADOR_PLEXIN.url,
+            inv.SIMULADOR_PLEXIN.nombre), (None, ""))
+
+    def test_una_sola_candidata_no_genera_aviso(self):
+        client = ClienteModulos([], herramientas=[
+            {"id": 2947, "name": "PLEXIN", "url": URL_PLEXIN}])
+        self.assertEqual(inv._herramienta_instalada(
+            client, 101371, inv.SIMULADOR_PLEXIN.url,
+            inv.SIMULADOR_PLEXIN.nombre), (2947, ""))
+
+    def test_sin_ninguna_con_el_nombre_acordado_se_queda_con_la_primera(self):
+        # Alguien la instalo con otro nombre: mejor atarla que dejar el
+        # enlace suelto, pero el aviso lo cuenta.
+        client = ClienteModulos([], herramientas=[
+            {"id": 3001, "name": "Simulador", "url": URL_PLEXIN},
+            {"id": 3002, "name": "Laboratorio virtual", "url": URL_PLEXIN}])
+        elegida, aviso = inv._herramienta_instalada(
+            client, 101371, inv.SIMULADOR_PLEXIN.url, inv.SIMULADOR_PLEXIN.nombre)
+        self.assertEqual(elegida, 3001)
+        self.assertIn("Laboratorio virtual", aviso)
+
+    def test_el_aviso_de_las_duplicadas_llega_al_informe(self):
+        client = ClienteModulos([modulo(50, "Simuladores", [])],
+                                herramientas=self.TRES)
+        fila = inv.accion_crear_lti_modulo(client, aula(7),
+                                           inv.SIMULADOR_PLEXIN, False)
+        post = [e for e in client.escrituras if e[1].endswith("/items")][0]
+        self.assertEqual(post[2]["module_item[content_id]"], "2947")
+        # Dos, no tres: la de localhost no atiende ese dominio.
+        self.assertIn("hay 2 herramientas instaladas", fila["detalle"])
+        self.assertIn("PLEXIN2 (2976)", fila["detalle"])
+
+    def test_el_dominio_se_compara_tambien_contra_el_campo_domain(self):
+        # En la instancia real `domain` viene con la URL entera metida.
+        client = ClienteModulos([], herramientas=[
+            {"id": 2947, "name": "PLEXIN", "url": "", "domain": URL_PLEXIN}])
+        self.assertEqual(inv._herramienta_instalada(
+            client, 101371, inv.SIMULADOR_PLEXIN.url,
+            inv.SIMULADOR_PLEXIN.nombre)[0], 2947)
+
+    def test_un_fallo_al_listar_no_revienta_la_creacion(self):
+        elegida, aviso = inv._herramienta_instalada(
+            ClienteModulos([], falla=True), 101371, inv.SIMULADOR_PLEXIN.url)
+        self.assertIsNone(elegida)
+        self.assertEqual(aviso, "")
+
+
+class TestLaDeAsistenciaNoCambio(unittest.TestCase):
+    """Añadir el simulador no debe haberle movido nada a la de asistencia.
+
+    Los tres valores que ahora son campos eran constantes del módulo, y el
+    motivo de volverlos campos fue exactamente no tener que tocar estos.
+    """
+
+    def test_sigue_naciendo_despublicada_y_empotrada_y_de_primera(self):
+        client = ClienteModulos([], item_nace_publicado=True)
+        inv.accion_crear_lti_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS, False)
+        self.assertEqual(client.escrituras[0][2]["module[position]"], "1")
+        post = [e for e in client.escrituras if e[1].endswith("/items")][0]
+        self.assertEqual(post[2]["module_item[new_tab]"], "false")
+        self.assertEqual(client.escrituras[-1][2], {"module_item[published]": "false"})
+
+    def test_los_valores_por_defecto_son_los_de_asistencia(self):
+        # Una LTI declarada sin los campos nuevos se comporta como antes.
+        suelta = inv.LtiDeModulo(nombre="X", url="https://x.poligran.edu.co",
+                                 bloque="B", slug="x")
+        self.assertFalse(suelta.nueva_pestana)
+        self.assertTrue(suelta.bloque_publicado_al_crear)
+        self.assertFalse(suelta.lti_publicada_al_crear)
+        self.assertEqual(suelta.posicion_bloque, 1)
+
+
+class TestSimuladorSeEncuentraPorLaUrl(unittest.TestCase):
+    def test_el_dominio_es_solo_el_host_sin_la_ruta(self):
+        # La URL del simulador trae ruta y la de asistencia no. Si `dominio`
+        # arrastrara la ruta, el simulador solo se encontraría en las aulas
+        # instaladas con esa ruta exacta, y la ruta cambia entre
+        # instalaciones.
+        self.assertEqual(inv.SIMULADOR_PLEXIN.dominio, "apiplexin.poligran.edu.co")
+        self.assertEqual(inv.ASISTENCIA_ENCUENTROS.dominio,
+                         "ltiasesorias.poligran.edu.co")
+
+    def test_lo_encuentra_aunque_el_bloque_se_llame_de_otra_forma(self):
+        client = ClienteModulos([modulo(50, "Recursos varios",
+                                        [item_lti(1, "Simulador", URL_PLEXIN)])])
+        estado = inv.leer_estado_lti_modulo(client, aula(7), inv.SIMULADOR_PLEXIN)
+        self.assertTrue(estado.existe)
+        self.assertEqual(estado.ubicaciones[0].modulo["id"], 50)
+
+    def test_lo_encuentra_con_la_url_pelada_sin_la_ruta(self):
+        # El dominio es lo que se compara: la ruta de la instalación cambia.
+        client = ClienteModulos([modulo(50, "Simuladores", [
+            item_lti(1, "PLEXIN", "https://apiplexin.poligran.edu.co/otra/ruta")])])
+        self.assertTrue(inv.leer_estado_lti_modulo(
+            client, aula(7), inv.SIMULADOR_PLEXIN).existe)
+
+    def test_cada_lti_ve_solo_la_suya_en_un_aula_que_tiene_las_dos(self):
+        client = ClienteModulos([
+            modulo(50, "Registro de asistencia",
+                   [item_lti(1, "LTI_Asistencia_Encuentros", URL_ASIS)]),
+            modulo(51, "Simuladores", [item_lti(2, "PLEXIN", URL_PLEXIN)])])
+        asis = inv.leer_estado_lti_modulo(client, aula(7), inv.ASISTENCIA_ENCUENTROS)
+        plex = inv.leer_estado_lti_modulo(client, aula(7), inv.SIMULADOR_PLEXIN)
+        self.assertEqual([u.modulo["id"] for u in asis.ubicaciones], [50])
+        self.assertEqual([u.modulo["id"] for u in plex.ubicaciones], [51])
+
+    def test_el_informe_marca_el_bloque_y_el_titulo_estandar(self):
+        client = ClienteModulos([modulo(50, "Simuladores",
+                                        [item_lti(1, "PLEXIN", URL_PLEXIN)])])
+        estado = inv.leer_estado_lti_modulo(client, aula(7), inv.SIMULADOR_PLEXIN)
+        fila = inv.filas_lti_modulo(estado, inv.SIMULADOR_PLEXIN)[0]
+        self.assertEqual(fila["titulo_ok"], "Sí")
+        self.assertEqual(fila["bloque_ok"], "Sí")
+        self.assertEqual(fila["lti_publicada"], "Sí")
+
+    def test_el_bloque_mal_nombrado_sale_como_no(self):
+        client = ClienteModulos([modulo(50, "Simulador",
+                                        [item_lti(1, "PLEXIN", URL_PLEXIN)])])
+        estado = inv.leer_estado_lti_modulo(client, aula(7), inv.SIMULADOR_PLEXIN)
+        fila = inv.filas_lti_modulo(estado, inv.SIMULADOR_PLEXIN)[0]
+        self.assertEqual(fila["bloque_ok"], "No")
+
+
+class TestAccionesSobreElSimulador(unittest.TestCase):
+    def _cliente(self, nombre_bloque="Simulador", publicado_item=False,
+                 publicado_modulo=False, hermanos=()):
+        items = [item_lti(1, "Simulador virtual", URL_PLEXIN, publicado_item)]
+        items += [{"id": 90 + i, "title": h, "type": "Page", "published": True}
+                  for i, h in enumerate(hermanos)]
+        return ClienteModulos([modulo(50, nombre_bloque, items, publicado_modulo)])
+
+    def test_renombrar_el_bloque_lo_deja_en_simuladores(self):
+        client = self._cliente("Simulador")
+        fila = inv.accion_renombrar_modulo(client, aula(7), inv.SIMULADOR_PLEXIN, False)
+        self.assertEqual(client.escrituras,
+                         [("PUT", "courses/7/modules/50",
+                           {"module[name]": "Simuladores"})])
+        self.assertEqual(fila["valor_antes"], "Simulador")
+        self.assertEqual(fila["valor_despues"], "Simuladores")
+
+    def test_renombrar_la_lti_la_deja_en_plexin(self):
+        client = self._cliente()
+        inv.accion_renombrar_lti_modulo(client, aula(7), inv.SIMULADOR_PLEXIN, False)
+        self.assertEqual(client.escrituras,
+                         [("PUT", "courses/7/modules/50/items/1",
+                           {"module_item[title]": "PLEXIN"})])
+
+    def test_publicar_la_lti_toca_el_item_y_no_el_modulo(self):
+        client = self._cliente(publicado_item=False)
+        inv.accion_publicacion_lti_modulo(client, aula(7), inv.SIMULADOR_PLEXIN,
+                                          True, False)
+        self.assertEqual(client.escrituras,
+                         [("PUT", "courses/7/modules/50/items/1",
+                           {"module_item[published]": "true"})])
+
+    def test_publicar_el_modulo_no_arrastra_a_la_lti(self):
+        client = self._cliente(publicado_modulo=False)
+        inv.accion_publicacion_modulo(client, aula(7), inv.SIMULADOR_PLEXIN,
+                                      True, False)
+        self.assertEqual(client.escrituras,
+                         [("PUT", "courses/7/modules/50",
+                           {"module[published]": "true",
+                            "module[skip_content_tags]": "true"})])
+
+    def test_despublicar_el_modulo_avisa_de_lo_que_esconde(self):
+        client = self._cliente(publicado_modulo=True, hermanos=("Guía del simulador",))
+        fila = inv.accion_publicacion_modulo(client, aula(7), inv.SIMULADOR_PLEXIN,
+                                             False, False)
+        self.assertIn("Guía del simulador", fila["detalle"])
+
+    def test_eliminar_la_lti_borra_solo_el_item(self):
+        client = self._cliente()
+        fila = inv.accion_eliminar_lti_modulo(client, aula(7),
+                                              inv.SIMULADOR_PLEXIN, False)
+        self.assertEqual([e[:2] for e in client.escrituras],
+                         [("DELETE", "courses/7/modules/50/items/1")])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+
+    def test_eliminar_el_modulo_se_niega_si_hay_algo_mas_dentro(self):
+        client = self._cliente(hermanos=("Guía del simulador",))
+        fila = inv.accion_eliminar_modulo(client, aula(7), inv.SIMULADOR_PLEXIN, False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("Guía del simulador", fila["detalle"])
+
+    def test_eliminar_el_modulo_borra_el_bloque_cuando_solo_lleva_la_lti(self):
+        client = self._cliente()
+        inv.accion_eliminar_modulo(client, aula(7), inv.SIMULADOR_PLEXIN, False)
+        self.assertEqual([e[:2] for e in client.escrituras],
+                         [("DELETE", "courses/7/modules/50")])
+
+    def test_eliminar_duplicados_deja_el_que_esta_en_el_bloque_estandar(self):
+        uno = {**modulo(50, "Recursos", [item_lti(1, "PLEXIN", URL_PLEXIN)]),
+               "position": 1}
+        dos = {**modulo(51, "Simuladores", [item_lti(2, "PLEXIN", URL_PLEXIN)]),
+               "position": 2}
+        client = ClienteModulos([uno, dos])
+        fila = inv.accion_eliminar_duplicados(client, aula(7),
+                                              inv.SIMULADOR_PLEXIN, False)
+        borrados = [e[1] for e in client.escrituras if e[0] == "DELETE"]
+        self.assertEqual(borrados, ["courses/7/modules/50/items/1",
+                                    "courses/7/modules/50"])
+        self.assertIn("se conserva el ítem 2", fila["detalle"])
+
+    def test_la_simulacion_no_escribe_nada(self):
+        for accion in (
+                lambda c: inv.accion_renombrar_modulo(
+                    c, aula(7), inv.SIMULADOR_PLEXIN, True),
+                lambda c: inv.accion_publicacion_lti_modulo(
+                    c, aula(7), inv.SIMULADOR_PLEXIN, True, True),
+                lambda c: inv.accion_eliminar_modulo(
+                    c, aula(7), inv.SIMULADOR_PLEXIN, True)):
+            client = self._cliente()
+            fila = accion(client)
+            self.assertEqual(client.escrituras, [])
+            self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+
+    def test_el_aula_sin_el_simulador_se_reporta_y_no_revienta(self):
+        client = ClienteModulos([modulo(50, "Otra cosa", [])])
+        fila = inv.accion_publicacion_lti_modulo(client, aula(7),
+                                                 inv.SIMULADOR_PLEXIN, True, False)
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("no tiene esta LTI", fila["detalle"])
+
+
+class TestMenuDelSimulador(unittest.TestCase):
+    def _capturar(self):
+        vistos = []
+        original = inv.recorrer_menu
+        inv.recorrer_menu = lambda enc, ops, **kw: vistos.append((enc, list(ops)))
+        self.addCleanup(setattr, inv, "recorrer_menu", original)
+        return vistos
+
+    def test_gestion_de_lti_ofrece_las_dos_y_el_simulador_va_al_lado(self):
+        vistos = self._capturar()
+        inv.menu_gestion_lti(None, None)
+        encabezado, opciones = vistos[0]
+        self.assertEqual(encabezado, "🧰 Gestión de LTI")
+        self.assertEqual([o.etiqueta for o in opciones],
+                         ["📡 LTI: Asistencia de encuentros sincrónicos",
+                          "🎮 Simuladores (PLEXIN)"])
+
+    def test_cada_entrada_abre_la_suya(self):
+        # Sin capturar la LTI en la lambda, las dos abrirían la última.
+        abiertas = []
+        original = inv.menu_lti_de_modulo
+        inv.menu_lti_de_modulo = lambda c, s, lti: abiertas.append(lti.slug)
+        self.addCleanup(setattr, inv, "menu_lti_de_modulo", original)
+        vistos = self._capturar()
+        inv.menu_gestion_lti(None, None)
+        for opcion in vistos[0][1]:
+            opcion.accion()
+        self.assertEqual(abiertas, ["asistencia_encuentros", "simulador_plexin"])
+
+    def test_el_simulador_trae_las_once_operaciones_igual_que_asistencia(self):
+        vistos = self._capturar()
+        inv.menu_lti_de_modulo(None, None, inv.SIMULADOR_PLEXIN)
+        inv.menu_lti_de_modulo(None, None, inv.ASISTENCIA_ENCUENTROS)
+        self.assertEqual(len(vistos[0][1]), len(vistos[1][1]))
+        self.assertEqual(len(vistos[0][1]), 11)
+        # Ninguna queda sin implementar: una `Opcion` sin acción se marca
+        # pendiente y no hace nada al elegirla.
+        self.assertTrue(all(o.accion for o in vistos[0][1]))
+
+    def test_el_menu_se_rotula_con_la_etiqueta_no_con_el_titulo_del_item(self):
+        # "PLEXIN" a secas no dice de qué se trata en un menú; el título del
+        # ítem en Canvas sí tiene que ser "PLEXIN".
+        vistos = self._capturar()
+        inv.menu_lti_de_modulo(None, None, inv.SIMULADOR_PLEXIN)
+        self.assertEqual(vistos[0][0], "🧰 Simuladores (PLEXIN)")
+        self.assertEqual(inv.SIMULADOR_PLEXIN.nombre, "PLEXIN")
+
+    def test_la_opcion_de_crear_se_llama_como_la_pidio_el_area(self):
+        vistos = self._capturar()
+        inv.menu_lti_de_modulo(None, None, inv.SIMULADOR_PLEXIN)
+        etiquetas = [o.etiqueta for o in vistos[0][1]]
+        self.assertIn("✏️  Crear LTI de Simulador donde falte  ESCRIBE", etiquetas)
+        self.assertIn("✏️  Renombrar el módulo a «Simuladores»  ESCRIBE", etiquetas)
+        self.assertIn("✏️  Renombrar la LTI a «PLEXIN»  ESCRIBE", etiquetas)
+        self.assertTrue(any("Eliminar duplicados" in e for e in etiquetas))
+
+    def test_la_etiqueta_de_asistencia_sigue_siendo_su_nombre(self):
+        # No tiene `etiqueta`, así que `rotulo` cae en `nombre`.
+        self.assertEqual(inv.ASISTENCIA_ENCUENTROS.rotulo,
+                         "LTI: Asistencia de encuentros sincrónicos")
+
+
 class TestEliminarDuplicados(unittest.TestCase):
     def _dos(self, nombre1="Registro de asistencia", nombre2="Registro de asistencia",
              pos1=1, pos2=2, id1=50, id2=51, hermanos2=()):

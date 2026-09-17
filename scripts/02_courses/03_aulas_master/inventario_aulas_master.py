@@ -135,13 +135,21 @@ no tienen nada colgando (✔ = hecho):
            ✔ Crear la LTI donde falte            ✏️ escribe en Canvas
            ✔ Eliminar la LTI / eliminar su módulo 🗑️ BORRA en Canvas
            ✔ Eliminar duplicados (una sola por aula) 🗑️ BORRA en Canvas
+         ✔ Simuladores (PLEXIN)
+           ✔ Informe (módulo, nombres y publicación de ambos)
+           ✔ Publicar / despublicar la LTI       ✏️ escribe en Canvas
+           ✔ Publicar / despublicar su módulo    ✏️ escribe en Canvas
+           ✔ Renombrar la LTI / renombrar su módulo ✏️ escribe en Canvas
+           ✔ Crear LTI de Simulador donde falte  ✏️ escribe en Canvas
+           ✔ Eliminar la LTI / eliminar su módulo 🗑️ BORRA en Canvas
+           ✔ Eliminar duplicados (una sola por aula) 🗑️ BORRA en Canvas
        ✔ Movimiento de Aulas Máster
          ✔ Plantilla de diseño instruccional (genera el archivo)
          ✔ Movimiento de Subcuentas              ✏️ escribe en Canvas
          ✔ Movimiento de Periodo                 ✏️ escribe en Canvas
          Permisos
     📦 Contenidos                ¿qué recursos tiene cada aula?
-       ✔ Simuladores (LTI PLEXIN)
+       ✔ Simuladores: dónde aparece PLEXIN (censo completo)
        ✔ E-Books
          Actividades
          Importación de contenidos
@@ -285,6 +293,42 @@ bloque. Cuál se queda se decide con una regla fija —la que esté en un bloque
 con el nombre estándar si solo una lo está; si no, la de más arriba del
 curso, y a igual posición la más antigua— para que la misma aula se resuelva
 igual se corra cuando se corra. La publicación NO entra en el criterio.
+
+EL SIMULADOR (PLEXIN) SE ADMINISTRA IGUAL, PERO NO SE MONTA IGUAL
+-----------------------------------------------------------------
+`PLEXIN` —la de apiplexin.poligran.edu.co— tiene la misma forma que la de
+asistencia: ítem de módulo dentro de un bloque, y por eso comparte las once
+operaciones sin duplicar una línea de motor. Lo que cambia es CÓMO NACE, y
+son tres decisiones que viven en la propia declaración de la LTI
+(`SIMULADOR_PLEXIN`) y no en constantes del módulo, justamente para que
+añadir la segunda no cambiara el comportamiento de la primera:
+
+  - nace PUBLICADA, y su bloque «Simuladores» también: el simulador no se
+    prepara para abrirlo después, se entrega funcionando. La de asistencia
+    nace despublicada dentro de un bloque publicado;
+  - abre en PESTAÑA NUEVA (`module_item[new_tab]`): PLEXIN autentica contra
+    su propio dominio y dentro del iframe de Canvas eso choca con las
+    cookies de terceros. La de asistencia abre empotrada;
+  - su bloque va en la POSICIÓN 2, detrás de `Registro de asistencia`. Los
+    dos se crean arriba, y sin esto se pelearían por el primer puesto según
+    el orden en que se corran las dos opciones del menú.
+
+CUIDADO CON LOS DOS INFORMES QUE DICEN «SIMULADORES»
+----------------------------------------------------
+Hay dos y responden preguntas distintas, así que dan números distintos:
+
+  - 📦 Contenidos › «Simuladores: dónde aparece PLEXIN (censo completo)» mira
+    los CINCO sitios donde PLEXIN deja huella (herramienta instalada, ítem de
+    módulo, actividad, navegación y HTML de páginas) e identifica por dominio
+    O por nombre. Responde "¿dónde está?";
+  - 🧰 Gestión de LTI › «Simuladores (PLEXIN)» mira SOLO ítems de módulo e
+    identifica solo por URL. Responde "¿cómo está montado el bloque?", y es
+    el único que escribe.
+
+Consecuencia práctica que hay que tener presente: «Crear LTI de Simulador
+donde falte» no ve el simulador puesto como actividad ni como pestaña de
+navegación, así que en un aula que lo tenga por esa vía creará además el ítem
+de módulo. Antes del lote conviene pasar el censo de 📦 Contenidos.
 
 Requisitos:
 - pip install requests pandas openpyxl colorama
@@ -462,6 +506,16 @@ def _fecha(iso: Optional[str]) -> str:
     except (ValueError, TypeError):
         return str(iso or "")
     return fecha.strftime("%Y-%m-%d %H:%M") if fecha else ""
+
+
+def _publicado_o_no(publicado: bool, femenino: bool = False) -> str:
+    """Para los avisos del menú, donde «Sí»/«No» sueltos no dicen de qué.
+
+    `femenino` porque el mismo estado se dice de «la LTI» y de «el bloque».
+    """
+    terminacion = "a" if femenino else "o"
+    return (f"publicad{terminacion}" if publicado
+            else f"despublicad{terminacion}")
 
 
 def _booleano(valor: Any) -> str:
@@ -799,7 +853,16 @@ def generar_informe_activas(inventario: Inventario) -> Path:
     return path
 
 
-# ── Inventario de contenidos: Simuladores (LTI PLEXIN) ───────────────────
+# ── Inventario de contenidos: dónde aparece PLEXIN (censo completo) ──────
+#
+# NO CONFUNDIR con `Gestión de LTI › Simuladores (PLEXIN)`, más abajo. Este
+# informe es el CENSO: mira los cinco sitios donde PLEXIN deja huella y
+# responde "¿dónde está?". El otro ADMINISTRA un solo sitio —el ítem de
+# módulo— y responde "¿cómo está montado el bloque de simuladores?".
+#
+# Dan números distintos a propósito, y por eso los dos encabezados lo dicen:
+# este identifica por dominio O por nombre y cuenta actividades, pestañas y
+# HTML; el otro identifica solo por URL y solo mira ítems de módulo.
 #
 # El simulador se instala como una LTI llamada PLEXIN que apunta a
 # apiplexin.poligran.edu.co. En Canvas eso deja huella en sitios distintos, y
@@ -1165,9 +1228,14 @@ def generar_informe_simuladores(client: CanvasClient, inventario: Inventario) ->
         return None
 
     unidad = "aula" if inventario.solo_master else "curso"
-    titulo(f"🎮 Simuladores (LTI PLEXIN) — {_n(len(aulas), unidad)} por revisar")
+    titulo(f"🎮 Simuladores: dónde aparece PLEXIN (censo completo) — "
+           f"{_n(len(aulas), unidad)} por revisar")
     print(Fore.WHITE + "Se busca la LTI PLEXIN en la herramienta instalada, los ítems de "
                        "módulo,\nlas actividades y la navegación del curso.")
+    print(Fore.WHITE + "Este es el censo de los CINCO sitios donde puede aparecer. Para "
+                       "administrar\nsolo la LTI del módulo —publicarla, renombrarla, "
+                       "crearla, borrarla— está\n⚙️ Configuración del aula › 🧰 Gestión de "
+                       "LTI › 🎮 Simuladores (PLEXIN).")
 
     # El barrido de páginas se pregunta en vez de asumirse: multiplica el
     # costo por diez largo, y la respuesta depende de si ya se sabe que el
@@ -3326,20 +3394,56 @@ class LtiDeModulo:
     módulo DEBE tener, no aquel con el que se le busca: al bloque se llega
     siguiendo al ítem, nunca por su nombre. `nombre` y `slug` son los que lee
     `ejecutar_accion_lti`, que es común a las dos formas.
+
+    Los campos con valor por defecto son los que CAMBIAN entre una LTI y
+    otra al crearla, y están aquí —y no como constantes del módulo— porque
+    cada LTI administrada quiere lo suyo: la de asistencia nace despublicada
+    dentro del bloque y en la misma pestaña; el simulador nace publicado y en
+    una pestaña nueva. Tenerlos globales obligaría a cambiar el
+    comportamiento de una para añadir la otra.
+
+    `etiqueta` es solo cómo se lee en el menú y en los encabezados; `nombre`
+    es el título que el ítem debe tener en Canvas, y hay LTI donde el título
+    acordado ("PLEXIN") no dice por sí solo de qué se trata.
+
+    `pista_bloque` es la palabra con la que se reconoce un bloque que YA
+    sirve para esta LTI aunque se llame de otra forma, y se usa SOLO al
+    crear, para reutilizarlo en vez de dejar dos bloques en la misma aula.
+    Nunca para encontrar la LTI: a eso se llega siempre por la URL.
     """
     nombre: str
     url: str
     bloque: str
     slug: str
+    etiqueta: str = ""
+    etiqueta_crear: str = ""
+    pista_bloque: str = ""
+    nueva_pestana: bool = False
+    bloque_publicado_al_crear: bool = True
+    lti_publicada_al_crear: bool = False
+    posicion_bloque: int = 1
+
+    @property
+    def rotulo(self) -> str:
+        """Cómo se nombra en el menú y en los encabezados."""
+        return self.etiqueta or self.nombre
 
     @property
     def dominio(self) -> str:
-        """El host de la URL, que es con lo que de verdad se compara.
+        """SOLO el host de la URL, que es con lo que de verdad se compara.
 
         La URL configurada y la guardada en Canvas pueden diferir en la barra
         final, en el esquema o en un parámetro pegado detrás; el host no.
+
+        Y se corta la RUTA a propósito. La de asistencia no tiene
+        —`https://ltiasesorias.poligran.edu.co` a secas—, pero la del
+        simulador sí (`/ApiPlexin/Auth/AuthorizationCanvas`), y esa ruta
+        cambia entre instalaciones: comparar con ella daría "no lo tiene" en
+        aulas que sí lo tienen. Es el mismo criterio que `DOMINIO_PLEXIN` en
+        el censo de contenidos y que `_herramienta_instalada`.
         """
-        return self.url.split("//", 1)[-1].strip("/").lower()
+        sin_esquema = self.url.split("//", 1)[-1].strip("/").lower()
+        return sin_esquema.split("/")[0]
 
 
 # Los nombres son los ACORDADOS, no los que hay hoy: en la muestra de 150
@@ -3347,20 +3451,50 @@ class LtiDeModulo:
 # 146 y el bloque `Asistencia` en 105—, que es justo lo que viene a corregir
 # la acción de renombrar. Que el corpus entero esté mal es precisamente la
 # razón de identificar por URL: por nombre no se encontraría ninguna.
+# Cómo queda un aula donde hay que crearla, copiado de cómo están las demás:
+# el bloque publicado y la LTI despublicada dentro. Crearla distinta dejaría
+# al aula nueva fuera de línea con las otras mil doscientas justo en el
+# proceso que existe para uniformarlas. Y el bloque de primero, que es donde
+# están 146 de los 147 medidos.
 ASISTENCIA_ENCUENTROS = LtiDeModulo(
     nombre="LTI: Asistencia de encuentros sincrónicos",
     url="https://ltiasesorias.poligran.edu.co",
     bloque="Registro de asistencia",
-    slug="asistencia_encuentros")
+    slug="asistencia_encuentros",
+    etiqueta_crear="Crear la LTI donde falte",
+    pista_bloque="asistencia",
+    nueva_pestana=False,
+    bloque_publicado_al_crear=True,
+    lti_publicada_al_crear=False,
+    posicion_bloque=1)
 
-# Cómo queda un aula donde hay que crearla, copiado de cómo están las demás:
-# el bloque publicado y la LTI despublicada dentro. Crearla distinta dejaría
-# al aula nueva fuera de línea con las otras mil doscientas justo en el
-# proceso que existe para uniformarlas.
-BLOQUE_PUBLICADO_AL_CREAR = True
-LTI_PUBLICADA_AL_CREAR = False
-# Dónde queda el bloque nuevo: 146 de los 147 medidos están de primeros.
-POSICION_BLOQUE = 1
+# EL SIMULADOR, QUE NO SE MONTA COMO LA DE ASISTENCIA
+# ---------------------------------------------------
+# Misma forma —ítem de módulo de tipo ExternalTool dentro de un bloque— pero
+# tres decisiones distintas, y por eso son campos y no constantes:
+#
+#   - nace PUBLICADO, y su bloque también: el simulador no se prepara para
+#     abrirlo después, se entrega funcionando;
+#   - abre en PESTAÑA NUEVA. PLEXIN autentica contra su propio dominio y
+#     dentro del iframe de Canvas eso da problemas de cookies de terceros;
+#   - el bloque va en la posición 2, detrás de `Registro de asistencia`: los
+#     dos se crean de primeros y sin esto se pelearían por el primer puesto
+#     según el orden en que se corran las dos opciones del menú.
+#
+# El título acordado del ítem es `PLEXIN` a secas, que en un menú no dice de
+# qué se trata: de ahí `etiqueta`.
+SIMULADOR_PLEXIN = LtiDeModulo(
+    nombre="PLEXIN",
+    url="https://apiplexin.poligran.edu.co/ApiPlexin/Auth/AuthorizationCanvas",
+    bloque="Simuladores",
+    slug="simulador_plexin",
+    etiqueta="Simuladores (PLEXIN)",
+    etiqueta_crear="Crear LTI de Simulador donde falte",
+    pista_bloque="simulador",
+    nueva_pestana=True,
+    bloque_publicado_al_crear=True,
+    lti_publicada_al_crear=True,
+    posicion_bloque=2)
 
 COLUMNAS_LTI_MODULO = [
     "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
@@ -3491,9 +3625,13 @@ def generar_informe_lti_modulo(client: CanvasClient, inventario: Inventario,
         print(Fore.YELLOW + f"\n⚠️  No hay {inventario.etiqueta_objetivo[1]}.")
         return None
 
-    titulo(f"🧰 {lti.nombre} — inventario (solo lectura)")
+    titulo(f"🧰 {lti.rotulo} — la LTI del módulo (solo lectura)")
     print(Fore.WHITE + f"Se busca por la URL del ítem ({lti.url}), no por el\n"
                        "nombre del módulo: el módulo se llama distinto según el aula.")
+    print(Fore.YELLOW + "Solo mira ÍTEMS DE MÓDULO. La misma herramienta puesta como\n"
+                        "actividad, como pestaña de navegación o pegada en el HTML de\n"
+                        "una página no sale aquí: para ese censo completo está el\n"
+                        "informe de 📦 Contenidos.")
 
     estados, errores = _revisar_en_paralelo(
         lambda aula: leer_estado_lti_modulo(client, aula, lti), aulas)
@@ -3895,40 +4033,72 @@ def accion_eliminar_duplicados(client, aula, lti, simular) -> dict:
 
 # ── Crear ────────────────────────────────────────────────────────────────
 
-def _herramienta_instalada(client: CanvasClient, course_id: Any,
-                           url: str) -> Optional[Any]:
-    """El id de la herramienta LTI que atiende esa URL, o None.
+def _herramienta_instalada(client: CanvasClient, course_id: Any, url: str,
+                           nombre: str = "") -> Tuple[Optional[Any], str]:
+    """(id de la herramienta LTI que atiende esa URL, aviso). None si no hay.
 
     Hace falta `include_parents`: la de asistencia está instalada en la
     CUENTA, no en cada curso, así que sin él la búsqueda devuelve cero en los
     1233. Se pasa como `content_id` al crear el ítem —es lo que hacen los que
     ya existen (content_id 2525)— para que Canvas lo ate a la herramienta
     buena en vez de dejar un enlace que no lanza.
+
+    PUEDE HABER VARIAS PARA LA MISMA URL, y hay que elegir a conciencia. En
+    el curso 101371 conviven tres instalaciones de PLEXIN: `PLEXIN` (2947),
+    `PLEXIN2` (2976) con la MISMA url de producción, y `PLEXIN LOCAL` (2977)
+    apuntando a localhost. Quedarse con la primera que devuelva Canvas es
+    acertar por el orden, no por criterio: el día que el orden cambie, o que
+    alguien borre la buena, el ítem quedaría atado a una copia sin avisar.
+
+    Así que manda el NOMBRE cuando coincide con el acordado, y el orden solo
+    decide entre las que no lo llevan. Mismo criterio que la navegación del
+    curso, donde el nombre manda y el id es el respaldo. Cuando hay más de
+    una candidata se devuelve un aviso para que quede en el informe: es señal
+    de que en la cuenta hay instalaciones de sobra que alguien debería
+    limpiar, y no algo que este script deba decidir en silencio.
     """
     dominio = url.split("//", 1)[-1].strip("/").lower().split("/")[0]
     try:
-        for herramienta in client.paginate(
+        candidatas = [
+            h for h in client.paginate(
                 f"courses/{course_id}/external_tools",
                 params={"include_parents": "true", "per_page": 100},
-                operation=f"Herramientas del curso {course_id}"):
-            candidata = (str(herramienta.get("url") or "")
-                         + " " + str(herramienta.get("domain") or "")).lower()
-            if dominio in candidata:
-                return herramienta.get("id")
+                operation=f"Herramientas del curso {course_id}")
+            if dominio in (str(h.get("url") or "") + " "
+                           + str(h.get("domain") or "")).lower()]
     except Exception:  # noqa: BLE001
-        return None
-    return None
+        return None, ""
+    if not candidatas:
+        return None, ""
+
+    exactas = [h for h in candidatas
+               if str(h.get("name") or "").strip() == nombre] if nombre else []
+    elegida = (exactas or candidatas)[0]
+    aviso = ""
+    if len(candidatas) > 1:
+        otras = "; ".join(f"{h.get('name')} ({h.get('id')})"
+                          for h in candidatas if h is not elegida)
+        aviso = (f"hay {len(candidatas)} herramientas instaladas para ese dominio: "
+                 f"se usó «{elegida.get('name')}» ({elegida.get('id')}), "
+                 f"las otras son {otras}")
+    return elegida.get("id"), aviso
 
 
 def _bloque_destino(client: CanvasClient, course_id: Any, lti: LtiDeModulo,
                     simular: bool) -> Tuple[Optional[Any], str]:
     """El módulo donde crear la LTI, creándolo si no hay ninguno que sirva.
 
-    Devuelve (id, detalle). Reutiliza un bloque de asistencia que ya exista
+    Devuelve (id, detalle). Reutiliza un bloque que ya sirva para esta LTI
     —aunque se llame de otra forma, que es lo normal— para no dejar dos en la
-    misma aula; solo crea `Registro de asistencia` cuando no hay ninguno. Las
-    4 aulas sin la LTI que se midieron no tienen NINGÚN módulo, así que ahí
-    siempre se crea.
+    misma aula; solo crea el del nombre estándar cuando no hay ninguno. Las
+    4 aulas sin la LTI de asistencia que se midieron no tienen NINGÚN módulo,
+    así que ahí siempre se crea.
+
+    Un bloque se reconoce por `lti.pista_bloque`, que es la palabra que
+    comparten las variantes de su nombre: "asistencia" pilla tanto
+    `Asistencia` como `Asistencia de encuentros sincrónicos`, y "simulador"
+    pilla `Simulador` y `Simuladores`. Sin pista no se reutiliza nada: se
+    exige el nombre exacto y, si no está, se crea.
 
     En simulación no crea nada: si el bloque falta, devuelve None con la nota
     de que habría que crearlo.
@@ -3939,25 +4109,27 @@ def _bloque_destino(client: CanvasClient, course_id: Any, lti: LtiDeModulo,
     for modulo in modulos:
         if str(modulo.get("name") or "").strip() == lti.bloque:
             return modulo["id"], ""
-    for modulo in modulos:
-        # El bloque de asistencia se llama hoy "Asistencia" o "Asistencia de
-        # encuentros sincrónicos"; se compara normalizado porque la variante
-        # exacta cambia entre aulas.
-        if "asistencia" in normalizar_titulo(modulo.get("name")):
-            return modulo["id"], f"se reutiliza el bloque «{modulo.get('name')}»"
+    if lti.pista_bloque:
+        # Se compara normalizado —sin tildes ni mayúsculas— porque la
+        # variante exacta del nombre cambia entre aulas.
+        pista = normalizar_titulo(lti.pista_bloque)
+        for modulo in modulos:
+            if pista in normalizar_titulo(modulo.get("name")):
+                return modulo["id"], f"se reutiliza el bloque «{modulo.get('name')}»"
     if simular:
         return None, f"habría que crear el bloque «{lti.bloque}»"
 
     respuesta = client.request(
         "POST", f"courses/{course_id}/modules",
-        data={"module[name]": lti.bloque, "module[position]": str(POSICION_BLOQUE)})
+        data={"module[name]": lti.bloque,
+              "module[position]": str(lti.posicion_bloque)})
     if not 200 <= respuesta.status_code < 300:
         return None, f"no se pudo crear el bloque: HTTP {respuesta.status_code}"
     nuevo = respuesta.json() or {}
     # Canvas crea los módulos DESPUBLICADOS y su endpoint de creación no
     # acepta `published`, así que el estado se pone después — con
     # skip_content_tags para no arrastrar al ítem que va a entrar.
-    if BLOQUE_PUBLICADO_AL_CREAR:
+    if lti.bloque_publicado_al_crear:
         _put(client, f"courses/{course_id}/modules/{nuevo.get('id')}",
              {"module[published]": "true", "module[skip_content_tags]": "true"})
     return nuevo.get("id"), f"bloque «{lti.bloque}» creado"
@@ -3988,11 +4160,16 @@ def accion_crear_lti_modulo(client, aula, lti, simular, url: Optional[str] = Non
         "module_item[external_url]": url,
         "module_item[position]": "1",
         "module_item[indent]": "0",
-        "module_item[new_tab]": "false",
+        # "Cargar en una pestaña nueva". PLEXIN lo necesita: autentica contra
+        # su propio dominio y dentro del iframe de Canvas eso choca con las
+        # cookies de terceros. La de asistencia abre empotrada, como está hoy.
+        "module_item[new_tab]": "true" if lti.nueva_pestana else "false",
     }
-    herramienta_id = _herramienta_instalada(client, course_id, url)
+    herramienta_id, aviso = _herramienta_instalada(client, course_id, url, lti.nombre)
     if herramienta_id is not None:
         datos["module_item[content_id]"] = str(herramienta_id)
+        if aviso:
+            detalle = f"{detalle} · {aviso}".strip(" ·")
     else:
         detalle = f"{detalle} · ojo: no hay herramienta instalada para {url}".strip(" ·")
 
@@ -4006,9 +4183,10 @@ def accion_crear_lti_modulo(client, aula, lti, simular, url: Optional[str] = Non
     # El endpoint de creación tampoco acepta `published`, y el estado con el
     # que nace depende de si el bloque ya estaba publicado. Se deja explícito
     # en vez de confiar en el valor por defecto.
-    if bool(creado.get("published")) != LTI_PUBLICADA_AL_CREAR:
+    if bool(creado.get("published")) != lti.lti_publicada_al_crear:
         _put(client, f"courses/{course_id}/modules/{modulo_id}/items/{creado.get('id')}",
-             {"module_item[published]": "true" if LTI_PUBLICADA_AL_CREAR else "false"})
+             {"module_item[published]":
+              "true" if lti.lti_publicada_al_crear else "false"})
     return _fila_accion(aula, ACCION_CREAR, RESULTADO_CAMBIADA, "", lti.nombre,
                         f"{detalle} · ítem {creado.get('id')}".strip(" ·"))
 
@@ -4035,17 +4213,29 @@ def menu_lti_de_modulo(client: CanvasClient, sesion: "Sesion",
         url = pedir_url_lti(lti)
         if url is None:
             return
+        # Se dice con qué estado nace, porque cambia entre LTI y no se ve en
+        # el Excel hasta después: el simulador nace publicado y en pestaña
+        # nueva; la de asistencia, despublicada y empotrada.
+        pestana = ("en una pestaña nueva" if lti.nueva_pestana
+                   else "empotrada en la página")
         _con_alcance(ACCION_CREAR,
                      lambda aula, sim: accion_crear_lti_modulo(client, aula, lti,
                                                                sim, url),
-                     aviso=f"Se creará apuntando a: {url}\n     Las aulas que ya la "
-                           "tengan se reportan «Ya estaba así» sin tocarlas.")
+                     aviso=f"Se creará apuntando a: {url}\n"
+                           f"     Quedará «{lti.nombre}» "
+                           f"{_publicado_o_no(lti.lti_publicada_al_crear, True)}, "
+                           f"abriendo {pestana},\n     dentro del bloque "
+                           f"«{lti.bloque}» "
+                           f"{_publicado_o_no(lti.bloque_publicado_al_crear)} en la "
+                           f"posición {lti.posicion_bloque}.\n"
+                           "     Las aulas que ya la tengan se reportan «Ya estaba "
+                           "así» sin tocarlas.")
 
     aviso_modulo = ("⚠️  Cambia SOLO el módulo: la LTI de dentro conserva su estado. "
                     "Y un módulo\n     despublicado esconde su contenido aunque el "
                     "ítem siga publicado.")
 
-    recorrer_menu(f"🧰 {lti.nombre}", [
+    recorrer_menu(f"🧰 {lti.rotulo}", [
         Opcion("📋 Informe: en qué módulo está, cómo se llama y qué está publicado",
                lambda: _generar(lambda: generar_informe_lti_modulo(
                    client, sesion.datos(), lti))),
@@ -4079,7 +4269,7 @@ def menu_lti_de_modulo(client: CanvasClient, sesion: "Sesion",
                lambda: _generar(lambda: _con_alcance(
                    ACCION_RENOMBRAR_MODULO,
                    lambda aula, sim: accion_renombrar_modulo(client, aula, lti, sim)))),
-        Opcion("✏️  Crear la LTI donde falte  ESCRIBE",
+        Opcion(f"✏️  {lti.etiqueta_crear}  ESCRIBE",
                lambda: _generar(_crear)),
         Opcion("🗑️  Eliminar la LTI (el módulo queda vacío)  BORRA",
                lambda: _generar(lambda: _con_alcance(
@@ -4111,15 +4301,17 @@ def menu_lti_de_modulo(client: CanvasClient, sesion: "Sesion",
 
 
 def menu_gestion_lti(client: CanvasClient, sesion: "Sesion") -> None:
-    """Una entrada por LTI administrada. Hoy solo la de asistencia.
+    """Una entrada por LTI administrada.
 
     Es rama propia y no una opción suelta porque lo que viene es más LTI con
     esta misma forma: añadir la siguiente es declarar otra `LtiDeModulo` y
-    colgarla aquí.
+    colgarla aquí, que es exactamente lo que se hizo con el simulador.
     """
     recorrer_menu("🧰 Gestión de LTI", [
-        Opcion(f"📡 {ASISTENCIA_ENCUENTROS.nombre}",
+        Opcion(f"📡 {ASISTENCIA_ENCUENTROS.rotulo}",
                lambda: menu_lti_de_modulo(client, sesion, ASISTENCIA_ENCUENTROS)),
+        Opcion(f"🎮 {SIMULADOR_PLEXIN.rotulo}",
+               lambda: menu_lti_de_modulo(client, sesion, SIMULADOR_PLEXIN)),
     ])
 
 
@@ -5069,7 +5261,7 @@ def main() -> None:
               ]),
         Grupo("📦 Contenidos — qué recursos tiene cada aula",
               "📦 Contenidos de las aulas", [
-                  Opcion("🎮 Simuladores (LTI PLEXIN)",
+                  Opcion("🎮 Simuladores: dónde aparece PLEXIN (censo completo)",
                          lambda: _generar(lambda: generar_informe_simuladores(
                              client, sesion.datos()))),
                   Opcion("📚 E-Books",

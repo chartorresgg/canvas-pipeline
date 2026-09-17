@@ -37,7 +37,7 @@ tienen nada colgando:
 |---|---|---|
 | 📚 Catálogo de aulas | ¿qué aulas hay y cuáles cumplen? | ✔ Inventario completo · ✔ Solo las activas · Nombres del aula |
 | ⚙️ Configuración del aula | ¿cómo está montada? | ✔ Configuraciones del curso (informe pendiente · **✔ publicar / despublicar** · SpeedGrader · anuncios) · ✔ Navegación · ✔ Herramientas del profesor · **✔ Gestión de LTI** · ✔ Movimiento de aulas · Permisos |
-| 📦 Contenidos | ¿qué recursos tiene cada aula? | ✔ Simuladores (PLEXIN) · Actividades · Importación de contenidos |
+| 📦 Contenidos | ¿qué recursos tiene cada aula? | ✔ Simuladores: dónde aparece PLEXIN (censo completo) · ✔ E-Books · Actividades · Importación de contenidos |
 | 👥 Usuarios | ¿quién está dentro del aula? | Usuarios matriculados |
 | 📣 Comunicación | anuncios y foros | Anuncios · Foros |
 
@@ -289,13 +289,74 @@ estados de publicación y qué más hay en el bloque; y hojas aparte para
 `Sin_La_LTI`, `LTI_Despublicada`, `Modulo_Despublicado`, `Nombre_Distinto`,
 `Bloque_Distinto` y `Duplicadas`.
 
-Las nueve acciones comparten el tronco de las otras LTI —alcance (incluido
+Las diez acciones comparten el tronco de las otras LTI —alcance (incluido
 **un solo curso pegando su URL**, que es como se prueba antes de soltar el
 lote), simulación por defecto, confirmación con el número delante e informe
 con el antes y el después—. Añadir la siguiente LTI de esta forma es declarar
-otra `LtiDeModulo` y colgarla del menú.
+otra `LtiDeModulo` y colgarla del menú, que es exactamente lo que se hizo con
+el simulador.
 
-### Simuladores (PLEXIN)
+#### Simuladores (PLEXIN): misma forma, otra manera de nacer
+
+`PLEXIN` —la de `apiplexin.poligran.edu.co`— es un ítem de módulo dentro de un
+bloque, igual que la de asistencia, así que hereda las **once** operaciones
+sin duplicar una línea de motor. Lo que cambia es **cómo nace**, y son campos
+de la declaración (`SIMULADOR_PLEXIN`) y no constantes del módulo justamente
+para que añadir la segunda LTI no cambiara el comportamiento de la primera:
+
+| | Asistencia | Simulador |
+|---|---|---|
+| Título del ítem | `LTI: Asistencia de encuentros sincrónicos` | `PLEXIN` |
+| Nombre del bloque | `Registro de asistencia` | `Simuladores` |
+| La LTI nace | despublicada | **publicada** |
+| El bloque nace | publicado | publicado |
+| Abre | empotrada en la página | **en pestaña nueva** (`new_tab`) |
+| Posición del bloque | 1 | **2**, detrás de asistencia |
+| Reutiliza un bloque que diga | `asistencia` | `simulador` |
+
+Los tres cambios tienen su por qué:
+
+- **nace publicada** porque el simulador no se prepara para abrirlo después,
+  se entrega funcionando;
+- **abre en pestaña nueva** porque PLEXIN autentica contra su propio dominio
+  y dentro del iframe de Canvas eso choca con las cookies de terceros;
+- **el bloque va en la posición 2** porque los dos se crean arriba, y sin
+  esto se pelearían por el primer puesto según el orden en que se corran las
+  dos opciones del menú.
+
+La `pista_bloque` (`simulador` / `asistencia`) se usa **solo al crear**, para
+reutilizar un bloque que ya sirva en vez de dejar dos en la misma aula. Nunca
+para encontrar la LTI: a eso se llega siempre por la URL. Y está separada por
+LTI a propósito: es lo que impide que el simulador acabe dentro del bloque de
+asistencia o al revés.
+
+> ⚠️ El `dominio` con el que se compara es **solo el host**, sin la ruta. La
+> URL del simulador trae `/ApiPlexin/Auth/AuthorizationCanvas` y esa ruta
+> cambia entre instalaciones: compararla entera daría «no lo tiene» en aulas
+> que sí lo tienen.
+
+#### Cuidado: hay DOS informes que dicen «Simuladores»
+
+Responden preguntas distintas, así que **dan números distintos a propósito**:
+
+| | 📦 Contenidos › censo completo | 🧰 Gestión de LTI › Simuladores (PLEXIN) |
+|---|---|---|
+| Pregunta | ¿dónde está? | ¿cómo está montado el bloque? |
+| Mira | los 5 sitios (herramienta instalada, ítem de módulo, actividad, navegación, HTML) | **solo** ítems de módulo |
+| Identifica por | dominio **o** nombre | solo por URL |
+| Escribe en Canvas | no, solo lee | sí |
+
+Consecuencia práctica: **«Crear LTI de Simulador donde falte» no ve** el
+simulador puesto como actividad ni como pestaña de navegación, así que en un
+aula que lo tenga por esa vía creará además el ítem de módulo. Antes de
+soltar el lote conviene pasar el censo de 📦 Contenidos.
+
+### Simuladores: dónde aparece PLEXIN (censo completo)
+
+> Este es el **censo**, y solo lee. Para **administrar** la LTI del módulo
+> —publicarla, renombrarla, crearla, borrarla— está ⚙️ Configuración del aula
+> › 🧰 Gestión de LTI › 🎮 Simuladores (PLEXIN). Los dos informes dan números
+> distintos a propósito: ver la tabla comparativa en esa sección.
 
 El simulador es una LTI llamada PLEXIN que apunta a
 `apiplexin.poligran.edu.co`. Canvas deja huella de ella en sitios distintos y
