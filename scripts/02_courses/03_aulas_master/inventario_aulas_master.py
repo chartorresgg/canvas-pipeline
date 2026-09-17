@@ -151,7 +151,11 @@ no tienen nada colgando (✔ = hecho):
     📦 Contenidos                ¿qué recursos tiene cada aula?
        ✔ Simuladores: dónde aparece PLEXIN (censo completo)
        ✔ E-Books
-         Actividades
+       ✔ Actividades: grupos de la página de Tareas
+         ✔ Informe (nombres, orden y grupos de sobra)
+         ✔ Renombrar el grupo de tareas a «Tareas» ✏️ escribe en Canvas
+         ✔ Reordenar: Tareas 1º, Herramientas 2º  ✏️ escribe en Canvas
+         ✔ Consolidar en un solo grupo            🗑️ BORRA en Canvas
          Importación de contenidos
     👥 Usuarios                  ¿quién está dentro del aula?
          Usuarios matriculados
@@ -348,7 +352,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import (Any, Callable, Dict, Iterator, List, Optional, Protocol,
+                    Sequence, Tuple, Union)
 
 import pandas as pd
 from colorama import Fore, Style, init
@@ -3268,12 +3273,30 @@ def accion_crear_lti(client, aula, herramienta, simular, url: Optional[str] = No
                         f"HTTP {respuesta.status_code}: {(respuesta.text or '')[:200]}")
 
 
+class ConfigDeAccion(Protocol):
+    """Lo que `ejecutar_accion_lti` necesita de una configuración.
+
+    Es un Protocol y no una Union para que añadir la cuarta forma que se
+    administre no obligue a tocar la firma del tronco: basta con que traiga
+    `nombre` —el encabezado de la corrida— y `slug`. `prefijo_archivo` es
+    opcional; sin él los informes salen como `lti_<slug>_...`.
+    """
+    nombre: str
+    slug: str
+
+
 def ejecutar_accion_lti(client: CanvasClient, aulas: Sequence[dict],
-                        herramienta: Union[HerramientaLTI, LtiDeModulo], accion: str,
+                        herramienta: "ConfigDeAccion", accion: str,
                         hacer: Callable[[dict, bool], dict],
                         aviso: str = "",
                         confirmacion_extra: str = "") -> Optional[Path]:
-    """Tronco común de las acciones sobre la LTI: confirmar, aplicar, informar."""
+    """Tronco común de las acciones: confirmar, aplicar, informar.
+
+    Sirve a las tres formas que se administran —la LTI de la página de
+    Tareas, la que vive en un módulo y los grupos de esa página— porque de
+    `herramienta` solo necesita `nombre` (para el encabezado) y cómo
+    nombrar el archivo. De ahí `ConfigDeAccion`.
+    """
     if not aulas:
         print(Fore.YELLOW + "\n⚠️  No hay cursos sobre los que actuar.")
         return None
@@ -3302,7 +3325,9 @@ def ejecutar_accion_lti(client: CanvasClient, aulas: Sequence[dict],
 
     sufijo = "_simulado" if simular else ""
     nombre_archivo = accion.lower().replace(" ", "_").replace("la_", "")
-    path = OUTPUT_DIR / f"lti_{herramienta.slug}_{nombre_archivo}_{generate_timestamp()}{sufijo}.xlsx"
+    # Las LTI van a `lti_<slug>_...`; quien quiera otro prefijo lo declara.
+    base = getattr(herramienta, "prefijo_archivo", None) or f"lti_{herramienta.slug}"
+    path = OUTPUT_DIR / f"{base}_{nombre_archivo}_{generate_timestamp()}{sufijo}.xlsx"
     with _excel(path) as writer:
         _hoja(writer, "Resumen",
               _resumen_accion_lti(accion, herramienta, filas, simular, len(errores)),
@@ -3331,7 +3356,7 @@ def ejecutar_accion_lti(client: CanvasClient, aulas: Sequence[dict],
     return path
 
 
-def _resumen_accion_lti(accion: str, herramienta: Union[HerramientaLTI, LtiDeModulo],
+def _resumen_accion_lti(accion: str, herramienta: "ConfigDeAccion",
                         filas: Sequence[dict], simular: bool,
                         errores: int) -> List[dict]:
     def _cuenta(resultado) -> int:
@@ -3757,9 +3782,15 @@ def _accion_en_ubicaciones(client: CanvasClient, aula: dict, lti: LtiDeModulo,
                         " · ".join(detalles))
 
 
-def _borrar(client: CanvasClient, endpoint: str) -> Tuple[bool, str]:
-    """DELETE que reporta el fallo en vez de lanzarlo, como `_put`."""
-    respuesta = client.request("DELETE", endpoint)
+def _borrar(client: CanvasClient, endpoint: str,
+            params: Optional[dict] = None) -> Tuple[bool, str]:
+    """DELETE que reporta el fallo en vez de lanzarlo, como `_put`.
+
+    `params` existe por un solo caso: el borrado de un grupo de tareas manda
+    `move_assignments_to` para que, si algo quedara dentro, Canvas lo mueva
+    en vez de borrarlo (ver `accion_consolidar_grupos`).
+    """
+    respuesta = client.request("DELETE", endpoint, params=params or {})
     if 200 <= respuesta.status_code < 300:
         return True, ""
     return False, f"HTTP {respuesta.status_code}: {(respuesta.text or '')[:200]}"
@@ -4312,6 +4343,655 @@ def menu_gestion_lti(client: CanvasClient, sesion: "Sesion") -> None:
                lambda: menu_lti_de_modulo(client, sesion, ASISTENCIA_ENCUENTROS)),
         Opcion(f"🎮 {SIMULADOR_PLEXIN.rotulo}",
                lambda: menu_lti_de_modulo(client, sesion, SIMULADOR_PLEXIN)),
+    ])
+
+
+# ── Actividades: los grupos de la página de Tareas ───────────────────────
+#
+# QUÉ SE NORMALIZA Y POR QUÉ NO ES LO MISMO QUE LA LTI DE ARRIBA
+# -------------------------------------------------------------
+# La página `/courses/:id/assignments` muestra las actividades agrupadas en
+# ASSIGNMENT GROUPS. El acuerdo es que haya dos, en este orden:
+#
+#     1. Tareas                      las actividades calificables
+#     2. Herramientas del profesor   las LTI de 0 puntos
+#
+# El segundo ya lo normaliza `menu_lti` (rama «Herramientas del profesor:
+# Validación de módulo»), que llega a él SIGUIENDO a la LTI. Aquí se
+# normaliza el PRIMERO, y hay que llegar por otro camino porque no hay
+# ninguna LTI que seguir.
+#
+# «CON PONDERACIÓN» NO SIRVE PARA ENCONTRARLO
+# -------------------------------------------
+# Medido sobre 100 cursos de los dos universos: `group_weight` es 0.0 en
+# TODOS los grupos y `apply_assignment_group_weights` es False en TODOS los
+# cursos. La ponderación por grupos está desactivada en la instancia, así que
+# buscar «el grupo con ponderación» no devolvería ninguno.
+#
+# Lo que sí distingue al grupo es su CONTENIDO: lleva actividades con
+# `points_possible > 0`. Las LTI del profesor están a 0 puntos en las 66
+# medidas, sin una sola excepción. Y el criterio es fiable: 99 de 100 cursos
+# tienen EXACTAMENTE UN grupo con actividades calificables.
+#
+# EL CENTÉSIMO ES EL QUE MANDA EN EL DISEÑO
+# -----------------------------------------
+# El curso 100770 tiene dos: `Tareas` con 2 calificables e `Imported
+# Assignments` con 3. Ahí es donde se decide qué hace este código, y hace lo
+# que pidió el área: CONSOLIDAR — mover todo a un solo `Tareas` y borrar el
+# grupo que queda vacío. Nótese que el atajo «quedarse con el que más
+# calificables tenga» habría elegido el equivocado (3 > 2).
+#
+# CONSOLIDAR SE HACE MOVIENDO PRIMERO, NUNCA CON `move_assignments_to`
+# --------------------------------------------------------------------
+# `DELETE assignment_groups/:id` acepta `move_assignments_to`, que mueve y
+# borra de una vez. No se usa, y el motivo es el modo de fallo: si ese
+# parámetro va vacío o con un id equivocado, Canvas BORRA LAS ACTIVIDADES del
+# grupo. Es la única llamada de todo el script capaz de destruir el trabajo
+# de un aula entera.
+#
+# Así que se mueve actividad por actividad con `PUT assignments/:id`, se
+# vuelve a leer para comprobar que el grupo quedó vacío, y solo entonces se
+# borra. Cuesta N+1 llamadas en vez de 1, sobre ~2% de los cursos. A cambio:
+#
+#   - un corte a mitad deja actividades movidas y el grupo en pie, que es un
+#     estado que se arregla volviendo a lanzar la acción;
+#   - el DELETE solo llega a grupos ya vacíos, así que no puede perder nada.
+#
+# Y aun así el DELETE lleva `move_assignments_to` apuntando al destino: si
+# algo se hubiera colado en el grupo entre la comprobación y el borrado, se
+# mueve en vez de morir.
+#
+# MOVER NO CAMBIA NINGUNA NOTA
+# ----------------------------
+# Con la ponderación por grupos desactivada —los 100 cursos medidos— la nota
+# es la suma de puntos, y cambiar una actividad de grupo no la altera. Si
+# algún día se activara la ponderación, la estructura de grupos sí contaría;
+# por eso el informe reporta `ponderacion_activa` y la acción se niega
+# cuando la encuentra encendida.
+#
+# LO QUE NUNCA SE TOCA
+# --------------------
+# Las actividades, salvo el grupo al que pertenecen: el PUT lleva SOLO
+# `assignment[assignment_group_id]`. Ni fechas, ni puntos, ni publicación.
+# Y el grupo de `Herramientas del profesor` está protegido: no se borra ni se
+# usa como origen, porque el acuerdo es que siga existiendo en la posición 2.
+
+GRUPO_TAREAS = "Tareas"
+POSICION_TAREAS = 1
+GRUPO_HERRAMIENTAS = "Herramientas del profesor"
+POSICION_HERRAMIENTAS = 2
+
+# Las LTI que identifican al grupo protegido. Se comparan contra la URL de la
+# actividad, no contra su nombre: el nombre es justo lo que suele estar mal
+# (hay grupos llamados `Validación de módulo` porque tomaron el de su LTI).
+URLS_HERRAMIENTAS_PROFESOR = (
+    "academico.poligran.edu.co/encuesta/lticanvas",   # Validación de módulo
+    "academico.poligran.edu.co/pregunta/lticanvas",   # Creación de preguntas
+)
+
+COLUMNAS_GRUPOS = [
+    "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
+    "nombre_curso", "grupos", "nombre_tareas", "nombre_ok", "posicion_tareas",
+    "orden_ok", "calificables", "grupos_calificables", "hay_que_consolidar",
+    "sobrantes", "actividades_a_mover", "protegido", "nombre_protegido",
+    "posicion_protegido", "ponderacion_activa", "grupo_tareas_id", "aviso", "url",
+]
+
+
+@dataclass(frozen=True)
+class NormaGrupos:
+    """Los nombres y el orden acordados para los grupos de la página.
+
+    Es un objeto y no un puñado de constantes sueltas porque
+    `ejecutar_accion_lti` —el tronco que confirma, aplica e informa— espera
+    algo con `nombre` y `slug`, y así esta rama lo reutiliza tal cual.
+    """
+    nombre: str = GRUPO_TAREAS
+    slug: str = "grupos_de_tareas"
+    # Sin esto los informes saldrían como `lti_grupos_de_tareas_...`, y estos
+    # no son de una LTI.
+    prefijo_archivo: str = "grupos_de_tareas"
+    protegido: str = GRUPO_HERRAMIENTAS
+    posicion: int = POSICION_TAREAS
+    posicion_protegido: int = POSICION_HERRAMIENTAS
+
+
+NORMA_GRUPOS = NormaGrupos()
+
+
+@dataclass
+class GrupoDeCurso:
+    """Un assignment_group con las actividades que lleva dentro."""
+    datos: dict
+    actividades: List[dict] = field(default_factory=list)
+
+    @property
+    def id(self) -> Any:
+        return self.datos.get("id")
+
+    @property
+    def nombre(self) -> str:
+        return str(self.datos.get("name") or "")
+
+    @property
+    def posicion(self) -> Any:
+        return self.datos.get("position")
+
+    @property
+    def calificables(self) -> List[dict]:
+        """Las que suman nota. Es lo que hace de un grupo «el de tareas»."""
+        return [a for a in self.actividades
+                if (a.get("points_possible") or 0) > 0]
+
+    @property
+    def lti_de_profesor(self) -> List[dict]:
+        urls = []
+        for actividad in self.actividades:
+            url = str((actividad.get("external_tool_tag_attributes")
+                       or {}).get("url") or "").lower()
+            if any(conocida in url for conocida in URLS_HERRAMIENTAS_PROFESOR):
+                urls.append(actividad)
+        return urls
+
+    @property
+    def es_protegido(self) -> bool:
+        """El grupo de las herramientas del profesor: sobrevive siempre.
+
+        Lleva LTI del profesor y NINGUNA calificable. Las dos condiciones
+        hacen falta: en el aula 19742 el grupo `Tareas` lleva una LTI del
+        profesor además de sus seis calificables, y ese no es el grupo
+        protegido — es el destino.
+        """
+        return bool(self.lti_de_profesor) and not self.calificables
+
+
+@dataclass
+class EstadoGrupos:
+    """Los grupos de un curso y qué habría que hacerles."""
+    aula: dict
+    grupos: List[GrupoDeCurso] = field(default_factory=list)
+    ponderacion_activa: bool = False
+    aviso: str = ""
+
+    @property
+    def con_calificables(self) -> List[GrupoDeCurso]:
+        return [g for g in self.grupos if g.calificables]
+
+    @property
+    def protegido(self) -> Optional[GrupoDeCurso]:
+        return next((g for g in self.grupos if g.es_protegido), None)
+
+    @property
+    def destino(self) -> Optional[GrupoDeCurso]:
+        """El grupo que debe llamarse «Tareas». None si no se puede decidir.
+
+        Entre los que llevan calificables manda el que YA se llama `Tareas`
+        —si alguien ya lo dejó bien, ese es el bueno— y si ninguno lo lleva,
+        el de más arriba. Nunca el que más calificables tenga: en el aula
+        100770 eso elegiría `Imported Assignments` (3) por delante de
+        `Tareas` (2).
+        """
+        candidatos = self.con_calificables
+        if not candidatos:
+            return None
+        estandar = [g for g in candidatos
+                    if normalizar_titulo(g.nombre) == normalizar_titulo(GRUPO_TAREAS)]
+        if len(estandar) == 1:
+            return estandar[0]
+        return min(candidatos, key=lambda g: (g.posicion or 10 ** 6, g.id or 0))
+
+    @property
+    def sobrantes(self) -> List[GrupoDeCurso]:
+        """Los grupos que se consolidan en el destino y luego se borran.
+
+        Todos menos el destino y el protegido. Incluye los que no llevan
+        calificables —un `Imported Assignments` vacío, por ejemplo—: lo que
+        se persigue es que la página quede con dos grupos, no con dos más lo
+        que haya sobrado por el camino.
+        """
+        destino = self.destino
+        if destino is None:
+            return []
+        return [g for g in self.grupos
+                if g.id != destino.id and not g.es_protegido]
+
+    @property
+    def hay_que_consolidar(self) -> bool:
+        return bool(self.sobrantes)
+
+
+def leer_estado_grupos(client: CanvasClient, aula: dict) -> EstadoGrupos:
+    """Los grupos de tareas de un curso, con sus actividades dentro. No lanza.
+
+    Una sola llamada con `include[]=assignments`: los grupos vienen con sus
+    actividades anidadas, así que no hace falta pedir las actividades aparte
+    ni cruzar por `assignment_group_id`.
+
+    La segunda llamada es al curso, y es por `apply_assignment_group_weights`:
+    mover actividades entre grupos solo es inocuo para las notas mientras la
+    ponderación por grupos esté apagada, y eso no se puede suponer.
+    """
+    estado = EstadoGrupos(aula=aula)
+    course_id = aula["curso_id"]
+    try:
+        crudos = list(client.paginate(
+            f"courses/{course_id}/assignment_groups",
+            params={"include[]": ["assignments"], "per_page": 100},
+            operation=f"Grupos de tareas del curso {course_id}"))
+    except Exception as e:  # noqa: BLE001
+        estado.aviso = f"no se pudo leer: {type(e).__name__}"
+        return estado
+
+    estado.grupos = [GrupoDeCurso(datos=g, actividades=list(g.get("assignments") or []))
+                     for g in crudos]
+    estado.grupos.sort(key=lambda g: (g.posicion or 10 ** 6, g.id or 0))
+
+    try:
+        curso = client.request("GET", f"courses/{course_id}").json() or {}
+        estado.ponderacion_activa = bool(curso.get("apply_assignment_group_weights"))
+    except Exception as e:  # noqa: BLE001
+        # No se sabe: se anota y las acciones que dependen de ello se niegan,
+        # que es lo contrario de suponer que está apagada.
+        estado.aviso = f"no se pudo leer la ponderación: {type(e).__name__}"
+        estado.ponderacion_activa = True
+    return estado
+
+
+def _fila_grupos(estado: EstadoGrupos) -> dict:
+    aula = estado.aula
+    destino = estado.destino
+    protegido = estado.protegido
+    sobrantes = estado.sobrantes
+    a_mover = sum(len(g.actividades) for g in sobrantes)
+
+    return {
+        "periodo_id": aula["periodo_id"], "periodo": aula["periodo"],
+        "curso_id": aula["curso_id"], "sis_id": aula["sis_id"],
+        "codigo_materia": aula["codigo_materia"], "nivel": aula["nivel"],
+        "nombre_curso": aula["nombre_curso"],
+        "grupos": "; ".join(f"{g.nombre} ({len(g.actividades)})"
+                            for g in estado.grupos),
+        "nombre_tareas": destino.nombre if destino else "",
+        "nombre_ok": _booleano(destino.nombre == GRUPO_TAREAS) if destino else "",
+        "posicion_tareas": destino.posicion if destino else "",
+        "orden_ok": _booleano(_orden_correcto(estado)) if destino else "",
+        "calificables": len(destino.calificables) if destino else 0,
+        "grupos_calificables": len(estado.con_calificables),
+        "hay_que_consolidar": _booleano(estado.hay_que_consolidar) if destino else "",
+        "sobrantes": "; ".join(g.nombre for g in sobrantes),
+        "actividades_a_mover": a_mover,
+        "protegido": _booleano(protegido is not None),
+        "nombre_protegido": protegido.nombre if protegido else "",
+        "posicion_protegido": protegido.posicion if protegido else "",
+        "ponderacion_activa": _booleano(estado.ponderacion_activa),
+        "grupo_tareas_id": destino.id if destino else "",
+        "aviso": estado.aviso,
+        "url": aula["url"],
+    }
+
+
+def _orden_correcto(estado: EstadoGrupos) -> bool:
+    """«Tareas» de primero y «Herramientas del profesor» de segundo.
+
+    Se mira la posición RELATIVA y no el número: un curso puede tener los dos
+    grupos bien ordenados en las posiciones 2 y 3 —pasa cuando se borró un
+    grupo de delante— y eso en la interfaz se ve correcto.
+    """
+    destino, protegido = estado.destino, estado.protegido
+    if destino is None:
+        return False
+    if protegido is None:
+        return not estado.sobrantes
+    return ((destino.posicion or 0) < (protegido.posicion or 0)
+            and not estado.sobrantes)
+
+
+def generar_informe_grupos(client: CanvasClient,
+                           inventario: Inventario) -> Optional[Path]:
+    """Informe: cómo se llaman los grupos, en qué orden y qué hay que consolidar."""
+    aulas = inventario.objetivo
+    if not aulas:
+        print(Fore.YELLOW + f"\n⚠️  No hay {inventario.etiqueta_objetivo[1]}.")
+        return None
+
+    titulo("📝 Grupos de la página de Tareas — inventario (solo lectura)")
+    print(Fore.WHITE + "El grupo de tareas se identifica por su CONTENIDO —lleva "
+                       "actividades\ncalificables—, no por su nombre ni por su "
+                       "ponderación: `group_weight`\nestá a 0 en toda la instancia.")
+    print(Fore.WHITE + f"Lo acordado: «{GRUPO_TAREAS}» de primero y "
+                       f"«{GRUPO_HERRAMIENTAS}» de segundo.")
+
+    estados, errores = _revisar_en_paralelo(
+        lambda aula: leer_estado_grupos(client, aula), aulas)
+    filas = [_fila_grupos(e) for e in estados]
+
+    path = OUTPUT_DIR / f"grupos_de_tareas_{generate_timestamp()}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen", _resumen_grupos(filas, len(errores)),
+              ["indicador", "valor"])
+        _hoja(writer, "Aulas", filas, COLUMNAS_GRUPOS)
+        _hoja(writer, "Nombre_Distinto",
+              [f for f in filas if f["nombre_ok"] == "No"], COLUMNAS_GRUPOS)
+        _hoja(writer, "Hay_Que_Consolidar",
+              [f for f in filas if f["hay_que_consolidar"] == "Sí"], COLUMNAS_GRUPOS)
+        _hoja(writer, "Orden_Distinto",
+              [f for f in filas if f["orden_ok"] == "No"], COLUMNAS_GRUPOS)
+        _hoja(writer, "Sin_Grupo_Calificable",
+              [f for f in filas if f["nombre_tareas"] == ""], COLUMNAS_GRUPOS)
+        _hoja(writer, "Sin_Grupo_Protegido",
+              [f for f in filas if f["protegido"] == "No"], COLUMNAS_GRUPOS)
+        _hoja(writer, "Ponderacion_Activa",
+              [f for f in filas if f["ponderacion_activa"] == "Sí"], COLUMNAS_GRUPOS)
+        _hoja(writer, "Errores", errores, COLUMNAS_ERRORES)
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    print(Fore.WHITE
+          + f"   {sum(1 for f in filas if f['nombre_ok'] == 'No')} con el grupo de "
+            f"tareas mal nombrado · "
+            f"{sum(1 for f in filas if f['hay_que_consolidar'] == 'Sí')} con grupos "
+            f"de sobra · "
+            f"{sum(1 for f in filas if f['orden_ok'] == 'No')} con el orden distinto")
+    sin_grupo = sum(1 for f in filas if f["nombre_tareas"] == "")
+    if sin_grupo:
+        print(Fore.YELLOW + f"   ⚠️  {_n(sin_grupo, 'aula')} sin ningún grupo con "
+                            "actividades calificables (hoja "
+                            "'Sin_Grupo_Calificable'): ahí no hay nada que "
+                            "renombrar.")
+    return path
+
+
+def _resumen_grupos(filas: Sequence[dict], errores: int) -> List[dict]:
+    def _cuenta(campo, valor):
+        return sum(1 for f in filas if f[campo] == valor)
+
+    return [
+        {"indicador": "Nombre estándar del grupo de tareas", "valor": GRUPO_TAREAS},
+        {"indicador": "Nombre del grupo protegido", "valor": GRUPO_HERRAMIENTAS},
+        {"indicador": "Aulas revisadas", "valor": len(filas)},
+        {"indicador": f"El grupo de tareas se llama «{GRUPO_TAREAS}»",
+         "valor": _cuenta("nombre_ok", "Sí")},
+        {"indicador": "Se llama de otra forma", "valor": _cuenta("nombre_ok", "No")},
+        {"indicador": "Sin ningún grupo con actividades calificables",
+         "valor": sum(1 for f in filas if f["nombre_tareas"] == "")},
+        {"indicador": "Con MÁS DE UN grupo con calificables",
+         "valor": sum(1 for f in filas if f["grupos_calificables"] > 1)},
+        {"indicador": "Con grupos de sobra (hay que consolidar)",
+         "valor": _cuenta("hay_que_consolidar", "Sí")},
+        {"indicador": "Actividades que habría que mover",
+         "valor": sum(f["actividades_a_mover"] or 0 for f in filas)},
+        {"indicador": "Orden correcto (Tareas antes de Herramientas)",
+         "valor": _cuenta("orden_ok", "Sí")},
+        {"indicador": "Orden distinto", "valor": _cuenta("orden_ok", "No")},
+        {"indicador": f"Con el grupo «{GRUPO_HERRAMIENTAS}» reconocido",
+         "valor": _cuenta("protegido", "Sí")},
+        {"indicador": "Sin grupo de herramientas del profesor",
+         "valor": _cuenta("protegido", "No")},
+        {"indicador": "Con la ponderación por grupos ACTIVADA",
+         "valor": _cuenta("ponderacion_activa", "Sí")},
+        {"indicador": "Con avisos de lectura",
+         "valor": sum(1 for f in filas if f["aviso"])},
+        {"indicador": "No se pudieron revisar", "valor": errores},
+    ]
+
+
+# ── Acciones sobre los grupos ────────────────────────────────────────────
+
+ACCION_RENOMBRAR_TAREAS = "Renombrar el grupo de tareas"
+ACCION_CONSOLIDAR = "Consolidar en un solo grupo"
+ACCION_REORDENAR_GRUPOS = "Reordenar los grupos"
+
+
+def _sin_destino(aula: dict, accion: str, estado: EstadoGrupos) -> Optional[dict]:
+    """La fila de error cuando no hay grupo de tareas sobre el que actuar."""
+    if estado.aviso and not estado.grupos:
+        return _fila_accion(aula, accion, RESULTADO_ERROR, detalle=estado.aviso)
+    if estado.destino is None:
+        return _fila_accion(
+            aula, accion, RESULTADO_ERROR,
+            detalle="ningún grupo lleva actividades calificables; no se sabe "
+                    "cuál es el de tareas")
+    return None
+
+
+def accion_renombrar_grupo_tareas(client, aula, simular) -> dict:
+    """Deja el grupo de las calificables con el nombre estándar.
+
+    Manda SOLO el nombre. `group_weight` y `rules` viajan en el mismo PUT y
+    mandarlos cambiaría en silencio cómo se calcula la nota.
+    """
+    estado = leer_estado_grupos(client, aula)
+    fallo = _sin_destino(aula, ACCION_RENOMBRAR_TAREAS, estado)
+    if fallo:
+        return fallo
+
+    destino = estado.destino
+    actual = destino.nombre
+    # Renombrar no mueve nada, pero el informe tiene que decir si además
+    # quedan grupos de sobra: el nombre bueno con tres grupos detrás sigue
+    # siendo un aula sin normalizar.
+    nota = (f"quedan grupos de sobra: {'; '.join(g.nombre for g in estado.sobrantes)}"
+            if estado.sobrantes else "")
+    if actual == GRUPO_TAREAS:
+        return _fila_accion(aula, ACCION_RENOMBRAR_TAREAS, RESULTADO_SIN_CAMBIO,
+                            actual, actual, nota)
+    if simular:
+        return _fila_accion(aula, ACCION_RENOMBRAR_TAREAS, RESULTADO_SIMULADA,
+                            actual, GRUPO_TAREAS, nota)
+
+    ok, detalle = _put(client,
+                       f"courses/{aula['curso_id']}/assignment_groups/{destino.id}",
+                       {"name": GRUPO_TAREAS})
+    return _fila_accion(aula, ACCION_RENOMBRAR_TAREAS,
+                        RESULTADO_CAMBIADA if ok else RESULTADO_ERROR,
+                        actual, GRUPO_TAREAS if ok else actual, detalle or nota)
+
+
+def accion_reordenar_grupos(client, aula, simular) -> dict:
+    """Deja «Tareas» de primero y «Herramientas del profesor» de segundo.
+
+    Solo `position`. Canvas recoloca a los demás grupos alrededor del que se
+    mueve, así que se manda el número acordado a cada uno de los dos y no una
+    lista completa.
+    """
+    estado = leer_estado_grupos(client, aula)
+    fallo = _sin_destino(aula, ACCION_REORDENAR_GRUPOS, estado)
+    if fallo:
+        return fallo
+
+    destino, protegido = estado.destino, estado.protegido
+    antes = "; ".join(f"{g.posicion}:{g.nombre}" for g in estado.grupos)
+    if _orden_correcto(estado):
+        return _fila_accion(aula, ACCION_REORDENAR_GRUPOS, RESULTADO_SIN_CAMBIO,
+                            antes, antes)
+
+    # Con grupos de sobra el orden no se puede dejar bien: consolidar primero
+    # es lo que quita de en medio a los que estorban.
+    if estado.sobrantes:
+        return _fila_accion(
+            aula, ACCION_REORDENAR_GRUPOS, RESULTADO_ERROR, antes, antes,
+            "hay grupos de sobra; consolida antes: "
+            + "; ".join(g.nombre for g in estado.sobrantes))
+
+    movimientos = [(destino, POSICION_TAREAS)]
+    if protegido is not None:
+        movimientos.append((protegido, POSICION_HERRAMIENTAS))
+    despues = "; ".join(f"{pos}:{g.nombre}" for g, pos in movimientos)
+
+    if simular:
+        return _fila_accion(aula, ACCION_REORDENAR_GRUPOS, RESULTADO_SIMULADA,
+                            antes, despues)
+
+    fallos = []
+    for grupo, posicion in movimientos:
+        if grupo.posicion == posicion:
+            continue
+        ok, detalle = _put(
+            client, f"courses/{aula['curso_id']}/assignment_groups/{grupo.id}",
+            {"position": str(posicion)})
+        if not ok:
+            fallos.append(f"{grupo.nombre}: {detalle}")
+    if fallos:
+        return _fila_accion(aula, ACCION_REORDENAR_GRUPOS, RESULTADO_ERROR,
+                            antes, antes, " · ".join(fallos))
+    return _fila_accion(aula, ACCION_REORDENAR_GRUPOS, RESULTADO_CAMBIADA,
+                        antes, despues)
+
+
+def _mover_actividad(client: CanvasClient, course_id: Any, actividad_id: Any,
+                     grupo_id: Any) -> Tuple[bool, str]:
+    """Cambia de grupo UNA actividad. Solo el grupo: nada más viaja en el PUT."""
+    return _put(client, f"courses/{course_id}/assignments/{actividad_id}",
+                {"assignment[assignment_group_id]": str(grupo_id)})
+
+
+def _grupo_quedo_vacio(client: CanvasClient, course_id: Any,
+                       grupo_id: Any) -> Tuple[bool, str]:
+    """Relee el grupo y dice si ya no le queda ninguna actividad.
+
+    Es el seguro antes del DELETE: el borrado solo debe llegar a un grupo
+    vacío, porque un grupo con actividades dentro las pierde.
+    """
+    try:
+        datos = client.request(
+            "GET", f"courses/{course_id}/assignment_groups/{grupo_id}",
+            params={"include[]": ["assignments"]}).json() or {}
+    except Exception as e:  # noqa: BLE001
+        return False, f"no se pudo comprobar si quedó vacío: {type(e).__name__}"
+    quedan = datos.get("assignments")
+    if quedan is None:
+        return False, "Canvas no devolvió las actividades del grupo"
+    if quedan:
+        return False, f"aún le quedan {_n(len(quedan), 'actividad', 'actividades')}"
+    return True, ""
+
+
+def accion_consolidar_grupos(client, aula, simular) -> dict:
+    """Deja UN solo grupo de tareas: mueve todo a «Tareas» y borra los demás.
+
+    El grupo de `Herramientas del profesor` no entra: sobrevive siempre,
+    porque el acuerdo es que siga en la posición 2.
+
+    Se niega —y lo reporta— cuando la ponderación por grupos está activada:
+    ahí mover una actividad de grupo SÍ cambia la nota, y eso no es una
+    decisión que este script pueda tomar por nadie.
+    """
+    estado = leer_estado_grupos(client, aula)
+    fallo = _sin_destino(aula, ACCION_CONSOLIDAR, estado)
+    if fallo:
+        return fallo
+
+    destino = estado.destino
+    sobrantes = estado.sobrantes
+    antes = "; ".join(f"{g.nombre} ({len(g.actividades)})" for g in estado.grupos)
+
+    if not sobrantes:
+        return _fila_accion(aula, ACCION_CONSOLIDAR, RESULTADO_SIN_CAMBIO,
+                            antes, antes, "ya tiene un solo grupo de tareas")
+
+    if estado.ponderacion_activa:
+        return _fila_accion(
+            aula, ACCION_CONSOLIDAR, RESULTADO_ERROR, antes, antes,
+            "no se consolida: el curso tiene la ponderación por grupos "
+            "activada y mover actividades le cambiaría la nota"
+            + (f" · {estado.aviso}" if estado.aviso else ""))
+
+    a_mover = [(g, a) for g in sobrantes for a in g.actividades]
+    plan = (f"se mueven {_n(len(a_mover), 'actividad', 'actividades')} a "
+            f"«{destino.nombre}» ({destino.id}) y se "
+            f"{'borra' if len(sobrantes) == 1 else 'borran'} "
+            f"{_n(len(sobrantes), 'grupo')}: "
+            + "; ".join(f"{g.nombre} ({g.id})" for g in sobrantes))
+
+    if simular:
+        quedaria = f"{destino.nombre} ({len(destino.actividades) + len(a_mover)})"
+        return _fila_accion(aula, ACCION_CONSOLIDAR, RESULTADO_SIMULADA,
+                            antes, quedaria, plan)
+
+    course_id = aula["curso_id"]
+    detalles, fallos = [], []
+    movidas = 0
+    for origen, actividad in a_mover:
+        ok, detalle = _mover_actividad(client, course_id, actividad.get("id"),
+                                       destino.id)
+        if ok:
+            movidas += 1
+        else:
+            fallos.append(f"no se pudo mover «{actividad.get('name')}» "
+                          f"({actividad.get('id')}) de «{origen.nombre}»: {detalle}")
+
+    for sobrante in sobrantes:
+        vacio, motivo = _grupo_quedo_vacio(client, course_id, sobrante.id)
+        if not vacio:
+            fallos.append(f"no se borra «{sobrante.nombre}» ({sobrante.id}): {motivo}")
+            continue
+        # `move_assignments_to` aquí es un cinturón de más: el grupo se acaba
+        # de comprobar vacío, pero si algo se hubiera colado entre la
+        # comprobación y el borrado, se mueve en vez de morir.
+        ok, detalle = _borrar(
+            client, f"courses/{course_id}/assignment_groups/{sobrante.id}",
+            params={"move_assignments_to": destino.id})
+        if ok:
+            detalles.append(f"borrado «{sobrante.nombre}» ({sobrante.id})")
+        else:
+            fallos.append(f"no se pudo borrar «{sobrante.nombre}» "
+                          f"({sobrante.id}): {detalle}")
+
+    detalles.insert(0, f"movidas {movidas} de "
+                       f"{_n(len(a_mover), 'actividad', 'actividades')} a "
+                       f"«{destino.nombre}» ({destino.id})")
+    resultado = RESULTADO_ERROR if fallos else RESULTADO_CAMBIADA
+    return _fila_accion(
+        aula, ACCION_CONSOLIDAR, resultado, antes,
+        f"{destino.nombre} ({len(destino.actividades) + movidas})",
+        " · ".join(detalles + fallos))
+
+
+# ── El menú ──────────────────────────────────────────────────────────────
+
+def menu_grupos_de_tareas(client: CanvasClient, sesion: "Sesion") -> None:
+    """Normalizar los grupos de la página de Tareas."""
+
+    def _con_alcance(accion, hacer, aviso="", confirmacion_extra=""):
+        inventario = sesion.datos()
+        aulas = _elegir_alcance(inventario, inventario.objetivo, client,
+                                inventario.solo_master)
+        if aulas is None:
+            print(Fore.YELLOW + "Cancelado.")
+            return
+        ejecutar_accion_lti(client, aulas, NORMA_GRUPOS, accion, hacer, aviso,
+                            confirmacion_extra)
+
+    recorrer_menu("📝 Grupos de la página de Tareas", [
+        Opcion("📋 Informe: cómo se llaman los grupos, en qué orden y qué sobra",
+               lambda: _generar(lambda: generar_informe_grupos(
+                   client, sesion.datos()))),
+        Opcion(f"✏️  Renombrar el grupo de tareas a «{GRUPO_TAREAS}»  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_RENOMBRAR_TAREAS,
+                   lambda aula, sim: accion_renombrar_grupo_tareas(client, aula, sim),
+                   aviso="Se renombra el grupo que lleva las actividades "
+                         "CALIFICABLES.\n     No toca las actividades, ni la "
+                         f"ponderación, ni «{GRUPO_HERRAMIENTAS}»."))),
+        Opcion(f"✏️  Reordenar: «{GRUPO_TAREAS}» 1º y «{GRUPO_HERRAMIENTAS}» 2º  ESCRIBE",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_REORDENAR_GRUPOS,
+                   lambda aula, sim: accion_reordenar_grupos(client, aula, sim),
+                   aviso="Solo mueve la posición de los dos grupos. Las aulas con "
+                         "grupos de\n     sobra se reportan sin tocar: hay que "
+                         "consolidarlas antes."))),
+        Opcion(f"🧹 Consolidar todo en «{GRUPO_TAREAS}» y borrar los grupos de sobra"
+               "  BORRA",
+               lambda: _generar(lambda: _con_alcance(
+                   ACCION_CONSOLIDAR,
+                   lambda aula, sim: accion_consolidar_grupos(client, aula, sim),
+                   aviso="🧹 Mueve las actividades de los grupos de sobra a "
+                         f"«{GRUPO_TAREAS}» y BORRA\n     esos grupos, ya vacíos. "
+                         f"«{GRUPO_HERRAMIENTAS}» NO se toca.\n     Las actividades "
+                         "se mueven una a una y el grupo se borra solo después\n"
+                         "     de comprobarlo vacío. Míralas antes en la hoja "
+                         "'Hay_Que_Consolidar'.",
+                   confirmacion_extra="🗑️  Se borran los grupos que sobran y NO se "
+                                      "deshace. ¿Seguro?"))),
     ])
 
 
@@ -5267,7 +5947,8 @@ def main() -> None:
                   Opcion("📚 E-Books",
                          lambda: _generar(lambda: generar_informe_ebooks(
                              client, sesion.datos()))),
-                  Opcion("📝 Actividades"),
+                  Opcion("📝 Actividades: grupos de la página de Tareas  ✏️ ESCRIBE",
+                         lambda: menu_grupos_de_tareas(client, sesion)),
                   Opcion("📥 Importación de contenidos"),
               ]),
         Grupo("👥 Usuarios — quién está dentro del aula",

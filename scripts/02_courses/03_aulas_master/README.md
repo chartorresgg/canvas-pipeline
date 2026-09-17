@@ -37,7 +37,7 @@ tienen nada colgando:
 |---|---|---|
 | 📚 Catálogo de aulas | ¿qué aulas hay y cuáles cumplen? | ✔ Inventario completo · ✔ Solo las activas · Nombres del aula |
 | ⚙️ Configuración del aula | ¿cómo está montada? | ✔ Configuraciones del curso (informe pendiente · **✔ publicar / despublicar** · SpeedGrader · anuncios) · ✔ Navegación · ✔ Herramientas del profesor · **✔ Gestión de LTI** · ✔ Movimiento de aulas · Permisos |
-| 📦 Contenidos | ¿qué recursos tiene cada aula? | ✔ Simuladores: dónde aparece PLEXIN (censo completo) · ✔ E-Books · Actividades · Importación de contenidos |
+| 📦 Contenidos | ¿qué recursos tiene cada aula? | ✔ Simuladores: dónde aparece PLEXIN (censo completo) · ✔ E-Books · **✔ Actividades: grupos de la página de Tareas** · Importación de contenidos |
 | 👥 Usuarios | ¿quién está dentro del aula? | Usuarios matriculados |
 | 📣 Comunicación | anuncios y foros | Anuncios · Foros |
 
@@ -386,6 +386,105 @@ Dos columnas que no hay que confundir: `tiene_simulador` y
 que **no** lo muestra, y son dos arreglos distintos. Y lo que no se pudo
 mirar (un 403 de permisos) queda en `revision_incompleta`, para que ese «No»
 nunca se lea como ausencia.
+
+### Actividades: los grupos de la página de Tareas
+
+`/courses/:id/assignments` muestra las actividades agrupadas en **assignment
+groups**. El acuerdo es que haya dos, en este orden:
+
+| Posición | Grupo | Qué lleva |
+|---|---|---|
+| 1 | `Tareas` | las actividades calificables |
+| 2 | `Herramientas del profesor` | las LTI de 0 puntos |
+
+El segundo ya lo normaliza la rama de [Herramientas del
+profesor](#herramientas-del-profesor-la-lti-de-la-página-de-tareas), que llega
+a él **siguiendo a la LTI**. Esta rama normaliza el **primero**, y hace falta
+otro camino porque ahí no hay ninguna LTI que seguir.
+
+#### «Con ponderación» no sirve para encontrarlo
+
+Medido sobre 100 cursos de los dos universos:
+
+| | Resultado |
+|---|---|
+| `group_weight` | **0.0 en todos los grupos** |
+| `apply_assignment_group_weights` | **False en todos los cursos** |
+
+La ponderación por grupos está desactivada en la instancia, así que buscar «el
+grupo con ponderación» no devolvería ninguno. Lo que sí distingue al grupo es
+su **contenido**: lleva actividades con `points_possible > 0`. Las LTI del
+profesor están a 0 puntos en las 66 medidas, sin una excepción.
+
+Y el criterio es fiable: **99 de 100 cursos tienen exactamente un grupo con
+actividades calificables**.
+
+#### Cómo se elige el grupo cuando hay más de uno
+
+El centésimo es el que manda en el diseño. El curso 100770 tenía `Tareas` con 2
+calificables e `Imported Assignments` con 3. La regla:
+
+1. entre los grupos con calificables, el que **ya se llama `Tareas`** (se
+   compara normalizado);
+2. si ninguno lo lleva, el de **más arriba**.
+
+Lo que **no** se usa es «el que más calificables tenga»: en ese curso habría
+elegido `Imported Assignments` (3 > 2), justo el equivocado.
+
+#### Consolidar: mover primero, borrar después
+
+`DELETE assignment_groups/:id` acepta `move_assignments_to`, que mueve y borra
+de una vez. **No se usa**, y el motivo es el modo de fallo: si ese parámetro va
+vacío o con un id equivocado, **Canvas borra las actividades del grupo**. Es la
+única llamada de todo el script capaz de destruir el trabajo de un aula entera.
+
+En su lugar:
+
+1. se mueve cada actividad con `PUT assignments/:id`, y el PUT lleva **solo**
+   `assignment[assignment_group_id]` — ni fechas, ni puntos, ni publicación;
+2. se **relee** el grupo para comprobar que quedó vacío;
+3. solo entonces se borra, y el `DELETE` lleva además `move_assignments_to`
+   apuntando al destino, por si algo se colara entre el paso 2 y el 3.
+
+Cuesta N+1 llamadas en vez de 1, sobre ~2% de los cursos. A cambio, un corte a
+mitad deja actividades movidas y el grupo en pie —un estado que se arregla
+volviendo a lanzar la acción— y el `DELETE` nunca llega a un grupo con algo
+dentro.
+
+#### Lo que no se toca nunca
+
+- **Las actividades**, salvo el grupo al que pertenecen.
+- **`Herramientas del profesor`**: está protegido. No se borra ni se usa como
+  origen, porque el acuerdo es que siga existiendo en la posición 2. Se
+  reconoce por la **URL** de sus LTI (`encuesta/lticanvas` y
+  `pregunta/lticanvas`), nunca por su nombre: hay grupos llamados
+  `Validación de módulo` porque tomaron el de su LTI.
+- **Un curso con la ponderación por grupos activada**: ahí mover una actividad
+  de grupo sí cambia la nota, así que consolidar se **niega** y lo reporta. Si
+  la ponderación no se pudo leer se supone **encendida**, que es lo contrario
+  de suponer que da igual.
+
+Dos matices del protegido que el código distingue y conviene conocer:
+
+- un grupo es el protegido si lleva LTI del profesor **y ninguna calificable**.
+  En el aula 19742 `Tareas` lleva una LTI además de sus seis calificables: ese
+  es el **destino**, no el protegido;
+- `Laboratorio` (`laboratorios.poligran.edu.co`) es una LTI que vive en un
+  grupo y **no** es una herramienta del profesor, así que no protege nada.
+
+#### El orden
+
+Se compara la posición **relativa**, no el número: un curso con los dos grupos
+en las posiciones 2 y 3 se ve correcto en la interfaz y no se toca. Un grupo
+solo, sin vecino, ya está de primero aunque su número sea otro. Y las aulas con
+grupos de sobra se reportan sin tocar: hay que consolidarlas antes, porque con
+un tercer grupo en medio el orden no se puede dejar bien.
+
+#### El informe
+
+`grupos_de_tareas_<ts>.xlsx`, con una fila por aula y hojas para cada cosa que
+hay que arreglar: `Nombre_Distinto`, `Hay_Que_Consolidar`, `Orden_Distinto`,
+`Sin_Grupo_Calificable`, `Sin_Grupo_Protegido` y `Ponderacion_Activa`.
 
 ### E-Books
 

@@ -2396,6 +2396,531 @@ SUBCUENTAS = [
 ]
 
 
+# ── Los grupos de la pagina de Tareas ───────────────────────────────────
+#
+# El grupo se identifica por su CONTENIDO (lleva calificables), no por su
+# nombre ni por su ponderacion, que esta a 0 en toda la instancia. Y la
+# consolidacion es la unica accion del script capaz de perder trabajo de un
+# aula, asi que la mayoria de estos tests defienden que no lo pierda.
+
+URL_ENCUESTA = "https://academico.poligran.edu.co/encuesta/lticanvas"
+URL_PREGUNTA = "https://academico.poligran.edu.co/pregunta/lticanvas"
+URL_LABORATORIO = "https://laboratorios.poligran.edu.co/planemergencia/forma.php"
+
+
+def tarea(aid, nombre, puntos=10.0):
+    return {"id": aid, "name": nombre, "points_possible": puntos,
+            "submission_types": ["online_upload"], "published": True}
+
+
+def tarea_lti(aid, nombre, url, puntos=0.0):
+    return {"id": aid, "name": nombre, "points_possible": puntos,
+            "submission_types": ["external_tool"], "published": True,
+            "external_tool_tag_attributes": {"url": url}}
+
+
+def grupo(gid, nombre, actividades, posicion=1):
+    return {"id": gid, "name": nombre, "position": posicion,
+            "group_weight": 0.0, "assignments": list(actividades)}
+
+
+class ClienteGrupos:
+    """Curso de mentira con assignment_groups y sus actividades."""
+
+    class _Resp:
+        def __init__(self, status, cuerpo=None, text=""):
+            self.status_code, self._c, self.text = status, cuerpo, text
+
+        def json(self):
+            return self._c
+
+    def __init__(self, grupos, pondera=False, falla=False,
+                 falla_mover=(), falla_borrar=(), no_vacia=()):
+        self.grupos = [dict(g) for g in grupos]
+        self.pondera = pondera
+        self.falla = falla
+        # Ids de actividad cuyo PUT de movimiento devuelve error.
+        self.falla_mover = set(falla_mover)
+        # Ids de grupo cuyo DELETE devuelve error.
+        self.falla_borrar = set(falla_borrar)
+        # Ids de grupo que, al releerlos, siguen trayendo actividades: el
+        # movimiento dijo que si pero Canvas no lo aplico.
+        self.no_vacia = set(no_vacia)
+        self.escrituras = []
+
+    # ── lectura ──────────────────────────────────────────────────────────
+    def paginate(self, endpoint, params=None, operation="", strict=True):
+        if self.falla:
+            raise RuntimeError("Canvas se cayo")
+        if endpoint.endswith("/assignment_groups"):
+            return iter([dict(g) for g in self.grupos])
+        return iter([])
+
+    def _grupo(self, gid):
+        return next((g for g in self.grupos if g["id"] == gid), None)
+
+    def request(self, metodo, endpoint, data=None, params=None, **kw):
+        if metodo == "GET":
+            if "/assignment_groups/" in endpoint:
+                gid = int(endpoint.rsplit("/", 1)[1])
+                g = self._grupo(gid)
+                if g is None:
+                    return self._Resp(404, None, "not found")
+                # Un grupo declarado `no_vacia` sigue trayendo algo dentro
+                # al releerse: el PUT dijo que si, pero Canvas no lo aplico.
+                asigs = list(g["assignments"])
+                if gid in self.no_vacia and not asigs:
+                    asigs = [tarea(999, "la que no se movio")]
+                return self._Resp(200, {**g, "assignments": asigs})
+            return self._Resp(200, {"apply_assignment_group_weights": self.pondera})
+
+        self.escrituras.append((metodo, endpoint, dict(data or {}),
+                                dict(params or {})))
+        if metodo == "PUT" and "/assignments/" in endpoint:
+            aid = int(endpoint.rsplit("/", 1)[1])
+            if aid in self.falla_mover:
+                return self._Resp(400, None, "no se pudo mover")
+            destino = int((data or {})["assignment[assignment_group_id]"])
+            for g in self.grupos:
+                quedan = [a for a in g["assignments"] if a["id"] != aid]
+                movida = [a for a in g["assignments"] if a["id"] == aid]
+                if movida and g["id"] != destino:
+                    g["assignments"] = quedan
+                    self._grupo(destino)["assignments"].append(movida[0])
+                    break
+            return self._Resp(200, {})
+        if metodo == "DELETE":
+            gid = int(endpoint.rsplit("/", 1)[1])
+            if gid in self.falla_borrar:
+                return self._Resp(400, None, "no se pudo borrar")
+            self.grupos = [g for g in self.grupos if g["id"] != gid]
+            return self._Resp(200, {})
+        return self._Resp(200, {})
+
+
+# Los dos grupos como deben quedar: el acuerdo del area.
+def _canonico():
+    return [grupo(10, "Tareas", [tarea(1, "Parcial"), tarea(2, "Final")], 1),
+            grupo(11, "Herramientas del profesor",
+                  [tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 2)]
+
+
+class TestLeerEstadoGrupos(unittest.TestCase):
+    def test_ordena_por_posicion_aunque_canvas_los_devuelva_al_reves(self):
+        client = ClienteGrupos(list(reversed(_canonico())))
+        estado = inv.leer_estado_grupos(client, aula(7))
+        self.assertEqual([g.nombre for g in estado.grupos],
+                         ["Tareas", "Herramientas del profesor"])
+
+    def test_un_fallo_de_lectura_se_reporta_y_no_lanza(self):
+        estado = inv.leer_estado_grupos(ClienteGrupos([], falla=True), aula(7))
+        self.assertIn("no se pudo leer", estado.aviso)
+        self.assertEqual(estado.grupos, [])
+
+    def test_lee_la_ponderacion_del_curso(self):
+        for valor in (True, False):
+            estado = inv.leer_estado_grupos(
+                ClienteGrupos(_canonico(), pondera=valor), aula(7))
+            self.assertEqual(estado.ponderacion_activa, valor)
+
+    def test_si_no_se_puede_leer_la_ponderacion_se_supone_ENCENDIDA(self):
+        # Lo contrario —suponerla apagada— dejaria consolidar un curso que
+        # calcula la nota por grupos, y ahi mover si cambia la nota.
+        class SinCurso(ClienteGrupos):
+            def request(self, metodo, endpoint, **kw):
+                if metodo == "GET" and "/assignment_groups/" not in endpoint:
+                    raise RuntimeError("403")
+                return super().request(metodo, endpoint, **kw)
+
+        estado = inv.leer_estado_grupos(SinCurso(_canonico()), aula(7))
+        self.assertTrue(estado.ponderacion_activa)
+        self.assertIn("ponderación", estado.aviso)
+
+
+class TestDestinoDeGrupos(unittest.TestCase):
+    def _estado(self, grupos, **kw):
+        return inv.leer_estado_grupos(ClienteGrupos(grupos, **kw), aula(7))
+
+    def test_el_unico_con_calificables_es_el_destino(self):
+        estado = self._estado(_canonico())
+        self.assertEqual(estado.destino.nombre, "Tareas")
+        self.assertEqual(estado.sobrantes, [])
+
+    def test_el_que_ya_se_llama_tareas_manda_sobre_el_que_mas_tiene(self):
+        # El caso del aula 100770: `Imported Assignments` tenia 3
+        # calificables y `Tareas` solo 2. Elegir por cantidad habria
+        # renombrado el equivocado.
+        estado = self._estado([
+            grupo(10, "Tareas", [tarea(1, "a"), tarea(2, "b")], 1),
+            grupo(12, "Imported Assignments",
+                  [tarea(4, "c"), tarea(5, "d"), tarea(6, "e")], 3),
+            grupo(11, "Herramientas del profesor",
+                  [tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 2)])
+        self.assertEqual(estado.destino.nombre, "Tareas")
+        self.assertEqual([g.nombre for g in estado.sobrantes],
+                         ["Imported Assignments"])
+
+    def test_sin_ninguno_llamado_tareas_manda_la_posicion(self):
+        estado = self._estado([
+            grupo(12, "Imported Assignments", [tarea(4, "c")], 3),
+            grupo(10, "Actividades", [tarea(1, "a")], 1)])
+        self.assertEqual(estado.destino.nombre, "Actividades")
+        self.assertEqual([g.nombre for g in estado.sobrantes],
+                         ["Imported Assignments"])
+
+    def test_el_nombre_estandar_se_compara_normalizado(self):
+        # "TAREAS" y "tareas" son el mismo grupo ya arreglado.
+        for escrito in ("TAREAS", "tareas", "Tareas"):
+            estado = self._estado([
+                grupo(12, "Otro", [tarea(4, "c")], 1),
+                grupo(10, escrito, [tarea(1, "a")], 2)])
+            self.assertEqual(estado.destino.nombre, escrito)
+
+    def test_sin_calificables_no_hay_destino(self):
+        estado = self._estado([
+            grupo(11, "Herramientas del profesor",
+                  [tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 1)])
+        self.assertIsNone(estado.destino)
+        self.assertEqual(estado.sobrantes, [])
+
+    def test_los_grupos_vacios_tambien_sobran(self):
+        # Un `Imported Assignments` sin nada dentro es ruido en la pagina.
+        estado = self._estado(_canonico() + [grupo(12, "Imported Assignments", [], 3)])
+        self.assertEqual([g.nombre for g in estado.sobrantes],
+                         ["Imported Assignments"])
+
+    def test_el_protegido_nunca_sobra(self):
+        estado = self._estado(_canonico())
+        self.assertNotIn("Herramientas del profesor",
+                         [g.nombre for g in estado.sobrantes])
+
+
+class TestGrupoProtegido(unittest.TestCase):
+    def _estado(self, grupos):
+        return inv.leer_estado_grupos(ClienteGrupos(grupos), aula(7))
+
+    def test_se_reconoce_por_la_url_no_por_el_nombre(self):
+        # Hay grupos llamados `Validación de módulo` porque tomaron el nombre
+        # de su LTI, y `Herramientas Profesor` con mayuscula y sin "del".
+        for nombre in ("Herramientas del profesor", "Herramientas Profesor",
+                       "Herramientas profesor", "Validación de módulo"):
+            estado = self._estado([
+                grupo(10, "Tareas", [tarea(1, "a")], 1),
+                grupo(11, nombre,
+                      [tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 2)])
+            self.assertEqual(estado.protegido.nombre, nombre)
+
+    def test_la_lti_de_creacion_de_preguntas_tambien_lo_identifica(self):
+        estado = self._estado([
+            grupo(10, "Tareas", [tarea(1, "a")], 1),
+            grupo(11, "Herramientas", [tarea_lti(3, "Creación de preguntas",
+                                                 URL_PREGUNTA)], 2)])
+        self.assertIsNotNone(estado.protegido)
+
+    def test_un_grupo_con_calificables_no_es_el_protegido_aunque_lleve_la_lti(self):
+        # El aula 19742: `Tareas` lleva una LTI ademas de sus calificables.
+        # Ese es el DESTINO, no el protegido; si se confundieran, el destino
+        # quedaria fuera de su propia accion.
+        estado = self._estado([
+            grupo(10, "Tareas", [tarea(1, "a"),
+                                 tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 1),
+            grupo(11, "Herramientas del profesor",
+                  [tarea_lti(4, "Creación de preguntas", URL_PREGUNTA)], 2)])
+        self.assertEqual(estado.destino.nombre, "Tareas")
+        self.assertEqual(estado.protegido.id, 11)
+
+    def test_una_lti_que_no_es_del_profesor_no_protege_nada(self):
+        # `Laboratorio` (laboratorios.poligran.edu.co) vive en un grupo y no
+        # es una herramienta del profesor.
+        estado = self._estado([
+            grupo(10, "Tareas", [tarea(1, "a")], 1),
+            grupo(12, "Laboratorios",
+                  [tarea_lti(3, "Laboratorio", URL_LABORATORIO)], 2)])
+        self.assertIsNone(estado.protegido)
+        self.assertEqual([g.nombre for g in estado.sobrantes], ["Laboratorios"])
+
+
+class TestRenombrarGrupoDeTareas(unittest.TestCase):
+    def test_manda_solo_el_nombre(self):
+        # `group_weight` y `rules` viajan en el mismo PUT: mandarlos
+        # cambiaria en silencio como se calcula la nota.
+        client = ClienteGrupos([
+            grupo(10, "Actividades", [tarea(1, "a")], 1),
+            grupo(11, "Herramientas del profesor",
+                  [tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 2)])
+        fila = inv.accion_renombrar_grupo_tareas(client, aula(7), False)
+        self.assertEqual(len(client.escrituras), 1)
+        metodo, endpoint, datos, _ = client.escrituras[0]
+        self.assertEqual((metodo, endpoint),
+                         ("PUT", "courses/7/assignment_groups/10"))
+        self.assertEqual(datos, {"name": "Tareas"})
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+
+    def test_no_escribe_si_ya_se_llama_tareas(self):
+        client = ClienteGrupos(_canonico())
+        fila = inv.accion_renombrar_grupo_tareas(client, aula(7), False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+
+    def test_la_simulacion_no_escribe(self):
+        client = ClienteGrupos([grupo(10, "Actividades", [tarea(1, "a")], 1)])
+        fila = inv.accion_renombrar_grupo_tareas(client, aula(7), True)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+        self.assertEqual(fila["valor_despues"], "Tareas")
+
+    def test_sin_grupo_calificable_se_reporta_y_no_escribe(self):
+        client = ClienteGrupos([
+            grupo(11, "Herramientas del profesor",
+                  [tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 1)])
+        fila = inv.accion_renombrar_grupo_tareas(client, aula(7), False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("ningún grupo lleva actividades calificables", fila["detalle"])
+
+    def test_avisa_de_los_grupos_de_sobra_aunque_solo_renombre(self):
+        client = ClienteGrupos([
+            grupo(10, "Actividades", [tarea(1, "a")], 1),
+            grupo(12, "Imported Assignments", [tarea(2, "b")], 2)])
+        fila = inv.accion_renombrar_grupo_tareas(client, aula(7), True)
+        self.assertIn("Imported Assignments", fila["detalle"])
+
+    def test_la_negativa_de_canvas_se_reporta(self):
+        class Rechaza(ClienteGrupos):
+            def request(self, metodo, endpoint, **kw):
+                if metodo == "PUT":
+                    self.escrituras.append((metodo, endpoint, {}, {}))
+                    return self._Resp(401, None, "sin permiso")
+                return super().request(metodo, endpoint, **kw)
+
+        fila = inv.accion_renombrar_grupo_tareas(
+            Rechaza([grupo(10, "Actividades", [tarea(1, "a")], 1)]), aula(7), False)
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("401", fila["detalle"])
+
+
+class TestReordenarGrupos(unittest.TestCase):
+    def test_deja_tareas_primero_y_herramientas_segundo(self):
+        client = ClienteGrupos([
+            grupo(11, "Herramientas del profesor",
+                  [tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 1),
+            grupo(10, "Tareas", [tarea(1, "a")], 2)])
+        fila = inv.accion_reordenar_grupos(client, aula(7), False)
+        self.assertEqual([(e[1], e[2]) for e in client.escrituras],
+                         [("courses/7/assignment_groups/10", {"position": "1"}),
+                          ("courses/7/assignment_groups/11", {"position": "2"})])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+
+    def test_el_orden_correcto_es_relativo_no_el_numero(self):
+        # Posiciones 2 y 3: en la interfaz se ve bien, no hay que tocarlo.
+        client = ClienteGrupos([
+            grupo(10, "Tareas", [tarea(1, "a")], 2),
+            grupo(11, "Herramientas del profesor",
+                  [tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 3)])
+        fila = inv.accion_reordenar_grupos(client, aula(7), False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+
+    def test_con_grupos_de_sobra_se_niega_y_pide_consolidar(self):
+        client = ClienteGrupos(_canonico()
+                               + [grupo(12, "Imported Assignments", [tarea(9, "x")], 3)])
+        fila = inv.accion_reordenar_grupos(client, aula(7), False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("consolida antes", fila["detalle"])
+
+    def test_la_simulacion_no_escribe(self):
+        client = ClienteGrupos([
+            grupo(11, "Herramientas del profesor",
+                  [tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 1),
+            grupo(10, "Tareas", [tarea(1, "a")], 2)])
+        fila = inv.accion_reordenar_grupos(client, aula(7), True)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+
+    def test_un_grupo_solo_ya_esta_de_primero_aunque_su_numero_no_sea_1(self):
+        # Sin vecino, el numero de posicion no se ve: reescribirlo seria
+        # tocar un aula para nada.
+        client = ClienteGrupos([grupo(10, "Tareas", [tarea(1, "a")], 3)])
+        fila = inv.accion_reordenar_grupos(client, aula(7), False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+
+
+class TestConsolidarGrupos(unittest.TestCase):
+    def _con_sobrante(self, **kw):
+        return ClienteGrupos([
+            grupo(10, "Tareas", [tarea(1, "a"), tarea(2, "b")], 1),
+            grupo(11, "Herramientas del profesor",
+                  [tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 2),
+            grupo(12, "Imported Assignments",
+                  [tarea(4, "c"), tarea(5, "d")], 3)], **kw)
+
+    def test_mueve_cada_actividad_y_luego_borra_el_grupo_vacio(self):
+        client = self._con_sobrante()
+        fila = inv.accion_consolidar_grupos(client, aula(7), False)
+        movimientos = [(e[1], e[2]) for e in client.escrituras if e[0] == "PUT"]
+        self.assertEqual(movimientos, [
+            ("courses/7/assignments/4", {"assignment[assignment_group_id]": "10"}),
+            ("courses/7/assignments/5", {"assignment[assignment_group_id]": "10"})])
+        borrados = [e for e in client.escrituras if e[0] == "DELETE"]
+        self.assertEqual([e[1] for e in borrados],
+                         ["courses/7/assignment_groups/12"])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_CAMBIADA)
+
+    def test_el_put_de_mover_lleva_SOLO_el_grupo(self):
+        # Ni fechas, ni puntos, ni publicacion: "no se deben modificar las
+        # tareas ya existentes".
+        client = self._con_sobrante()
+        inv.accion_consolidar_grupos(client, aula(7), False)
+        for metodo, endpoint, datos, _ in client.escrituras:
+            if metodo == "PUT":
+                self.assertEqual(list(datos), ["assignment[assignment_group_id]"])
+
+    def test_el_delete_lleva_move_assignments_to_como_cinturon(self):
+        client = self._con_sobrante()
+        inv.accion_consolidar_grupos(client, aula(7), False)
+        borrado = next(e for e in client.escrituras if e[0] == "DELETE")
+        self.assertEqual(borrado[3], {"move_assignments_to": 10})
+
+    def test_NO_borra_el_grupo_si_al_releerlo_sigue_con_actividades(self):
+        # El seguro: un grupo con actividades dentro las pierde al borrarse.
+        client = self._con_sobrante(no_vacia=[12])
+        fila = inv.accion_consolidar_grupos(client, aula(7), False)
+        self.assertEqual([e for e in client.escrituras if e[0] == "DELETE"], [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("no se borra", fila["detalle"])
+
+    def test_si_un_movimiento_falla_no_se_borra_el_grupo(self):
+        client = self._con_sobrante(falla_mover=[5])
+        fila = inv.accion_consolidar_grupos(client, aula(7), False)
+        self.assertEqual([e for e in client.escrituras if e[0] == "DELETE"], [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("no se pudo mover", fila["detalle"])
+
+    def test_nunca_toca_el_grupo_protegido(self):
+        client = self._con_sobrante()
+        inv.accion_consolidar_grupos(client, aula(7), False)
+        tocados = [e[1] for e in client.escrituras]
+        self.assertNotIn("courses/7/assignment_groups/11", tocados)
+        self.assertNotIn("courses/7/assignments/3", tocados)
+
+    def test_se_niega_si_la_ponderacion_por_grupos_esta_activada(self):
+        # Ahi mover una actividad de grupo SI cambia la nota.
+        client = self._con_sobrante(pondera=True)
+        fila = inv.accion_consolidar_grupos(client, aula(7), False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("ponderación por grupos", fila["detalle"])
+
+    def test_la_simulacion_no_escribe_pero_dice_el_plan(self):
+        client = self._con_sobrante()
+        fila = inv.accion_consolidar_grupos(client, aula(7), True)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIMULADA)
+        self.assertIn("se mueven 2 actividades", fila["detalle"])
+        self.assertIn("Imported Assignments", fila["detalle"])
+
+    def test_un_aula_ya_consolidada_no_se_toca(self):
+        client = ClienteGrupos(_canonico())
+        fila = inv.accion_consolidar_grupos(client, aula(7), False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_SIN_CAMBIO)
+        self.assertIn("ya tiene un solo grupo", fila["detalle"])
+
+    def test_el_grupo_vacio_se_borra_sin_mover_nada(self):
+        client = ClienteGrupos(_canonico()
+                               + [grupo(12, "Imported Assignments", [], 3)])
+        inv.accion_consolidar_grupos(client, aula(7), False)
+        self.assertEqual([e[0] for e in client.escrituras], ["DELETE"])
+
+    def test_un_borrado_rechazado_se_reporta(self):
+        client = self._con_sobrante(falla_borrar=[12])
+        fila = inv.accion_consolidar_grupos(client, aula(7), False)
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+        self.assertIn("no se pudo borrar", fila["detalle"])
+
+    def test_sin_grupo_calificable_no_consolida_nada(self):
+        client = ClienteGrupos([
+            grupo(11, "Herramientas del profesor",
+                  [tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 1),
+            grupo(12, "Imported Assignments", [], 2)])
+        fila = inv.accion_consolidar_grupos(client, aula(7), False)
+        self.assertEqual(client.escrituras, [])
+        self.assertEqual(fila["resultado"], inv.RESULTADO_ERROR)
+
+
+class TestFilaEInformeDeGrupos(unittest.TestCase):
+    def test_la_fila_lleva_todas_las_columnas(self):
+        estado = inv.leer_estado_grupos(ClienteGrupos(_canonico()), aula(7))
+        fila = inv._fila_grupos(estado)
+        self.assertEqual(set(fila), set(inv.COLUMNAS_GRUPOS))
+
+    def test_el_aula_canonica_sale_toda_en_si(self):
+        estado = inv.leer_estado_grupos(ClienteGrupos(_canonico()), aula(7))
+        fila = inv._fila_grupos(estado)
+        self.assertEqual(fila["nombre_ok"], "Sí")
+        self.assertEqual(fila["orden_ok"], "Sí")
+        self.assertEqual(fila["hay_que_consolidar"], "No")
+        self.assertEqual(fila["protegido"], "Sí")
+        self.assertEqual(fila["calificables"], 2)
+
+    def test_el_aula_con_sobrantes_lo_dice_y_cuenta_lo_que_se_moveria(self):
+        client = ClienteGrupos(_canonico()
+                               + [grupo(12, "Imported Assignments",
+                                        [tarea(4, "c"), tarea(5, "d")], 3)])
+        fila = inv._fila_grupos(inv.leer_estado_grupos(client, aula(7)))
+        self.assertEqual(fila["hay_que_consolidar"], "Sí")
+        self.assertEqual(fila["sobrantes"], "Imported Assignments")
+        self.assertEqual(fila["actividades_a_mover"], 2)
+        # Con grupos de sobra el orden no se considera correcto.
+        self.assertEqual(fila["orden_ok"], "No")
+
+    def test_el_aula_sin_grupo_calificable_deja_las_columnas_en_blanco(self):
+        client = ClienteGrupos([
+            grupo(11, "Herramientas del profesor",
+                  [tarea_lti(3, "Validación de módulo", URL_ENCUESTA)], 1)])
+        fila = inv._fila_grupos(inv.leer_estado_grupos(client, aula(7)))
+        self.assertEqual(fila["nombre_tareas"], "")
+        self.assertEqual(fila["nombre_ok"], "")
+        self.assertEqual(fila["calificables"], 0)
+
+
+class TestMenuDeGrupos(unittest.TestCase):
+    def _capturar(self):
+        vistos = []
+        original = inv.recorrer_menu
+        inv.recorrer_menu = lambda enc, ops, **kw: vistos.append((enc, list(ops)))
+        self.addCleanup(setattr, inv, "recorrer_menu", original)
+        return vistos
+
+    def test_las_cuatro_opciones_y_ninguna_pendiente(self):
+        vistos = self._capturar()
+        inv.menu_grupos_de_tareas(None, None)
+        encabezado, opciones = vistos[0]
+        self.assertEqual(encabezado, "📝 Grupos de la página de Tareas")
+        self.assertEqual(len(opciones), 4)
+        self.assertTrue(all(o.accion for o in opciones))
+
+    def test_las_etiquetas_nombran_el_estandar(self):
+        vistos = self._capturar()
+        inv.menu_grupos_de_tareas(None, None)
+        etiquetas = [o.etiqueta for o in vistos[0][1]]
+        self.assertTrue(any("«Tareas»" in e for e in etiquetas))
+        self.assertTrue(any("«Herramientas del profesor» 2º" in e for e in etiquetas))
+        self.assertTrue(any("BORRA" in e for e in etiquetas))
+
+    def test_el_informe_no_escribe_en_canvas(self):
+        # La primera opcion es de solo lectura: ninguna etiqueta la marca.
+        vistos = self._capturar()
+        inv.menu_grupos_de_tareas(None, None)
+        self.assertNotIn("ESCRIBE", vistos[0][1][0].etiqueta)
+
+    def test_el_tronco_nombra_los_informes_sin_el_prefijo_de_lti(self):
+        self.assertEqual(inv.NORMA_GRUPOS.prefijo_archivo, "grupos_de_tareas")
+        self.assertEqual(inv.NORMA_GRUPOS.nombre, "Tareas")
+
+
 class TestDisenoInstruccional(unittest.TestCase):
     def test_los_cuatro_valores_se_reconocen(self):
         for valor in ("Tradicional", "Escenarios", "Unidades", "Secuencial"):
