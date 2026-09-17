@@ -62,6 +62,30 @@ Reutiliza el motor ya probado de 02_ampliacion_actividades.py (presets de
 fechas, lectura de actividades y creación de overrides) importándolo, no
 copiándolo: ese archivo empieza por un dígito, así que se carga con
 importlib.
+
+ESTE NO ES EL PROCESO MASIVO
+----------------------------
+Hay dos ampliaciones de tardíos y son casos distintos, no dos formas de
+hacer lo mismo:
+
+    ESTE SCRIPT          ampliación PUNTUAL. Una lista corta identificada por
+                         ID SIS, con vista previa antes de aplicar e informe
+                         Excel fila por ACTIVIDAD. Se corre a menudo y se
+                         revisa a ojo.
+
+    02_ampliacion_       ampliación MASIVA (opción 5). La base institucional
+    actividades.py       de matrículas tardías, miles de filas, con checkpoint
+                         reanudable y SIN vista previa —analizarlas para
+                         mostrarlas cuesta lo mismo que ejecutarlas—.
+
+La diferencia no es de tamaño sino de lo que cada caso necesita: el masivo
+necesita reanudarse tras un corte; el puntual necesita que alguien vea qué va
+a pasar antes de que pase, y que quede constancia de qué se tocó. Por eso
+viven aparte.
+
+Lo que SÍ comparten es el motor: los overrides, los intentos y la lectura de
+actividades salen de un solo sitio. Ahí es donde una divergencia haría daño,
+y por eso no se copia.
 """
 
 import importlib.util
@@ -70,7 +94,7 @@ import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -616,6 +640,22 @@ def mostrar_vista_previa(objetivos: List[Objetivo], fin: datetime) -> None:
 
 # ── Fase 5: aplicar ──────────────────────────────────────────────────────────
 
+def _fecha_corta(iso: Optional[str]) -> str:
+    """La fecha de Canvas en hora local y legible, o "" si no se puede leer.
+
+    Canvas devuelve UTC y el informe habla en hora de Bogotá, igual que
+    `due_at_local` del motor: mismo -5 y mismo formato, para que las dos
+    columnas de fechas del Excel se puedan comparar a ojo.
+    """
+    if not iso:
+        return ""
+    try:
+        momento = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return str(iso)
+    return (momento.replace(tzinfo=None) - timedelta(hours=5)).strftime("%Y-%m-%d %H:%M")
+
+
 def aplicar(objetivos: List[Objetivo], fin: datetime) -> List[dict]:
     """Amplía la fecha de cada actividad y, si hace falta, concede el intento.
 
@@ -629,8 +669,9 @@ def aplicar(objetivos: List[Objetivo], fin: datetime) -> List[dict]:
     otro dejaría duplicados) y hace PUT sobre él en vez de POST.
     """
     titulo("🚀 APLICANDO AMPLIACIONES")
-    # fecha_inicio=None es como el motor expresa "conservar el inicio": el
-    # override solo mueve vencimiento y cierre.
+    # fecha_inicio=None es como el motor expresa "conservar el inicio": copia
+    # al override la apertura que la actividad ya tiene, en vez de dejarlo sin
+    # fecha de apertura (ver extender_actividad_estudiante).
     fin_iso = fin.isoformat()
     resultados: List[dict] = []
 
@@ -640,10 +681,11 @@ def aplicar(objetivos: List[Objetivo], fin: datetime) -> List[dict]:
         for actividad in objetivo.actividades:
             print(Fore.WHITE + f"    📝 {actividad['name']}")
             vence = actividad.get("due_at_local")
+            apertura = actividad.get("unlock_at_base")
             try:
-                # fecha_inicio=None: la actividad mantiene su fecha de
-                # apertura. Aqui solo se corre el cierre, que es lo que bloquea
-                # al estudiante que se matriculo tarde.
+                # fecha_inicio=None: el estudiante conserva la apertura de la
+                # actividad —el motor la copia al override—. Aqui solo se corre
+                # el cierre, que es lo que bloquea al que se matriculo tarde.
                 ok = motor.extender_actividad_estudiante(
                     objetivo.curso["id"], actividad["id"], objetivo.estudiante["id"],
                     None, fin_iso, actividad["name"], objetivo.estudiante)
@@ -673,7 +715,7 @@ def aplicar(objetivos: List[Objetivo], fin: datetime) -> List[dict]:
                 "Actividad_ID": actividad["id"],
                 "Actividad": actividad["name"],
                 "Vencia_El": vence.strftime("%Y-%m-%d %H:%M") if vence else "",
-                "Apertura": "Sin cambio",
+                "Apertura": _fecha_corta(apertura) if apertura else "Sin fecha",
                 "Nueva_Fecha_Fin": fin.strftime("%Y-%m-%d %H:%M"),
                 "Tenia_Override": "Sí" if actividad.get("tiene_override_personal") else "No",
                 "Intentos_Disponibles_Antes": actividad.get("intentos_disponibles"),

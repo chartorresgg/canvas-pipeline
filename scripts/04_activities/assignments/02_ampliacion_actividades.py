@@ -782,6 +782,11 @@ def obtener_actividades_con_datos_completos(course_id, student_id):
             'due_at_parsed':         due_at_parsed,
             'due_at_local':          due_at_local,
             'unlock_at':             target_unlock_at,
+            # La efectiva (de arriba) es la del override si lo tiene; la base
+            # es la de la actividad. Se separan porque el override que se crea
+            # hereda la BASE, no la efectiva: un override viejo sin apertura
+            # tiene la efectiva en None y heredar de ahí no arreglaría nada.
+            'unlock_at_base':        assignment.get('unlock_at'),
             'lock_at':               target_lock_at,
             'points_possible':       assignment.get('points_possible', 0),
             'submission_types':      assignment.get('submission_types', []),
@@ -805,22 +810,77 @@ def obtener_actividades_con_datos_completos(course_id, student_id):
 
 # ==================== EXTENSIÓN DE ACTIVIDADES ====================
 
+def unlock_base_actividad(course_id, assignment_id):
+    """La unlock_at DE LA ACTIVIDAD, no la efectiva del estudiante.
+
+    Hay que distinguirlas: `obtener_actividades_con_datos_completos` devuelve
+    en 'unlock_at' la fecha que le aplica al estudiante —la de su override si
+    lo tiene—, y justo los estudiantes con un override sin apertura tienen ahí
+    None. Heredar de eso no arreglaría nada; la fecha que se quiere copiar es
+    la base, la que ven los compañeros.
+
+    Se lee de la caché de actividades del curso, que ya está llena en el flujo
+    normal; solo pide la actividad cuando no está. Devuelve None si no se
+    puede saber, y entonces el override se crea sin apertura igual que antes:
+    fallar la ampliación entera por no poder leer una fecha sería peor.
+    """
+    for actividad in _cache_assignments.get(course_id) or []:
+        if actividad.get('id') == assignment_id:
+            return actividad.get('unlock_at')
+    try:
+        datos = client.get(f"courses/{course_id}/assignments/{assignment_id}",
+                           operation=f"Actividad {assignment_id} (curso {course_id})")
+    except CanvasAPIError as e:
+        print(f"   ⚠️  No se pudo leer la apertura de la actividad {assignment_id}: {e}")
+        return None
+    return (datos or {}).get('unlock_at')
+
+
+def _abre_despues_del_cierre(unlock_iso, fecha_fin_iso):
+    """¿La apertura queda DESPUÉS del cierre nuevo?
+
+    Canvas rechaza un override así ("Lock date cannot be before unlock date"),
+    y pasaría al ampliar una actividad que todavía no ha abierto con un cierre
+    anterior a su apertura. Antes no ocurría porque el campo no se mandaba; al
+    mandarlo hay que cubrirlo, o una ampliación que funcionaba pasaría a dar
+    400. En ese caso se omite la apertura y la ampliación sigue adelante.
+
+    La comparación se hace sin zona horaria a propósito: la apertura viene de
+    Canvas en UTC y el cierre se teclea en hora local, así que hay hasta 5
+    horas de desfase. Da igual — esto no afina minutos, detecta una inversión
+    de días.
+    """
+    try:
+        apertura = datetime.fromisoformat(str(unlock_iso).replace('Z', '+00:00'))
+        cierre = datetime.fromisoformat(str(fecha_fin_iso).replace('Z', '+00:00'))
+    except (ValueError, TypeError):
+        return False
+    return apertura.replace(tzinfo=None) > cierre.replace(tzinfo=None)
+
+
 def extender_actividad_estudiante(course_id, assignment_id, student_id, fecha_inicio,
                                    fecha_fin, assignment_name, estudiante_info):
     """Amplía una actividad para UN estudiante, con un override personal.
 
-    `fecha_inicio=None` significa CONSERVAR el inicio: el override solo mueve
-    el vencimiento y el cierre, y la actividad se le sigue abriendo al
-    estudiante cuando se abre para todos. Es lo que necesita la opción 5, donde
-    el estudiante llegó tarde y lo que hay que correr es el cierre — pisarle el
-    unlock_at con la fecha del preset le retrasaría el acceso a una actividad
-    que ya podía ver.
+    `fecha_inicio=None` significa CONSERVAR el inicio: el estudiante debe
+    seguir viendo la actividad desde el mismo día que sus compañeros. Es lo
+    que necesita la opción 5, donde el que llegó tarde necesita más plazo para
+    entregar, no que la actividad se le vuelva a esconder hasta la fecha de la
+    corrida.
 
-    Cuando se conserva el inicio, el campo no se manda en el alta (un override
-    solo afecta a las fechas que trae, así que el estudiante hereda el
-    unlock_at de la actividad) y, al actualizar un override que ya tenía uno,
-    se reenvía TAL CUAL. Reenviarlo no depende de cómo trate Canvas a un campo
-    ausente en un PUT, que es justo lo que no conviene suponer aquí."""
+    CONSERVAR EL INICIO ES MANDARLO, NO OMITIRLO. Antes el campo se dejaba
+    fuera del alta, suponiendo que un override solo pisa las fechas que trae y
+    que el estudiante heredaría el unlock_at de la actividad. No es así: el
+    override se queda SIN fecha de apertura y esa es la que vale para él. Por
+    eso ahora, cuando no se pasa una fecha, se resuelve la que corresponde y
+    se manda explícita:
+
+        1. la del override que ya tuviera (no se le pisa una decisión previa),
+        2. si no, la unlock_at BASE de la actividad — la misma que ven los
+           demás, que es lo que "conservar el inicio" siempre quiso decir.
+
+    Solo se omite cuando no hay ninguna de las dos, o cuando la apertura cae
+    después del cierre nuevo (ver `_abre_despues_del_cierre`)."""
     try:
         override_existente = obtener_override_del_estudiante(course_id, assignment_id, student_id)
     except CanvasAPIError as e:
@@ -837,8 +897,11 @@ def extender_actividad_estudiante(course_id, assignment_id, student_id, fecha_in
     }
     if fecha_inicio is not None:
         override["unlock_at"] = fecha_inicio
-    elif override_existente and override_existente.get("unlock_at"):
-        override["unlock_at"] = override_existente["unlock_at"]
+    else:
+        apertura = ((override_existente or {}).get("unlock_at")
+                    or unlock_base_actividad(course_id, assignment_id))
+        if apertura and not _abre_despues_del_cierre(apertura, fecha_fin):
+            override["unlock_at"] = apertura
 
     payload = {"assignment_override": override}
     if override_existente:
@@ -863,10 +926,10 @@ def extender_actividad_estudiante(course_id, assignment_id, student_id, fecha_in
             "estudiante_nombre":    estudiante_info['name'],
             "actividad_id":         assignment_id,
             "actividad_nombre":     assignment_name,
-            # Lo que quedó de verdad en el override, no lo que se pidió: con
-            # el inicio conservado el informe debe decirlo, y no repetir una
-            # fecha que nunca se aplicó.
-            "fecha_inicio":         override.get("unlock_at", "(conservada)"),
+            # Lo que quedó de verdad en el override, no lo que se pidió.
+            # "(sin apertura)" solo sale cuando no había ninguna que heredar o
+            # cuando abría después del cierre nuevo.
+            "fecha_inicio":         override.get("unlock_at", "(sin apertura)"),
             "fecha_fin":            fecha_fin,
             "fecha_procesado":      datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "accion":               f"extension_fechas_{accion}",
@@ -1007,6 +1070,68 @@ def solicitar_fechas_extension(fechas_curso=None):
     return fecha_inicio, fecha_fin, False
 
 
+def solicitar_cierre_y_apertura(etiqueta_alcance):
+    """Fechas de la opción 5: el cierre siempre, la apertura solo si se pide.
+
+    Devuelve (fecha_inicio | None, fecha_fin | None). `fecha_inicio=None` NO
+    significa "sin apertura": significa que cada estudiante conserva la de su
+    actividad, que es lo que hace `extender_actividad_estudiante` — le copia
+    al override el unlock_at que la actividad ya tiene.
+
+    Que la apertura sea opcional y que por defecto no se toque es lo que pide
+    el caso: al estudiante de matrícula tardía hay que darle más plazo para
+    entregar, no volver a esconderle una actividad que ya veía. Fijar una
+    fecha aquí la mueve PARA TODOS los de la corrida, así que se pregunta
+    aparte y con la consecuencia escrita delante.
+    """
+    print("\n" + "═" * 62)
+    print("  📅 FECHA DE CIERRE")
+    print(f"     {etiqueta_alcance}")
+    print("═" * 62)
+    fecha_inicio_preset, fecha_fin, _ = solicitar_fechas_extension(None)
+    if not fecha_fin:
+        return None, None
+
+    print("\n" + "═" * 62)
+    print("  🟢 FECHA DE INICIO (apertura)")
+    print("═" * 62)
+    print("  1. Conservar la de cada actividad  (recomendado)")
+    print("       Cada estudiante sigue viendo la actividad desde el mismo")
+    print("       día que sus compañeros. Es lo que necesita una ampliación.")
+    print("  2. Fijar una fecha de inicio para todos")
+    print("       ⚠️  Mueve la apertura: una fecha futura le ESCONDE la")
+    print("       actividad a quien ya la tenía visible.")
+
+    if (input("\nSeleccione (1/2) [1]: ").strip() or "1") != "2":
+        print("\n  🟢 Inicio: el de cada actividad (sin cambios)")
+        return None, fecha_fin
+
+    # El inicio del preset sirve de sugerencia: es el que el operador acaba de
+    # ver en la tabla de arriba, así que ENTER lo acepta sin volver a teclearlo.
+    sugerencia = fecha_inicio_preset.strftime("%d/%m/%Y") if fecha_inicio_preset else ""
+    etiqueta = f" [{sugerencia}]" if sugerencia else ""
+    while True:
+        texto = input(f"\n  Fecha de inicio (DD/MM/YYYY){etiqueta}: ").strip()
+        if not texto and fecha_inicio_preset:
+            fecha_inicio = fecha_inicio_preset
+        else:
+            try:
+                fecha_inicio = datetime.strptime(texto, "%d/%m/%Y").replace(
+                    hour=0, minute=0, second=0)
+            except ValueError:
+                print("  ❌ Use DD/MM/YYYY")
+                continue
+        # Canvas rechaza el override entero si la apertura cae tras el cierre.
+        if fecha_inicio > fecha_fin:
+            print(f"  ❌ La apertura ({fecha_inicio.strftime('%d/%m/%Y')}) es posterior "
+                  f"al cierre ({fecha_fin.strftime('%d/%m/%Y %H:%M')}). "
+                  "Canvas rechazaría la ampliación.")
+            continue
+        print(f"\n  🟢 Inicio: {fecha_inicio.strftime('%d/%m/%Y %H:%M')}  "
+              "(se aplica a TODOS los de la corrida)")
+        return fecha_inicio, fecha_fin
+
+
 # ==================== ESTUDIANTE / CURSOS ====================
 
 def obtener_estudiante_por_sis_id(sis_user_id):
@@ -1109,6 +1234,13 @@ def leer_csv_estudiantes_tardios(ruta_csv):
 def flujo_ampliacion_estudiantes_tardios():
     """
     [Opción 5] Ampliación de estudiantes tardíos.
+
+    ES EL PROCESO MASIVO. Para una ampliación PUNTUAL —una lista corta por ID
+    SIS, con vista previa e informe por actividad— está
+    04_activities/ampliacion_tardios/00_ampliacion_por_sis.py, que importa
+    este mismo motor. Son casos distintos: el masivo necesita reanudarse tras
+    un corte, el puntual necesita que alguien vea qué va a pasar antes de que
+    pase.
 
     Acepta dos fuentes, ambas en la carpeta del script:
 
@@ -1215,21 +1347,21 @@ def flujo_ampliacion_estudiantes_tardios():
         umbral_local = UMBRAL_DIAS_PROXIMAS
 
     # ── Fechas de extensión — se piden una sola vez ────────────────────────
-    print(f"\n{'═'*62}")
-    print("  📅 FECHA DE CIERRE")
-    print("     Aplica a todos los estudiantes del CSV. El inicio de cada")
-    print("     actividad NO se toca: solo se corre el cierre.")
-    print(f"{'═'*62}")
-    fecha_inicio, fecha_fin, _ = solicitar_fechas_extension(None)
-    if not fecha_inicio or not fecha_fin:
+    fecha_inicio, fecha_fin = solicitar_cierre_y_apertura(
+        "Aplica a todos los estudiantes del CSV.")
+    if not fecha_fin:
         print("❌ No se pudieron establecer las fechas.")
         return
 
-    # Del preset solo se usa el fin: el inicio se conserva actividad por
-    # actividad, así que ni se convierte ni se muestra como si se aplicara.
+    # fecha_inicio es None salvo que se haya pedido mover la apertura. Con
+    # None, `extender_actividad_estudiante` le copia a cada override el
+    # unlock_at de su propia actividad.
+    fecha_inicio_iso = fecha_inicio.isoformat() if fecha_inicio else None
+    apertura_str = (fecha_inicio.strftime("%d/%m/%Y %H:%M") if fecha_inicio
+                    else "el de cada actividad")
     fecha_fin_iso = fecha_fin.isoformat()
     fecha_fin_str = fecha_fin.strftime("%d/%m/%Y %H:%M")
-    print(f"\n✅ 🔴 Nuevo cierre: {fecha_fin_str}   |   🟢 Inicio: sin cambios")
+    print(f"\n✅ 🔴 Nuevo cierre: {fecha_fin_str}   |   🟢 Inicio: {apertura_str}")
 
     # Límite de elegibilidad: fin del día N días hacia adelante
     ahora  = datetime.now()
@@ -1342,7 +1474,7 @@ def flujo_ampliacion_estudiantes_tardios():
 
     print(f"\n{'═'*62}")
     print("  📋 VISTA PREVIA DE AMPLIACIONES")
-    print(f"  📅 Nuevo cierre: {fecha_fin_str}  (el inicio se conserva)")
+    print(f"  📅 Nuevo cierre: {fecha_fin_str}   |   🟢 Inicio: {apertura_str}")
     print(f"  ⚙️  Umbral aplicado: ≤{umbral_local} día(s)")
     print(f"{'═'*62}")
 
@@ -1405,11 +1537,12 @@ def flujo_ampliacion_estudiantes_tardios():
                     act_fail += 1
                     continue
 
-                # fecha_inicio=None: la opción 5 solo corre el cierre. El
-                # estudiante llegó tarde al aula, no hay que reabrirle nada.
+                # fecha_inicio_iso va en None salvo que se pidiera mover la
+                # apertura: el estudiante llegó tarde al aula, lo normal es que
+                # no haya que reabrirle nada.
                 if extender_actividad_estudiante(
                         curso_id, act['id'], est['id'],
-                        None, fecha_fin_iso,
+                        fecha_inicio_iso, fecha_fin_iso,
                         act['name'], est):
                     act_ok += 1
                 else:
@@ -1429,7 +1562,7 @@ def flujo_ampliacion_estudiantes_tardios():
     print(f"\n{'═'*62}")
     print("  📊 RESULTADO FINAL — AMPLIACIÓN DE ESTUDIANTES TARDÍOS")
     print(f"{'═'*62}")
-    print(f"  📅 Nuevo cierre: {fecha_fin_str}  (el inicio se conserva)")
+    print(f"  📅 Nuevo cierre: {fecha_fin_str}   |   🟢 Inicio: {apertura_str}")
     print(f"  ⚙️  Umbral: ≤{umbral_local} día(s)\n")
     for r in resumen_final:
         estado_icon = "✅" if r['act_fail'] == 0 else ("⚠️ " if r['act_ok'] > 0 else "❌")
@@ -2230,7 +2363,7 @@ def _esta_matriculado(course_id, student_id):
 
 
 def _procesar_par_tardio(registro, estudiante, curso, fecha_fin_iso,
-                         limite, politica_intentos):
+                         limite, politica_intentos, fecha_inicio_iso=None):
     """Amplía las actividades quiz vencidas de un par (estudiante, curso).
 
     Devuelve el dict que va al reporte. No propaga errores de Canvas: una
@@ -2309,11 +2442,11 @@ def _procesar_par_tardio(registro, estudiante, curso, fecha_fin_iso,
                     continue
 
         try:
-            # fecha_inicio=None: solo se corre el cierre; el inicio de cada
-            # actividad se conserva tal como está.
+            # fecha_inicio_iso va en None salvo que se pidiera mover la
+            # apertura; con None cada override conserva la de su actividad.
             exito = extender_actividad_estudiante(
                 curso["id"], actividad["id"], estudiante["id"],
-                None, fecha_fin_iso, actividad["name"], estudiante)
+                fecha_inicio_iso, fecha_fin_iso, actividad["name"], estudiante)
         except CanvasAPIError as e:
             print(f"       ❌ {actividad['name']}: {e}")
             exito = False
@@ -2441,18 +2574,17 @@ def flujo_tardios_desde_excel(ruta):
         seleccionados = seleccionados[:int(tope)]
 
     # ── Fechas de la ampliación ────────────────────────────────────────────
-    print(f"\n{'═'*62}")
-    print("  📅 FECHA DE CIERRE")
-    print(f"     Se aplica a las {len(seleccionados)} matrícula(s) de la corrida.")
-    print("     El inicio de cada actividad NO se toca: solo se corre el cierre.")
-    print(f"{'═'*62}")
-    fecha_inicio, fecha_fin, _ = solicitar_fechas_extension(None)
-    if not fecha_inicio or not fecha_fin:
+    fecha_inicio, fecha_fin = solicitar_cierre_y_apertura(
+        f"Se aplica a las {len(seleccionados)} matrícula(s) de la corrida.")
+    if not fecha_fin:
         print("❌ Sin fechas: operación cancelada.")
         return
 
-    # Del preset solo se usa el fin: el inicio se conserva actividad por
-    # actividad, así que ni se convierte ni se muestra como si se aplicara.
+    # fecha_inicio es None salvo que se haya pedido mover la apertura; con
+    # None cada override conserva la de su propia actividad.
+    fecha_inicio_iso = fecha_inicio.isoformat() if fecha_inicio else None
+    apertura_str = (fecha_inicio.strftime("%d/%m/%Y %H:%M") if fecha_inicio
+                    else "el de cada actividad")
     fecha_fin_iso = fecha_fin.isoformat()
 
     politica_intentos = _pedir_politica_intentos()
@@ -2468,7 +2600,7 @@ def flujo_tardios_desde_excel(ruta):
 
     print(f"\n{'═'*62}")
     print(f"  🔴 Nuevo cierre: {fecha_fin.strftime('%d/%m/%Y %H:%M')}"
-          f"   |   🟢 Inicio: sin cambios")
+          f"   |   🟢 Inicio: {apertura_str}")
     print(f"  📚 Períodos: {', '.join(sorted(periodos))}")
     print(f"  🔴 Criterio: quizzes vencidos al {limite.strftime('%d/%m/%Y %H:%M')}")
     print(f"  🎯 Sin intentos: {ETIQUETA_INTENTOS[politica_intentos]}")
@@ -2524,8 +2656,8 @@ def flujo_tardios_desde_excel(ruta):
                 print(f"      👤 {estudiante['name']}")
                 print(f"      📘 {curso.get('name', curso['id'])}")
                 resultado = _procesar_par_tardio(
-                    registro, estudiante, curso,
-                    fecha_fin_iso, limite, politica_intentos)
+                    registro, estudiante, curso, fecha_fin_iso, limite,
+                    politica_intentos, fecha_inicio_iso)
                 print(f"      → {resultado['estado']}: {resultado['ampliadas']} "
                       f"ampliada(s) de {resultado['vencidas']} vencida(s)")
 

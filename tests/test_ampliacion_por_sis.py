@@ -325,26 +325,43 @@ class TestConservarInicio(unittest.TestCase):
 
     El estudiante de matrícula tardía necesita más plazo para entregar, no que
     la actividad se le vuelva a abrir hoy: mandar unlock_at con la fecha de la
-    corrida le ocultaría una actividad que ya tenía visible."""
+    corrida le ocultaría una actividad que ya tenía visible. Conservarla es
+    copiarle la apertura de la actividad, cosa que resuelve el motor cuando se
+    le pasa fecha_inicio=None."""
 
-    def test_el_script_pide_conservar_la_apertura(self):
+    def _aplicar(self, act):
         objetivo = aps.Objetivo(
             fila=aps.Fila("DRE-51391-202680-K1-10639", "146451", "202680-K1",
                           TERM_K1, "202680-K1"),
             estudiante={"id": 555, "name": "Alguien"},
             curso={"id": 101, "name": "Curso"})
-        objetivo.actividades = [actividad(7)]
+        objetivo.actividades = [act]
 
         with mock.patch.object(aps, "motor") as motor:
             motor.extender_actividad_estudiante.return_value = True
             motor.sin_intentos = aps.sin_intentos
-            aps.aplicar([objetivo], AHORA)
+            filas = aps.aplicar([objetivo], AHORA)
+        self.llamada = motor.extender_actividad_estudiante.call_args
+        return filas
 
-        args, _ = motor.extender_actividad_estudiante.call_args
-        # fecha_inicio (4o posicional) va en None: conservar la apertura.
+    def test_el_script_pide_conservar_la_apertura(self):
+        self._aplicar(actividad(7))
+        args, _ = self.llamada
+        # fecha_inicio (4o posicional) va en None: es como el motor expresa
+        # "copiale al override la apertura que la actividad ya tiene".
         self.assertIsNone(
             args[3],
             "con una fecha de inicio el override reescribe la fecha de apertura")
+
+    def test_el_informe_dice_que_apertura_quedo(self):
+        """"Sin cambio" no decía nada: hay que poder ver la fecha aplicada."""
+        act = dict(actividad(7), unlock_at_base="2026-08-20T05:00:00Z")
+        filas = self._aplicar(act)
+        self.assertEqual(filas[0]["Apertura"], "2026-08-20 00:00")
+
+    def test_una_actividad_sin_apertura_se_reporta_como_tal(self):
+        filas = self._aplicar(dict(actividad(7), unlock_at_base=None))
+        self.assertEqual(filas[0]["Apertura"], "Sin fecha")
 
 
 class TestSolicitarFechaCierre(unittest.TestCase):

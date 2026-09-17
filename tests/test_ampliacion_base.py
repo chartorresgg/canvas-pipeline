@@ -289,13 +289,70 @@ class TestResolverFila(unittest.TestCase):
         self.assertEqual(len(llamadas), 1)
 
 
+class TestSolicitarCierreYApertura(unittest.TestCase):
+    """La apertura es OPCIONAL y por defecto no se toca.
+
+    Es la diferencia entre darle mas plazo al estudiante tardio y volver a
+    esconderle una actividad que ya veia, asi que el default tiene que ser
+    conservar y la alternativa tiene que costar teclear algo."""
+
+    INICIO = datetime(2026, 9, 1, 0, 0)
+    FIN = datetime(2026, 9, 30, 23, 55)
+
+    def _pedir(self, *respuestas, preset=(INICIO, FIN)):
+        contestadas = iter(respuestas)
+        with mock.patch.object(amp, "solicitar_fechas_extension",
+                               return_value=(preset[0], preset[1], False)), \
+             mock.patch("builtins.input", lambda *a: next(contestadas)):
+            return amp.solicitar_cierre_y_apertura("alcance")
+
+    def test_por_defecto_se_conserva_la_apertura(self):
+        """ENTER: fecha_inicio None, que es como el motor expresa
+        'copiale al override la apertura de su actividad'."""
+        inicio, fin = self._pedir("")
+        self.assertIsNone(inicio)
+        self.assertEqual(fin, self.FIN)
+
+    def test_elegir_1_tambien_conserva(self):
+        inicio, _ = self._pedir("1")
+        self.assertIsNone(inicio)
+
+    def test_se_puede_fijar_una_apertura_para_todos(self):
+        inicio, fin = self._pedir("2", "10/09/2026")
+        self.assertEqual(inicio, datetime(2026, 9, 10, 0, 0))
+        self.assertEqual(fin, self.FIN)
+
+    def test_enter_acepta_la_sugerencia_del_preset(self):
+        """El inicio del preset ya se vio en la tabla: no hay que retecearlo."""
+        inicio, _ = self._pedir("2", "")
+        self.assertEqual(inicio, self.INICIO)
+
+    def test_una_apertura_posterior_al_cierre_se_rechaza_y_se_vuelve_a_pedir(self):
+        """Canvas rechazaria el override entero con 'Lock date cannot be
+        before unlock date'. Mejor atajarlo antes de la corrida."""
+        inicio, _ = self._pedir("2", "15/12/2026", "10/09/2026")
+        self.assertEqual(inicio, datetime(2026, 9, 10, 0, 0))
+
+    def test_una_fecha_mal_escrita_se_vuelve_a_pedir(self):
+        inicio, _ = self._pedir("2", "10-09-2026", "10/09/2026")
+        self.assertEqual(inicio, datetime(2026, 9, 10, 0, 0))
+
+    def test_cancelar_el_cierre_cancela_todo(self):
+        inicio, fin = self._pedir(preset=(None, None))
+        self.assertIsNone(inicio)
+        self.assertIsNone(fin)
+
+
 class TestConservarInicioEnElOverride(unittest.TestCase):
-    """El override manda unlock_at solo cuando se quiere mover la apertura.
+    """Conservar el inicio es MANDARLO, no omitirlo.
 
-    Es un solo campo, pero decide si al estudiante se le da mas plazo o se le
-    vuelve a esconder la actividad hasta la fecha de la corrida."""
+    Omitir unlock_at dejaba al override sin fecha de apertura, y esa es la que
+    vale para el estudiante: no hereda la de la actividad. Es un solo campo,
+    pero decide si al estudiante se le da mas plazo conservando su apertura, o
+    se le deja la actividad sin fecha de inicio."""
 
-    def _payload(self, fecha_inicio="2026-09-01T00:00:00", override_existente=None):
+    def _payload(self, fecha_inicio="2026-09-01T00:00:00", override_existente=None,
+                 unlock_base="2026-08-20T05:00:00Z", fecha_fin="2026-09-30T23:55:00"):
         capturado = {}
 
         class Respuesta:
@@ -307,32 +364,76 @@ class TestConservarInicioEnElOverride(unittest.TestCase):
             return Respuesta()
 
         with mock.patch.object(amp, "obtener_override_del_estudiante",
-                               return_value=override_existente),              mock.patch.object(amp.client, "request", side_effect=request):
+                               return_value=override_existente),              mock.patch.object(amp, "unlock_base_actividad",
+                               return_value=unlock_base),              mock.patch.object(amp.client, "request", side_effect=request):
             amp.extender_actividad_estudiante(
-                1, 2, 3, fecha_inicio, "2026-09-30T23:55:00",
+                1, 2, 3, fecha_inicio, fecha_fin,
                 "Quiz", {"name": "Estudiante"})
         return capturado["payload"]["assignment_override"]
 
-    def test_con_inicio_none_no_se_manda_unlock_at(self):
-        """Un override solo afecta a las fechas que trae: sin unlock_at, la
-        apertura la sigue heredando de la actividad."""
+    def test_con_inicio_none_se_copia_la_apertura_de_la_actividad(self):
+        """Lo que "conservar el inicio" siempre quiso decir: el estudiante ve
+        la actividad desde el mismo dia que sus companeros."""
         override = self._payload(fecha_inicio=None)
-        self.assertNotIn("unlock_at", override)
+        self.assertEqual(override["unlock_at"], "2026-08-20T05:00:00Z")
         self.assertEqual(override["due_at"], "2026-09-30T23:55:00")
         self.assertEqual(override["lock_at"], "2026-09-30T23:55:00")
 
-    def test_con_inicio_none_se_reenvia_el_unlock_at_ya_existente(self):
-        """Al actualizar, omitir el campo dejaria la apertura a merced de como
-        trate Canvas un ausente en un PUT. Se reenvia tal cual."""
+    def test_el_override_que_ya_tenia_apertura_manda_sobre_la_de_la_actividad(self):
+        """Una apertura propia es una decision previa: no se le pisa."""
         override = self._payload(
             fecha_inicio=None,
             override_existente={"id": 42, "unlock_at": "2026-08-15T00:00:00Z"})
         self.assertEqual(override["unlock_at"], "2026-08-15T00:00:00Z")
 
+    def test_un_override_viejo_sin_apertura_se_repara_con_la_de_la_actividad(self):
+        """Los overrides creados antes de esto quedaron sin unlock_at.
+        Volver a pasar la ampliacion tiene que arreglarlos."""
+        override = self._payload(
+            fecha_inicio=None, override_existente={"id": 42, "unlock_at": None})
+        self.assertEqual(override["unlock_at"], "2026-08-20T05:00:00Z")
+
+    def test_sin_apertura_que_heredar_no_se_manda_el_campo(self):
+        """Una actividad sin unlock_at no tiene nada que copiar."""
+        override = self._payload(fecha_inicio=None, unlock_base=None)
+        self.assertNotIn("unlock_at", override)
+
+    def test_no_se_manda_una_apertura_posterior_al_cierre(self):
+        """Canvas rechaza el override entero con 'Lock date cannot be before
+        unlock date': mejor ampliar sin apertura que no ampliar."""
+        override = self._payload(fecha_inicio=None,
+                                 unlock_base="2026-12-01T05:00:00Z")
+        self.assertNotIn("unlock_at", override)
+        self.assertEqual(override["due_at"], "2026-09-30T23:55:00")
+
     def test_por_defecto_se_sigue_mandando_unlock_at(self):
         """Las opciones 4, 5 y 6 comparten esta funcion: el default no cambia."""
         override = self._payload()
         self.assertEqual(override["unlock_at"], "2026-09-01T00:00:00")
+
+
+class TestUnlockBaseActividad(unittest.TestCase):
+    """La apertura que se copia es la BASE, no la efectiva del estudiante."""
+
+    def setUp(self):
+        amp._cache_assignments.clear()
+        self.addCleanup(amp._cache_assignments.clear)
+
+    def test_se_lee_de_la_cache_sin_pedirsela_a_canvas(self):
+        amp._cache_assignments[9] = [{"id": 7, "unlock_at": "2026-08-20T05:00:00Z"}]
+        with mock.patch.object(amp.client, "get") as get:
+            self.assertEqual(amp.unlock_base_actividad(9, 7), "2026-08-20T05:00:00Z")
+        get.assert_not_called()
+
+    def test_si_no_esta_en_cache_se_pide(self):
+        with mock.patch.object(amp.client, "get",
+                               return_value={"unlock_at": "2026-08-20T05:00:00Z"}):
+            self.assertEqual(amp.unlock_base_actividad(9, 7), "2026-08-20T05:00:00Z")
+
+    def test_un_fallo_al_leerla_no_tumba_la_ampliacion(self):
+        with mock.patch.object(amp.client, "get",
+                               side_effect=amp.CanvasAPIError("500")):
+            self.assertIsNone(amp.unlock_base_actividad(9, 7))
 
 
 class TestCacheDeAssignments(unittest.TestCase):
