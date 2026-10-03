@@ -348,7 +348,7 @@ Descarga el informe `provisioning_csv` de Canvas (users, courses, enrollments, t
 
 | | |
 |---|---|
-| **Entrada** | `--term <id>` (repetible). Con `--solo-cargar` reutiliza la última descarga sin volver a pedirla |
+| **Entrada** | `--term <id>` (repetible; sin él, toda la cuenta). Con `--solo-cargar` recarga la descarga más reciente sin volver a pedirla, o las que se indiquen con `--carpeta` |
 | **Salida** | CSV crudos en `data/warehouse/raw/<term>_<fecha>/` y la base `data/warehouse/canvas.duckdb` |
 | **Cuota** | Cada informe cuesta unos 7 puntos de cuota de la API |
 | **Cuidado** | La base contiene datos personales de toda la institución; está en `.gitignore` y no debe salir del equipo |

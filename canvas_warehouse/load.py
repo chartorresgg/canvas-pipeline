@@ -8,8 +8,9 @@ dato crudo siempre queda disponible para auditar de dónde salió una cifra.
 """
 
 import csv
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 import duckdb
 
@@ -113,6 +114,35 @@ def cargar_directorio(con: duckdb.DuckDBPyConnection,
         resumen[tabla] = cargar_csv(con, csv_path, tabla, reemplazar=primero)
 
     return resumen
+
+
+def tablas_destino(archivos: Iterable[Path]) -> set[str]:
+    """Tablas raw_* que producirá cargar estos archivos, sin tocar la base.
+
+    Sirve para validar ANTES de cargar: si falta una tabla que las vistas
+    necesitan, hay que enterarse antes de reemplazar nada.
+    """
+    return {nombre_tabla(a) for a in archivos if a.suffix.lower() == ".csv"}
+
+
+@contextmanager
+def transaccion(con: duckdb.DuckDBPyConnection) -> Iterator[duckdb.DuckDBPyConnection]:
+    """Todo lo de dentro se aplica entero o no se aplica.
+
+    Una carga reemplaza varias tablas y después recrea las vistas. Si algo
+    falla a mitad (un CSV malformado, una vista que no compila), sin
+    transacción la base queda con unas tablas nuevas y otras viejas: un estado
+    que no corresponde a ninguna descarga. DuckDB revierte también el DDL
+    (CREATE OR REPLACE TABLE/VIEW), así que con ROLLBACK la base queda
+    exactamente como estaba.
+    """
+    con.execute("BEGIN TRANSACTION")
+    try:
+        yield con
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    con.execute("COMMIT")
 
 
 def tablas_existentes(con: duckdb.DuckDBPyConnection) -> set[str]:

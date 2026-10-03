@@ -28,12 +28,12 @@ from canvas_toolkit.io_utils import find_project_root
 from canvas_toolkit.logging_setup import get_logger
 
 from . import SQL_DIR
-from .load import aplicar_vistas, cargar_csv, conectar, ruta_warehouse
+from .load import aplicar_vistas, cargar_csv, conectar, ruta_warehouse, transaccion
 
 logger = get_logger("sistema_evaluacion")
 
 # Archivo -> tabla cruda. El nombre de la tabla no se deriva del archivo (como
-# hace loader.nombre_tabla para el provisioning) porque estos CSV ya se llaman
+# hace load.nombre_tabla para el provisioning) porque estos CSV ya se llaman
 # como la vista que producen: dejar que `dim_plan_evaluacion.csv` creara la
 # tabla `raw_dim_plan_evaluacion` mezclaría dos capas en un mismo nombre.
 CATALOGO = {
@@ -62,11 +62,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     con = conectar(db_path)
     try:
         resumen = {}
-        for archivo, tabla in CATALOGO.items():
-            resumen[tabla] = cargar_csv(con, origen / archivo, tabla)
+        # Las cinco tablas y sus vistas se aplican enteras o no se aplican:
+        # un CSV malformado a mitad no debe dejar un catálogo mezclado.
+        with transaccion(con):
+            for archivo, tabla in CATALOGO.items():
+                resumen[tabla] = cargar_csv(con, origen / archivo, tabla)
 
-        aplicar_vistas(con, SQL_DIR / "sistema_evaluacion.sql",
-                       requeridas=list(CATALOGO.values()))
+            aplicar_vistas(con, SQL_DIR / "sistema_evaluacion.sql",
+                           requeridas=list(CATALOGO.values()))
 
         print("\n=== CATÁLOGO DEL SISTEMA DE EVALUACIÓN ===")
         print(f"Base de datos: {db_path}\n")

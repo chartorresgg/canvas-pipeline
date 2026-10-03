@@ -44,12 +44,26 @@ python -m canvas_warehouse provisioning --term 1328
 # Toda la cuenta (sin --term)
 python -m canvas_warehouse provisioning
 
-# Recargar desde los CSV ya descargados, sin llamar a Canvas
+# Recargar desde la descarga más reciente, sin llamar a Canvas
 python -m canvas_warehouse provisioning --solo-cargar
+
+# Recargar descargas concretas (varios períodos a la vez)
+python -m canvas_warehouse provisioning --solo-cargar --carpeta term_1328_20260818_095235
 ```
 
 `--solo-cargar` es el modo para iterar sobre `views.sql`: recarga en segundos y
-sin gastar cuota. Ver los problemas conocidos antes de usarlo.
+sin gastar cuota. Sin `--carpeta` toma la descarga más reciente según la fecha
+que lleva su nombre.
+
+**La carga es todo o nada.** Antes de abrir la base se comprueba que estén
+todas las tablas que las vistas necesitan; si falta una, no se carga nada. Y
+la carga entera (tablas y vistas) corre en una transacción: si algo falla a
+mitad, se revierte y la base queda como estaba.
+
+**Varios períodos juntos.** Canvas entrega usuarios, períodos, cuentas y
+administradores completos en cada descarga, aunque se pida un período. Al
+cargar varias descargas, esas tablas se toman de la más reciente y solo se
+suman cursos, secciones y matrículas; así nadie aparece repetido.
 
 **Costo:** unos 7 puntos de cuota por informe. **Tiempo:** Canvas genera el
 informe de forma asíncrona; el período 1328 tardó unos 18 minutos. El
@@ -113,8 +127,11 @@ Consultas de ejemplo en [modelo-de-datos.md](modelo-de-datos.md#consultas-de-eje
 | Problema | Efecto | Qué hacer |
 |---|---|---|
 | La carga se hizo antes de corregir el filtro de roles | Solo hay estudiantes: `rpt_carga_docente` y `rpt_cursos_sin_docente` salen vacías | Volver a extraer el período |
-| `--solo-cargar` elige la carpeta por **nombre**, no por fecha | Hoy tomaría `term_1331`, que está vacía, y reemplazaría `raw_courses` por una tabla vacía | No usarlo hasta corregirlo |
-| Usuarios, períodos y cuentas llegan **completos** en cada descarga, sin importar el período | Cargar varios períodos a la vez (`--term A --term B`) duplica usuarios, y cada matrícula se cuenta dos veces en los informes | Extraer un solo período o la cuenta completa |
+
+Corregidos el 3 de octubre de 2026, con pruebas en
+`tests/test_warehouse_provisioning.py`: `--solo-cargar` elegía la carpeta por
+nombre y no por fecha; cargar varios períodos duplicaba usuarios y
+matrículas; y una descarga incompleta reemplazaba tablas antes de fallar.
 
 ---
 
