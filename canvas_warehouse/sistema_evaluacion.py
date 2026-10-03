@@ -1,8 +1,7 @@
-#!/usr/bin/env python3
 """
 Carga el catálogo del Sistema de Evaluación al warehouse.
 
-A diferencia de `00_extraer_provisioning.py`, este script no habla con Canvas:
+A diferencia del provisioning (`provisioning.py`), esta carga no habla con Canvas:
 los CSV de `data/00_sistema_evaluacion/` son la transcripción de los tres PDF
 oficiales de lineamiento, mantenidos a mano y versionados en git. Son el
 "debe ser" contra el que más adelante se compararán los cursos reales.
@@ -20,26 +19,21 @@ carga en silencio es peor que uno que no se carga: la primera validación
 contra Canvas arrastraría el error sin que nadie lo note.
 
 Uso:
-    python scripts/07_warehouse/01_cargar_sistema_evaluacion.py
+    python -m canvas_warehouse sistema-evaluacion
 """
 
-import sys
-from pathlib import Path
+from typing import Optional, Sequence
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from canvas_toolkit.io_utils import find_project_root
+from canvas_toolkit.logging_setup import get_logger
 
-from canvas_toolkit.logging_setup import get_logger          # noqa: E402
-from canvas_toolkit.warehouse.loader import (                # noqa: E402
-    aplicar_vistas,
-    cargar_csv,
-    conectar,
-    ruta_warehouse,
-)
+from . import SQL_DIR
+from .load import aplicar_vistas, cargar_csv, conectar, ruta_warehouse, transaccion
 
 logger = get_logger("sistema_evaluacion")
 
 # Archivo -> tabla cruda. El nombre de la tabla no se deriva del archivo (como
-# hace loader.nombre_tabla para el provisioning) porque estos CSV ya se llaman
+# hace load.nombre_tabla para el provisioning) porque estos CSV ya se llaman
 # como la vista que producen: dejar que `dim_plan_evaluacion.csv` creara la
 # tabla `raw_dim_plan_evaluacion` mezclaría dos capas en un mismo nombre.
 CATALOGO = {
@@ -51,8 +45,10 @@ CATALOGO = {
 }
 
 
-def main() -> int:
-    root = Path(__file__).resolve().parents[2]
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    # Sin opciones propias; se acepta argv para que el despachador de
+    # `python -m canvas_warehouse` llame igual a todos los subcomandos.
+    root = find_project_root()
     origen = root / "data" / "00_sistema_evaluacion"
 
     faltantes = [n for n in CATALOGO if not (origen / n).exists()]
@@ -66,11 +62,14 @@ def main() -> int:
     con = conectar(db_path)
     try:
         resumen = {}
-        for archivo, tabla in CATALOGO.items():
-            resumen[tabla] = cargar_csv(con, origen / archivo, tabla)
+        # Las cinco tablas y sus vistas se aplican enteras o no se aplican:
+        # un CSV malformado a mitad no debe dejar un catálogo mezclado.
+        with transaccion(con):
+            for archivo, tabla in CATALOGO.items():
+                resumen[tabla] = cargar_csv(con, origen / archivo, tabla)
 
-        aplicar_vistas(con, Path(__file__).parent / "sistema_evaluacion.sql",
-                       requeridas=list(CATALOGO.values()))
+            aplicar_vistas(con, SQL_DIR / "sistema_evaluacion.sql",
+                           requeridas=list(CATALOGO.values()))
 
         print("\n=== CATÁLOGO DEL SISTEMA DE EVALUACIÓN ===")
         print(f"Base de datos: {db_path}\n")
@@ -109,6 +108,3 @@ def main() -> int:
     finally:
         con.close()
 
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -40,6 +40,12 @@ class TestScriptsCompilan(unittest.TestCase):
         for archivo in sorted((RAIZ / "canvas_toolkit").glob("*.py")):
             py_compile.compile(str(archivo), doraise=True)
 
+    def test_canvas_warehouse_compila(self):
+        archivos = sorted((RAIZ / "canvas_warehouse").glob("*.py"))
+        self.assertTrue(archivos, "no se encontró el paquete canvas_warehouse")
+        for archivo in archivos:
+            py_compile.compile(str(archivo), doraise=True)
+
     def test_las_rutas_de_script_de_los_tests_existen(self):
         """Ningún test debe apuntar a un script que ya no está.
 
@@ -106,7 +112,7 @@ class TestConfiguracionDocumentada(unittest.TestCase):
 
 
 class TestCatalogoCompleto(unittest.TestCase):
-    """docs/scripts-catalog.md debe tener una ficha por script, y ninguna de más.
+    """docs/automatizacion/catalogo-scripts.md debe tener una ficha por script, y ninguna de más.
 
     El catálogo es donde se mira "qué hace este script y qué necesita" antes de
     ejecutarlo. Se desincronizó dos veces: siete scripts sin ficha —entre ellos
@@ -114,7 +120,7 @@ class TestCatalogoCompleto(unittest.TestCase):
     renombrados que nunca se reflejaron ahí.
     """
 
-    CATALOGO = RAIZ / "docs" / "scripts-catalog.md"
+    CATALOGO = RAIZ / "docs" / "automatizacion" / "catalogo-scripts.md"
 
     def _fichas_y_scripts(self):
         texto = self.CATALOGO.read_text(encoding="utf-8")
@@ -128,7 +134,7 @@ class TestCatalogoCompleto(unittest.TestCase):
         fichas, scripts = self._fichas_y_scripts()
         faltan = sorted(scripts - fichas)
         self.assertEqual(faltan, [],
-                         "scripts sin ficha en docs/scripts-catalog.md: "
+                         "scripts sin ficha en docs/automatizacion/catalogo-scripts.md: "
                          + ", ".join(faltan))
 
     def test_toda_ficha_apunta_a_un_script_existente(self):

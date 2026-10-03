@@ -11,14 +11,15 @@ from unittest.mock import patch
 
 os.environ.setdefault("ACCESS_TOKEN", "token-de-prueba")
 
-from canvas_toolkit.warehouse import ReporteError  # noqa: E402
-from canvas_toolkit.warehouse.loader import (  # noqa: E402
+from canvas_warehouse import SQL_DIR, ReporteError  # noqa: E402
+from canvas_warehouse.__main__ import SUBCOMANDOS, main as cli_main  # noqa: E402
+from canvas_warehouse.extract import CanvasReports  # noqa: E402
+from canvas_warehouse.load import (  # noqa: E402
     cargar_csv,
     cargar_directorio,
     conectar,
     nombre_tabla,
 )
-from canvas_toolkit.warehouse.reports import CanvasReports  # noqa: E402
 
 
 class FakeClient:
@@ -66,7 +67,7 @@ class TestEsperar(unittest.TestCase):
             {"status": "complete", "progress": 100, "attachment": {"url": "u"}},
         ])
         reports = CanvasReports(client=client, account_id="1")
-        with patch("canvas_toolkit.warehouse.reports.time.sleep"):
+        with patch("canvas_warehouse.extract.time.sleep"):
             info = reports.esperar("provisioning_csv", 1, timeout=60)
         self.assertEqual(info["status"], "complete")
 
@@ -82,7 +83,7 @@ class TestEsperar(unittest.TestCase):
         # un informe a medias.
         client = FakeClient(get_responses=[{"status": "running"}] * 50)
         reports = CanvasReports(client=client, account_id="1")
-        with patch("canvas_toolkit.warehouse.reports.time.sleep"):
+        with patch("canvas_warehouse.extract.time.sleep"):
             with self.assertRaises(ReporteError):
                 reports.esperar("provisioning_csv", 1, timeout=0)
 
@@ -106,7 +107,7 @@ class TestDescargar(unittest.TestCase):
 
         reports = CanvasReports(client=FakeClient(), account_id="1")
         destino = Path(tempfile.mkdtemp())
-        with patch("canvas_toolkit.warehouse.reports.requests.get", return_value=FakeHTTP()):
+        with patch("canvas_warehouse.extract.requests.get", return_value=FakeHTTP()):
             archivos = reports.descargar(
                 {"attachment": {"url": "https://files/x.zip", "filename": "x.zip"}},
                 destino,
@@ -151,6 +152,32 @@ class TestLoader(unittest.TestCase):
             con.close()
 
         self.assertEqual(resumen["raw_enrollments"], 2)
+
+
+class TestPaquete(unittest.TestCase):
+    """La estructura del paquete: que los .sql viajen con él y que cada
+    subcomando apunte a un módulo con main(argv)."""
+
+    def test_los_sql_estan_dentro_del_paquete(self):
+        for nombre in ("views.sql", "sistema_evaluacion.sql"):
+            self.assertTrue((SQL_DIR / nombre).is_file(), nombre)
+
+    def test_cada_subcomando_tiene_main(self):
+        from importlib import import_module
+        for sub, (modulo, _) in SUBCOMANDOS.items():
+            mod = import_module(f"canvas_warehouse.{modulo}")
+            self.assertTrue(callable(getattr(mod, "main", None)), sub)
+
+    def test_subcomando_desconocido_sale_con_error(self):
+        with self.assertRaises(SystemExit):
+            cli_main(["no-existe"])
+
+    def test_help_del_subcomando_llega_al_modulo(self):
+        # El --help debe ser el del subcomando, no el del despachador.
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            with self.assertRaises(SystemExit):
+                cli_main(["provisioning", "--help"])
+        self.assertIn("--solo-cargar", out.getvalue())
 
 
 if __name__ == "__main__":

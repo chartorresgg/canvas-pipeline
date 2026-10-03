@@ -1,6 +1,6 @@
 # Diccionario de campos — versión de seguimiento
 
-Recorte operativo de [`02_diccionario-datos-canvas-data.md`](02_diccionario-datos-canvas-data.md).
+Recorte operativo de [`diccionario-datos.md`](diccionario-datos.md).
 Aquel documento describe **todo** lo que Canvas Data 2 ofrece; este define
 **qué pedir realmente** para el seguimiento, y por qué se descarta el resto.
 
@@ -310,7 +310,7 @@ correspondiente queda mal —y, peor, **parecerá correcto**:
 
 Los seis comparten un rasgo: **su ausencia no produce un error, produce una
 cifra equivocada verosímil.** Es el riesgo descrito en la
-[justificación del proyecto](00_vision-y-arquitectura-objetivo.md#34-el-riesgo-de-no-hacerlo-bien).
+[justificación del proyecto](../../arquitectura/vision-y-arquitectura-objetivo.md#34-el-riesgo-de-no-hacerlo-bien).
 
 ---
 
@@ -330,7 +330,7 @@ pseudonyms, enrollments, enrollment_terms, course_sections
 |---|---|
 | `assignment_groups` | El informe deba explicar cómo se pondera la nota |
 | `accounts` | Haya cursos con `storage_quota` nulo (heredan la de la cuenta) |
-| `quizzes` | El informe de fechas cubra quizzes clásicos ([pregunta 8.3](02_diccionario-datos-canvas-data.md#83-el-informe-de-fechas-incluye-quizzes-clásicos-y-foros-calificados)) |
+| `quizzes` | El informe de fechas cubra quizzes clásicos ([pregunta 8.3](diccionario-datos.md#83-el-informe-de-fechas-incluye-quizzes-clásicos-y-foros-calificados)) |
 | `grading_periods` | La institución califique por cortes parciales |
 
 > **Nota sobre el trámite.** CD2 se habilita por *namespace* completo, no por
@@ -352,5 +352,5 @@ pseudonyms, enrollments, enrollment_terms, course_sections
 ```
 
 Las cuatro siguen la convención de
-[`views.sql`](../scripts/07_warehouse/views.sql): vistas anchas y planas,
+[`views.sql`](../../../canvas_warehouse/sql/views.sql): vistas anchas y planas,
 una definición por métrica.

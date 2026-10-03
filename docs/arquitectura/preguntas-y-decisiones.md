@@ -1,7 +1,7 @@
 # Preguntas abiertas y decisiones pendientes
 
 Segunda ronda de preguntas sobre el proyecto, posteriores a
-[`00_vision-y-arquitectura-objetivo.md`](00_vision-y-arquitectura-objetivo.md).
+[`vision-y-arquitectura-objetivo.md`](vision-y-arquitectura-objetivo.md).
 Ocho preguntas planteadas, más un bloque de preguntas que todavía no se han
 hecho y que conviene hacerse pronto.
 
@@ -218,7 +218,7 @@ Este es el ejercicio útil. Si mañana el LMS fuera Moodle o Blackboard:
 | Se pierde | Sobrevive |
 |---|---|
 | `client.py` — URLs, autenticación, formato de respuesta | La arquitectura por capas completa |
-| La Reports API y `warehouse/reports.py` | El modelo dimensional (`dim_*`, `fact_*`, `rpt_*`) |
+| La Reports API y `canvas_warehouse/extract.py` | El modelo dimensional (`dim_*`, `fact_*`, `rpt_*`) |
 | Los payloads de los 9 scripts de escritura | Las reglas de negocio: `terms.py`, `asignaturas.py`, el patrón de `sis_course_id`, la deducción de nivel |
 | El manejo de cuota y throttling específico de Canvas | `io_utils`, `logging_setup`, `config`, `cache` |
 | Los IDs internos de Canvas en el warehouse | Las pruebas de calidad de datos, la orquestación, el CI |
@@ -232,7 +232,7 @@ paralelo a una migración institucional que de todos modos durará un año.
 
 ### 2.3 La decisión clave que ya está bien tomada
 
-Mirando `scripts/07_warehouse/views.sql`, las dimensiones conservan **las dos
+Mirando `canvas_warehouse/sql/views.sql`, las dimensiones conservan **las dos
 claves**: la de Canvas y la del sistema origen.
 
 ```sql
@@ -277,7 +277,7 @@ día que haya que reescribir se sepa exactamente qué archivos tocar:
 3. **Las vistas de plata y oro no exponen conceptos de Canvas** salvo donde sea
    imprescindible. `dim_curso.estado` es mejor que `dim_curso.canvas_status`.
 4. **Un ADR que registre el supuesto.** *"Asumimos Canvas como LMS. El punto de
-   acoplamiento son `canvas_toolkit/client.py`, `warehouse/reports.py` y los 9
+   acoplamiento son `canvas_toolkit/client.py`, `canvas_warehouse/extract.py` y los 9
    scripts de escritura. Coste estimado de migración: N semanas."* Escrito hoy,
    ese párrafo ahorra una semana de arqueología el día que haga falta.
 

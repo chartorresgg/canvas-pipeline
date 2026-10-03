@@ -62,12 +62,17 @@ data/**/matriculas_pendientes.json
 # que el avance ajeno se leyera como propio.
 data/**/checkpoint_tardios_*.json
 
+# Cualquier JSON en data/ es estado de una corrida (checkpoints, respaldos,
+# diarios), nunca parte del proyecto. La regla de arriba no cubría las copias
+# `.json.bak_<fecha>`, que llevan los mismos PIDM.
+data/**/*.json
+data/**/*.json.*
+
 # Warehouse: la base contiene datos personales (nombres, correos, SIS IDs) de
 # toda la institución. Nunca debe salir del equipo local.
 *.duckdb
 *.duckdb.wal
 data/warehouse/
-data/07_warehouse/
 
 # Informes generados en data/ (contienen datos personales de estudiantes)
 data/**/*.md

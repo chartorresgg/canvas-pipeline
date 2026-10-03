@@ -336,20 +336,26 @@ Informe de calificaciones por actividad para los cursos que se elijan: nota obte
 
 ## 07 — Warehouse (ELT sobre DuckDB)
 
-### `scripts/07_warehouse/00_extraer_provisioning.py` `canvas_toolkit`
+El warehouse no es un script del catálogo sino un paquete propio,
+`canvas_warehouse/`, que depende de `canvas_toolkit`. Sus tres comandos se
+ejecutan desde la raíz con `python -m canvas_warehouse <subcomando>`; el SQL de
+las vistas vive en `canvas_warehouse/sql/`. Se listan aquí para que el
+catálogo siga respondiendo "qué se puede ejecutar".
+
+### `python -m canvas_warehouse provisioning` (`canvas_warehouse/provisioning.py`)
 
 Descarga el informe `provisioning_csv` de Canvas (users, courses, enrollments, terms, sections, admins) para uno o varios periodos, lo carga crudo en DuckDB y aplica la capa de vistas. Es la alternativa automatizada a bajar esos informes a mano desde Cuenta > Configuración > Informes.
 
 | | |
 |---|---|
-| **Entrada** | `--term <id>` (repetible). Con `--solo-cargar` reutiliza la última descarga sin volver a pedirla |
-| **Salida** | CSV crudos en `data/07_warehouse/<term>_<fecha>/` y la base `data/warehouse/canvas.duckdb` |
+| **Entrada** | `--term <id>` (repetible; sin él, toda la cuenta). Con `--solo-cargar` recarga la descarga más reciente sin volver a pedirla, o las que se indiquen con `--carpeta` |
+| **Salida** | CSV crudos en `data/warehouse/raw/<term>_<fecha>/` y la base `data/warehouse/canvas.duckdb` |
 | **Cuota** | Cada informe cuesta unos 7 puntos de cuota de la API |
 | **Cuidado** | La base contiene datos personales de toda la institución; está en `.gitignore` y no debe salir del equipo |
 
-### `scripts/07_warehouse/01_cargar_sistema_evaluacion.py` `canvas_toolkit`
+### `python -m canvas_warehouse sistema-evaluacion` (`canvas_warehouse/sistema_evaluacion.py`)
 
-Carga el catálogo del Sistema de Evaluación (3 modelos, 22 planes, 128 actividades) desde CSV versionados y aplica su capa de vistas. No consume la API de Canvas: los CSV son la transcripción de los tres PDF oficiales de lineamiento y constituyen el "debe ser" contra el que se validarán los cursos. Ver [`sistema-evaluacion.md`](sistema-evaluacion.md).
+Carga el catálogo del Sistema de Evaluación (3 modelos, 22 planes, 128 actividades) desde CSV versionados y aplica su capa de vistas. No consume la API de Canvas: los CSV son la transcripción de los tres PDF oficiales de lineamiento y constituyen el "debe ser" contra el que se validarán los cursos. Ver [`sistema-evaluacion.md`](../warehouse/sistema-evaluacion.md).
 
 | | |
 |---|---|
@@ -358,13 +364,13 @@ Carga el catálogo del Sistema de Evaluación (3 modelos, 22 planes, 128 activid
 | **Cuota** | Ninguna: no habla con Canvas |
 | **Nota** | Idempotente. Imprime el cuadro de integridad y devuelve código 1 si alguna de las 14 reglas falla |
 
-### `scripts/07_warehouse/02_generar_diccionario_excel.py`
+### `python -m canvas_warehouse diccionario-cd2` (`canvas_warehouse/diccionario_cd2.py`)
 
-Genera el Excel del diccionario de datos de Canvas Data 2: la matriz de tablas y campos a habilitar, con una hoja por informe (notas, fechas de actividades, almacenamiento). Es el entregable para tramitar el acceso ante Instructure. No consume la API de Canvas ni toca DuckDB: la fuente de verdad son los dos documentos de `docs/`, y este script produce la vista tabular de lo mismo para quien necesita marcar items en una hoja.
+Genera el Excel del diccionario de datos de Canvas Data 2: la matriz de tablas y campos a habilitar, con una hoja por informe (notas, fechas de actividades, almacenamiento). Es el entregable para tramitar el acceso ante Instructure. No consume la API de Canvas ni toca DuckDB: la fuente de verdad son los dos documentos de `docs/`, y este comando produce la vista tabular de lo mismo para quien necesita marcar items en una hoja.
 
 | | |
 |---|---|
-| **Entrada** | Ninguna. El contenido vive en el propio script, transcrito de [`02_diccionario-datos-canvas-data.md`](02_diccionario-datos-canvas-data.md) y [`03_diccionario-campos-seguimiento.md`](03_diccionario-campos-seguimiento.md) |
+| **Entrada** | Ninguna. El contenido vive en el propio módulo, transcrito de [`diccionario-datos.md`](../warehouse/canvas-data-2/diccionario-datos.md) y [`campos-seguimiento.md`](../warehouse/canvas-data-2/campos-seguimiento.md) |
 | **Salida** | `-o RUTA` (por defecto un `.xlsx` en `data/`), con una hoja por informe mas la hoja `Criticos` |
 | **Cuota** | Ninguna: no habla con Canvas |
 | **Nota** | Las advertencias van en columna propia y en la hoja `Criticos`: son la parte que se pierde al pasar de prosa a celdas |

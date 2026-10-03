@@ -55,21 +55,21 @@ prefijos `dim_` y `fact_` en las vistas.
 ┌─ CAPA 1 · EXTRAER ─────────────────────────────────────────┐
 │  Traer los datos desde Canvas. Dos vías según el volumen:  │
 │  Reports API (ZIP masivo) y REST API (puntual y fresco).   │
-│  canvas_toolkit/warehouse/reports.py                       │
+│  canvas_warehouse/extract.py                               │
 └────────────────────────────────────────────────────────────┘
                     ↓  CSV crudos en disco
 ┌─ CAPA 2 · CARGAR ──────────────────────────────────────────┐
 │  Meter esos CSV en DuckDB SIN tocarlos, en tablas raw_*.   │
 │  Todo entra como texto a propósito: un SIS ID 000123       │
 │  leído como número se volvería 123 y dejaría de cruzar.    │
-│  canvas_toolkit/warehouse/loader.py → data/warehouse/      │
+│  canvas_warehouse/load.py → data/warehouse/                │
 └────────────────────────────────────────────────────────────┘
                     ↓  tablas raw_*
 ┌─ CAPA 3 · TRANSFORMAR ─────────────────────────────────────┐
 │  Las reglas del negocio, en SQL: qué es matrícula vigente, │
 │  cómo se deduce pregrado/posgrado, dónde empieza el nombre │
 │  real de un curso. Produce dim_, fact_ y rpt_.             │
-│  scripts/07_warehouse/views.sql                            │
+│  canvas_warehouse/sql/views.sql                            │
 └────────────────────────────────────────────────────────────┘
                     ↓  vistas consultables
 ┌─ CAPA 4 · SERVIR ──────────────────────────────────────────┐
@@ -87,8 +87,7 @@ prefijos `dim_` y `fact_` en las vistas.
 | Componente | Estado | Qué pasó con él |
 |---|---|---|
 | `canvas_toolkit/client.py` | Sin cambios | El warehouse lo *reutiliza* tal cual. Su paginación estricta, el manejo de 429/403 y la contabilidad de cuota son justo lo que un extractor necesita. |
-| `canvas_toolkit/warehouse/` | Nuevo | Cliente de la Reports API y cargador a DuckDB. Se apoya en el client existente. |
-| `scripts/07_warehouse/` | Nuevo | Dominio nuevo siguiendo la numeración del proyecto. Un script CLI y el archivo de vistas. |
+| `canvas_warehouse/` | Nuevo | Paquete propio: cliente de la Reports API, cargador a DuckDB, la capa de vistas (`sql/`) y los comandos (`python -m canvas_warehouse`). Se apoya en el client existente. |
 | Los 30 scripts existentes | Sin cambios | Ninguno se tocó. Siguen funcionando igual contra la API. |
 | `logging_setup.py` | Corregido | Se destapó un bug latente: los logs salían duplicados por propagación jerárquica. Una línea. |
 
@@ -184,6 +183,7 @@ de infraestructura en lugar de cuatro esfuerzos separados.
 
 ---
 
-Documentación operativa en [warehouse.md](warehouse.md). El modelo de datos y
-las reglas institucionales codificadas están en
-`scripts/07_warehouse/views.sql`.
+Cómo se ejecuta y se consulta: [guia-operacion.md](guia-operacion.md). Qué
+tablas y vistas hay y qué reglas institucionales aplican:
+[modelo-de-datos.md](modelo-de-datos.md), cuya definición ejecutable es
+[`canvas_warehouse/sql/views.sql`](../../canvas_warehouse/sql/views.sql).

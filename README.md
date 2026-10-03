@@ -77,14 +77,17 @@ canvas-pipeline/
 │   ├── asignaturas.py       # Catálogo de asignaturas
 │   ├── operador.py          # Matrícula temporal del usuario Operador
 │   ├── cache.py             # Caché en memoria thread-safe
-│   ├── logging_setup.py     # Logger con rotación (escribe en logs/)
-│   └── warehouse/           # Reports API (extracción masiva) + carga a DuckDB
-├── scripts/                 # 23 scripts operativos, por dominio Canvas
+│   └── logging_setup.py     # Logger con rotación (escribe en logs/)
+├── canvas_warehouse/        # Warehouse: Canvas → DuckDB (python -m canvas_warehouse)
+│   ├── extract.py           # Reports API: lanzar, esperar y descargar informes
+│   ├── load.py              # Carga cruda de CSV a tablas raw_*
+│   ├── provisioning.py      # Pipeline del provisioning (subcomando)
+│   └── sql/                 # Capa de vistas: dim_*, fact_*, rpt_*
+├── scripts/                 # Scripts operativos, por dominio Canvas
 │   ├── 02_courses/          # Auditoría, creación, configuración, aulas máster, enlaces
 │   ├── 03_users/            # Historial, matriculación, perfiles, subgrupos
 │   ├── 04_activities/       # Actividades, foros, bancos de preguntas
 │   ├── 06_notas/            # Notas y calificaciones
-│   ├── 07_warehouse/        # Pipeline ELT: Canvas → DuckDB (views.sql)
 │   └── local/               # Utilidades sin API (planes de estudio)
 ├── tests/                   # 20 módulos de pruebas (unittest + mocks)
 ├── docs/                    # Documentación técnica y de decisiones
@@ -93,7 +96,7 @@ canvas-pipeline/
 ```
 
 Catálogo detallado —entrada, salida y estado de cada script— en
-[docs/scripts-catalog.md](docs/scripts-catalog.md).
+[docs/automatizacion/catalogo-scripts.md](docs/automatizacion/catalogo-scripts.md).
 
 ---
 
@@ -147,7 +150,7 @@ Python 3.9+ · Canvas REST API + Reports API · DuckDB · pandas · Power BI
 ## Hoja de ruta
 
 Ordenada por retorno sobre esfuerzo. Detalle y justificación en
-[docs/00_vision-y-arquitectura-objetivo.md](docs/00_vision-y-arquitectura-objetivo.md).
+[docs/arquitectura/vision-y-arquitectura-objetivo.md](docs/arquitectura/vision-y-arquitectura-objetivo.md).
 
 **Fase 1 — Cimentar** *(en curso)*
 
@@ -180,34 +183,15 @@ Ordenada por retorno sobre esfuerzo. Detalle y justificación en
 
 ## Documentación
 
-**Empezar por aquí**
+Toda la documentación vive en [`docs/`](docs/README.md), versionada con el
+código. El [índice](docs/README.md) indica qué leer según lo que necesites.
 
-| Documento                                                                       | Descripción                                                                       |
-| ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| [00_vision-y-arquitectura-objetivo.md](docs/00_vision-y-arquitectura-objetivo.md) | Qué tipo de proyecto es, cómo se justifica, arquitectura objetivo, stack y hoja de ruta |
-| [01_preguntas-y-decisiones.md](docs/01_preguntas-y-decisiones.md)               | Preguntas abiertas y decisiones pendientes: distribución, dependencia de Canvas, riesgos |
-| [getting-started.md](docs/getting-started.md)                                   | Configuración del entorno local                                                   |
-| [scripts-catalog.md](docs/scripts-catalog.md)                                   | Catálogo de scripts: entrada, salida y estado                                     |
-
-**Arquitectura**
-
-| Documento                                                       | Descripción                                                       |
-| --------------------------------------------------------------- | ------------------------------------------------------------------ |
-| [arquitectura.md](docs/arquitectura.md)                         | Arquitectura técnica del proyecto                                 |
-| [arquitectura_software.md](docs/arquitectura_software.md)       | Estándar de scripts y estructura por capas                        |
-| [warehouse.md](docs/warehouse.md)                               | Pipeline ELT Canvas → DuckDB: modelo de datos y uso               |
-| [arquitectura-warehouse.md](docs/arquitectura-warehouse.md)     | Qué es un pipeline y un warehouse, y cómo encaja con los scripts   |
-
-**Proceso e historia**
-
-| Documento                                                                       | Descripción                                                  |
-| ------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| [github_conventions.md](docs/github_conventions.md)                             | Convenciones de commits, nombrado y ramas                    |
-| [historial_desarrollo.md](docs/historial_desarrollo.md)                         | Historial de decisiones y evolución                          |
-| [auditoria_2026-07.md](docs/auditoria_2026-07.md)                               | Auditoría técnica de julio 2026                              |
-| [estado_proyecto_2026-07-07.md](docs/estado_proyecto_2026-07-07.md)             | Revisión de estado: avance, pendientes y decisiones abiertas  |
-| [bitacora-2026-08-18-warehouse.md](docs/bitacora-2026-08-18-warehouse.md)       | Bitácora de la sesión del warehouse                          |
-| [conversacion-2026-08-18-warehouse.md](docs/conversacion-2026-08-18-warehouse.md) | Transcripción completa de esa sesión                         |
+| Si necesitas… | Lee |
+|---|---|
+| Preparar el entorno | [docs/getting-started.md](docs/getting-started.md) |
+| Saber qué hace cada script | [docs/automatizacion/catalogo-scripts.md](docs/automatizacion/catalogo-scripts.md) |
+| Operar el warehouse | [docs/warehouse/guia-operacion.md](docs/warehouse/guia-operacion.md) |
+| Entender la arquitectura completa | [docs/arquitectura/ficha-tecnica.md](docs/arquitectura/ficha-tecnica.md) |
 
 ---
 
