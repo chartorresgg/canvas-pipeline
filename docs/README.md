@@ -13,7 +13,7 @@ los dibuje y queden en el historial como cualquier otro cambio.
 | Saber qué script hace qué | [automatizacion/catalogo-scripts.md](automatizacion/catalogo-scripts.md) |
 | Escribir o modificar un script | [automatizacion/README.md](automatizacion/README.md) |
 | Operar el warehouse | [warehouse/guia-operacion.md](warehouse/guia-operacion.md) |
-| Contribuir: ramas, commits, convenciones | [contribuir.md](contribuir.md) |
+| Contribuir: ramas, commits, convenciones y cómo reorganizar el repo | [contribuir.md](contribuir.md) |
 
 ## Estructura
 
