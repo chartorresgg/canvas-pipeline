@@ -352,5 +352,5 @@ pseudonyms, enrollments, enrollment_terms, course_sections
 ```
 
 Las cuatro siguen la convención de
-[`views.sql`](../scripts/07_warehouse/views.sql): vistas anchas y planas,
+[`views.sql`](../canvas_warehouse/sql/views.sql): vistas anchas y planas,
 una definición por métrica.

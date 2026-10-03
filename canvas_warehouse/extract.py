@@ -21,11 +21,11 @@ from typing import Any, Optional
 
 import requests
 
-from ..client import CanvasClient, CanvasAPIError
-from ..config import config
-from ..logging_setup import get_logger
+from canvas_toolkit.client import CanvasClient, CanvasAPIError
+from canvas_toolkit.config import config
+from canvas_toolkit.logging_setup import get_logger
 
-logger = get_logger("canvas_toolkit.warehouse")
+logger = get_logger("canvas_warehouse")
 
 # Estados terminales que Canvas reporta para un trabajo de informe.
 ESTADO_OK = "complete"

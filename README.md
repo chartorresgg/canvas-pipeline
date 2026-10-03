@@ -77,14 +77,17 @@ canvas-pipeline/
 │   ├── asignaturas.py       # Catálogo de asignaturas
 │   ├── operador.py          # Matrícula temporal del usuario Operador
 │   ├── cache.py             # Caché en memoria thread-safe
-│   ├── logging_setup.py     # Logger con rotación (escribe en logs/)
-│   └── warehouse/           # Reports API (extracción masiva) + carga a DuckDB
-├── scripts/                 # 23 scripts operativos, por dominio Canvas
+│   └── logging_setup.py     # Logger con rotación (escribe en logs/)
+├── canvas_warehouse/        # Warehouse: Canvas → DuckDB (python -m canvas_warehouse)
+│   ├── extract.py           # Reports API: lanzar, esperar y descargar informes
+│   ├── load.py              # Carga cruda de CSV a tablas raw_*
+│   ├── provisioning.py      # Pipeline del provisioning (subcomando)
+│   └── sql/                 # Capa de vistas: dim_*, fact_*, rpt_*
+├── scripts/                 # Scripts operativos, por dominio Canvas
 │   ├── 02_courses/          # Auditoría, creación, configuración, aulas máster, enlaces
 │   ├── 03_users/            # Historial, matriculación, perfiles, subgrupos
 │   ├── 04_activities/       # Actividades, foros, bancos de preguntas
 │   ├── 06_notas/            # Notas y calificaciones
-│   ├── 07_warehouse/        # Pipeline ELT: Canvas → DuckDB (views.sql)
 │   └── local/               # Utilidades sin API (planes de estudio)
 ├── tests/                   # 20 módulos de pruebas (unittest + mocks)
 ├── docs/                    # Documentación técnica y de decisiones

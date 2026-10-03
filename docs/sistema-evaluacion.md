@@ -128,7 +128,7 @@ Canvas será más difícil para ellos.
 ## Cómo se carga
 
 ```bash
-python scripts/07_warehouse/01_cargar_sistema_evaluacion.py
+python -m canvas_warehouse sistema-evaluacion
 ```
 
 Es idempotente: reemplaza las tablas `raw_se_*` y vuelve a crear las vistas.

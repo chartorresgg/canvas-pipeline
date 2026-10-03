@@ -2,7 +2,7 @@
 
 El pipeline es ELT, no ETL: los CSV entran a la base tal como los entrega
 Canvas, sin transformar, en tablas con prefijo `raw_`. Las reglas de negocio
-viven después en vistas SQL (ver views.sql). Así un cambio de criterio se
+viven después en vistas SQL (ver sql/views.sql). Así un cambio de criterio se
 arregla reescribiendo una vista, sin volver a descargar nada de Canvas, y el
 dato crudo siempre queda disponible para auditar de dónde salió una cifra.
 """
@@ -13,9 +13,9 @@ from typing import Iterable, Optional
 
 import duckdb
 
-from ..logging_setup import get_logger
+from canvas_toolkit.logging_setup import get_logger
 
-logger = get_logger("canvas_toolkit.warehouse")
+logger = get_logger("canvas_warehouse")
 
 # Nombre de tabla por archivo del provisioning. Canvas entrega los CSV con
 # nombres estables dentro del ZIP; lo que cambia es el sufijo del período.

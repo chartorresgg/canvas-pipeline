@@ -1,4 +1,4 @@
-"""Prueba de concepto del pipeline ELT: Canvas -> CSV -> DuckDB.
+"""Pipeline ELT del provisioning: Canvas -> CSV -> DuckDB.
 
 Descarga el informe `provisioning_csv` de uno o varios períodos (users,
 courses, enrollments, terms, sections, admins), lo carga crudo en DuckDB y
@@ -6,25 +6,23 @@ aplica la capa de vistas. Es la alternativa automatizada a bajar los mismos
 informes a mano desde Cuenta > Configuración > Informes.
 
 Uso:
-    python scripts/07_warehouse/00_extraer_provisioning.py --term 1331
-    python scripts/07_warehouse/00_extraer_provisioning.py --term 1331 --term 1328
-    python scripts/07_warehouse/00_extraer_provisioning.py --term 1331 --solo-cargar
+    python -m canvas_warehouse provisioning --term 1331
+    python -m canvas_warehouse provisioning --term 1331 --term 1328
+    python -m canvas_warehouse provisioning --solo-cargar
 """
 
 import argparse
-import sys
 from pathlib import Path
+from typing import Optional, Sequence
 
 from canvas_toolkit import CanvasClient, get_logger
 from canvas_toolkit.io_utils import find_project_root, generate_timestamp
-from canvas_toolkit.warehouse import (
-    CanvasReports,
-    ReporteError,
-    aplicar_vistas,
-    cargar_directorio,
-    conectar,
-    ruta_warehouse,
-)
+
+from . import SQL_DIR
+from .extract import CanvasReports, ReporteError
+from .load import aplicar_vistas, cargar_directorio, conectar, ruta_warehouse
+
+SQL_VISTAS = SQL_DIR / "views.sql"
 
 logger = get_logger("warehouse_provisioning")
 
@@ -35,8 +33,9 @@ logger = get_logger("warehouse_provisioning")
 TABLAS = ("users", "accounts", "courses", "enrollments", "terms", "sections", "admins")
 
 
-def parsear_argumentos() -> argparse.Namespace:
+def parsear_argumentos(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
+        prog="python -m canvas_warehouse provisioning",
         description="Extrae el provisioning de Canvas y lo carga en DuckDB.",
     )
     parser.add_argument(
@@ -59,16 +58,21 @@ def parsear_argumentos() -> argparse.Namespace:
         "--timeout", type=int, default=1800,
         help="Segundos máximos de espera por informe (default: 1800).",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def carpeta_raw(root: Path) -> Path:
+    """Donde quedan los CSV crudos descargados, junto a la base."""
+    return root / "data" / "warehouse" / "raw"
 
 
 def carpeta_descarga(root: Path, term_id: str | None) -> Path:
     etiqueta = f"term_{term_id}" if term_id else "cuenta_completa"
-    return root / "data" / "07_warehouse" / f"{etiqueta}_{generate_timestamp()}"
+    return carpeta_raw(root) / f"{etiqueta}_{generate_timestamp()}"
 
 
 def ultima_descarga(root: Path) -> Path | None:
-    base = root / "data" / "07_warehouse"
+    base = carpeta_raw(root)
     if not base.exists():
         return None
     carpetas = sorted((d for d in base.iterdir() if d.is_dir()), reverse=True)
@@ -102,14 +106,14 @@ def extraer(reports: CanvasReports, root: Path, terms: list[str] | None,
     return archivos
 
 
-def main() -> int:
-    args = parsear_argumentos()
-    root = find_project_root(__file__)
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parsear_argumentos(argv)
+    root = find_project_root()
 
     if args.solo_cargar:
         carpeta = ultima_descarga(root)
         if carpeta is None:
-            logger.error("No hay descargas previas en data/07_warehouse/")
+            logger.error(f"No hay descargas previas en {carpeta_raw(root)}")
             return 1
         archivos = sorted(carpeta.glob("*.csv"))
         logger.info(f"Cargando {len(archivos)} CSV desde {carpeta.name}")
@@ -133,8 +137,7 @@ def main() -> int:
     con = conectar(db_path)
     try:
         resumen = cargar_directorio(con, archivos)
-        vistas = Path(__file__).parent / "views.sql"
-        aplicar_vistas(con, vistas,
+        aplicar_vistas(con, SQL_VISTAS,
                        requeridas=[f"raw_{t}" for t in TABLAS])
     except RuntimeError as e:
         logger.error(str(e))
@@ -149,6 +152,3 @@ def main() -> int:
         print(f"  {tabla:<28} {filas:>10,} filas{aviso}")
     return 0
 
-
-if __name__ == "__main__":
-    sys.exit(main())

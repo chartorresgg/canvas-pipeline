@@ -76,9 +76,9 @@ Patrón **Medallion** (bronce → plata → oro) implementado como ELT.
 
 ```mermaid
 graph LR
-    R[Canvas Reports API<br/>provisioning_csv] -->|ZIP de CSV| CSV[CSV crudos<br/>data/07_warehouse/]
+    R[Canvas Reports API<br/>provisioning_csv] -->|ZIP de CSV| CSV[CSV crudos<br/>data/warehouse/raw/]
     API[Canvas REST API] -->|datos puntuales| CSV
-    CSV -->|loader.py<br/>todo VARCHAR| RAW[(DuckDB<br/>raw_* · bronce)]
+    CSV -->|load.py<br/>todo VARCHAR| RAW[(DuckDB<br/>raw_* · bronce)]
     RAW -->|views.sql| DF[dim_* / fact_*<br/>plata]
     DF --> RPT[rpt_*<br/>oro]
     RPT --> PBI[Power BI]
@@ -88,13 +88,15 @@ graph LR
 
 | Capa | Qué hace | Implementación |
 |---|---|---|
-| 1. Extraer | Dispara el informe en Canvas, espera a que se genere y descarga el ZIP | `canvas_toolkit/warehouse/reports.py` |
-| 2. Cargar | Mete cada CSV en una tabla `raw_*` sin transformar | `canvas_toolkit/warehouse/loader.py` |
-| 3. Transformar | Tipado y reglas de negocio como vistas SQL | `scripts/07_warehouse/views.sql` |
+| 1. Extraer | Dispara el informe en Canvas, espera a que se genere y descarga el ZIP | `canvas_warehouse/extract.py` |
+| 2. Cargar | Mete cada CSV en una tabla `raw_*` sin transformar | `canvas_warehouse/load.py` |
+| 3. Transformar | Tipado y reglas de negocio como vistas SQL | `canvas_warehouse/sql/views.sql` |
 | 4. Servir | Consumo por SQL, Power BI y scripts | Vistas `rpt_*` |
 
-Punto de entrada: `scripts/07_warehouse/00_extraer_provisioning.py`
+Punto de entrada: `python -m canvas_warehouse provisioning`
 (`--term <id>` para extraer, `--solo-cargar` para recargar sin llamar a Canvas).
+El warehouse es un paquete propio, `canvas_warehouse/`, separado de la librería
+`canvas_toolkit/` de la que depende.
 
 ### Modelo de datos
 
@@ -106,7 +108,7 @@ Punto de entrada: `scripts/07_warehouse/00_extraer_provisioning.py`
 | Informes | `rpt_matriculas`, `rpt_cursos_resumen`, `rpt_cursos_sin_docente`, `rpt_carga_docente` | Tablas anchas listas para consumo |
 
 Un segundo dominio, el **catálogo del Sistema de Evaluación** (14 vistas en
-`sistema_evaluacion.sql`), modela los lineamientos oficiales de evaluación
+`canvas_warehouse/sql/sistema_evaluacion.sql`), modela los lineamientos oficiales de evaluación
 transcritos de PDF a CSV versionados. Está diseñado y probado, pero aún no se
 carga en la base principal.
 
@@ -231,4 +233,4 @@ La arquitectura deja preparados estos crecimientos sin rediseño:
 | `docs/00_vision-y-arquitectura-objetivo.md` | Visión, justificación y hoja de ruta |
 | `docs/01_preguntas-y-decisiones.md` | Decisiones abiertas |
 | `docs/sistema-evaluacion.md` | Catálogo del Sistema de Evaluación |
-| `scripts/07_warehouse/views.sql` | Modelo de datos y reglas de negocio |
+| `canvas_warehouse/sql/views.sql` | Modelo de datos y reglas de negocio |

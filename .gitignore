@@ -73,7 +73,6 @@ data/**/*.json.*
 *.duckdb
 *.duckdb.wal
 data/warehouse/
-data/07_warehouse/
 
 # Informes generados en data/ (contienen datos personales de estudiantes)
 data/**/*.md

@@ -13,7 +13,7 @@ necesita marcar ítems en una hoja. Las advertencias van en la columna
 perderse al pasar de prosa a celdas.
 
 Uso:
-    python scripts/07_warehouse/02_generar_diccionario_excel.py [-o RUTA]
+    python -m canvas_warehouse diccionario-cd2 [-o RUTA]
 """
 
 from __future__ import annotations
@@ -21,11 +21,14 @@ from __future__ import annotations
 import argparse
 from datetime import date
 from pathlib import Path
+from typing import Optional, Sequence
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
+
+from canvas_toolkit.io_utils import find_project_root
 
 # ---------------------------------------------------------------------------
 # Paleta y estilos
@@ -434,18 +437,18 @@ def construir(destino: Path) -> tuple[Path, int]:
     return destino, total
 
 
-def main() -> None:
-    raiz = Path(__file__).resolve().parents[2]
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    raiz = find_project_root()
     por_defecto = raiz / "data" / "Diccionario_CanvasData2.xlsx"
 
-    ap = argparse.ArgumentParser(description="Genera el Excel del diccionario de Canvas Data 2.")
+    ap = argparse.ArgumentParser(
+        prog="python -m canvas_warehouse diccionario-cd2",
+        description="Genera el Excel del diccionario de Canvas Data 2.",
+    )
     ap.add_argument("-o", "--output", type=Path, default=por_defecto, help="Ruta del archivo a generar.")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     ruta, total = construir(args.output)
     print(f"Excel generado: {ruta}")
     print(f"{total} campos en 4 hojas de detalle, más Resumen, Críticos y Regla de fechas.")
-
-
-if __name__ == "__main__":
-    main()
+    return 0

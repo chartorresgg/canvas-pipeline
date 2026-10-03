@@ -40,6 +40,12 @@ class TestScriptsCompilan(unittest.TestCase):
         for archivo in sorted((RAIZ / "canvas_toolkit").glob("*.py")):
             py_compile.compile(str(archivo), doraise=True)
 
+    def test_canvas_warehouse_compila(self):
+        archivos = sorted((RAIZ / "canvas_warehouse").glob("*.py"))
+        self.assertTrue(archivos, "no se encontró el paquete canvas_warehouse")
+        for archivo in archivos:
+            py_compile.compile(str(archivo), doraise=True)
+
     def test_las_rutas_de_script_de_los_tests_existen(self):
         """Ningún test debe apuntar a un script que ya no está.
 

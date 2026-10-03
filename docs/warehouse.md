@@ -31,7 +31,7 @@ costado decenas de miles de requests.
 
 ```
 Canvas Reports API ──┐
-                     ├─► CSV crudos (data/07_warehouse/<term>_<ts>/)
+                     ├─► CSV crudos (data/warehouse/raw/<term>_<ts>/)
 Canvas REST API ─────┘                │
                                       ▼
                         DuckDB  data/warehouse/canvas.duckdb
@@ -61,13 +61,13 @@ donde ya se sabe qué significa cada columna.
 
 ```bash
 # Un período
-python scripts/07_warehouse/00_extraer_provisioning.py --term 1328
+python -m canvas_warehouse provisioning --term 1328
 
 # Varios períodos de una vez
-python scripts/07_warehouse/00_extraer_provisioning.py --term 1328 --term 1325
+python -m canvas_warehouse provisioning --term 1328 --term 1325
 
 # Recargar la base desde los CSV ya descargados (no llama a Canvas)
-python scripts/07_warehouse/00_extraer_provisioning.py --solo-cargar
+python -m canvas_warehouse provisioning --solo-cargar
 ```
 
 `--solo-cargar` es el modo de trabajo mientras se itera sobre `views.sql`:

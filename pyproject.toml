@@ -22,8 +22,14 @@ dependencies = [
 
 [tool.setuptools.packages.find]
 # find en vez de una lista explícita: con `packages = ["canvas_toolkit"]`,
-# setuptools NO incluye los subpaquetes, así que canvas_toolkit.warehouse
-# quedaba fuera de un `pip install .` (no se notaba porque el entorno de
-# desarrollo lo tiene instalado en modo editable, que apunta al código
-# fuente). Así, un subpaquete nuevo entra solo.
-include = ["canvas_toolkit*"]
+# setuptools NO incluye los subpaquetes, que quedaban fuera de un
+# `pip install .` (no se notaba porque el entorno de desarrollo lo tiene
+# instalado en modo editable, que apunta al código fuente). Así, un subpaquete
+# nuevo entra solo. canvas_warehouse es un paquete aparte que depende de
+# canvas_toolkit, nunca al revés.
+include = ["canvas_toolkit*", "canvas_warehouse*"]
+
+[tool.setuptools.package-data]
+# La capa de vistas es parte del pipeline: sin esto, un `pip install .` (no
+# editable) instalaría el paquete sin sus .sql y la carga fallaría al final.
+canvas_warehouse = ["sql/*.sql"]

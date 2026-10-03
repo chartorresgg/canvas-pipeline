@@ -40,7 +40,7 @@ porque cambia el alcance de dos de los tres informes.
 llamado *Course Storage* (`course_storage_csv`), disponible en
 `Administrador → Configuración → Informes`, que entrega el almacenamiento
 consumido por curso. Se descarga con la Reports API — el mismo mecanismo que
-este repositorio ya usa en `scripts/07_warehouse/00_extraer_provisioning.py`,
+este repositorio ya usa en `canvas_warehouse/provisioning.py`,
 con el token que ya se tiene.
 
 Eso no invalida pedirlo por Canvas Data; sí cambia la urgencia:
@@ -65,7 +65,7 @@ Un matiz sobre el mecanismo, para evitar una expectativa equivocada:
 No se le encarga a Instructure "el informe de notas" para que ellos lo
 construyan. CD2 replica tablas crudas del modelo de datos de Canvas mediante la
 Data Access Platform (DAP), y el informe se arma del lado nuestro con SQL —
-exactamente como ya se hace en `scripts/07_warehouse/views.sql`.
+exactamente como ya se hace en `canvas_warehouse/sql/views.sql`.
 
 Por eso este documento se organiza como **diccionario de datos**: define qué
 tablas y campos hay que replicar, y qué vista `rpt_*` se construye con ellos.
@@ -417,7 +417,7 @@ requerimiento.
 
 Los tres informes necesitan las mismas dimensiones descriptivas. Ya existen
 como `dim_*` en el warehouse, alimentadas desde el *provisioning*
-([`views.sql`](../scripts/07_warehouse/views.sql)) — ver
+([`views.sql`](../canvas_warehouse/sql/views.sql)) — ver
 [pregunta abierta 8.1](#81-cd2-reemplaza-o-convive-con-el-provisioning).
 
 ### 6.1 `courses`
