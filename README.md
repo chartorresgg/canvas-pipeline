@@ -206,11 +206,11 @@ Ordenada por retorno sobre esfuerzo. Detalle y justificación en
 | Documento                                                                       | Descripción                                                  |
 | ------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | [github_conventions.md](docs/github_conventions.md)                             | Convenciones de commits, nombrado y ramas                    |
-| [historial_desarrollo.md](docs/historial_desarrollo.md)                         | Historial de decisiones y evolución                          |
-| [auditoria_2026-07.md](docs/auditoria_2026-07.md)                               | Auditoría técnica de julio 2026                              |
-| [estado_proyecto_2026-07-07.md](docs/estado_proyecto_2026-07-07.md)             | Revisión de estado: avance, pendientes y decisiones abiertas  |
-| [bitacora-2026-08-18-warehouse.md](docs/bitacora-2026-08-18-warehouse.md)       | Bitácora de la sesión del warehouse                          |
-| [conversacion-2026-08-18-warehouse.md](docs/conversacion-2026-08-18-warehouse.md) | Transcripción completa de esa sesión                         |
+| [historial_desarrollo.md](docs/historico/historial_desarrollo.md)                         | Historial de decisiones y evolución                          |
+| [auditoria_2026-07.md](docs/historico/auditoria_2026-07.md)                               | Auditoría técnica de julio 2026                              |
+| [estado_proyecto_2026-07-07.md](docs/historico/estado_proyecto_2026-07-07.md)             | Revisión de estado: avance, pendientes y decisiones abiertas  |
+| [bitacora-2026-08-18-warehouse.md](docs/historico/bitacora-2026-08-18-warehouse.md)       | Bitácora de la sesión del warehouse                          |
+| [conversacion-2026-08-18-warehouse.md](docs/historico/conversacion-2026-08-18-warehouse.md) | Transcripción completa de esa sesión                         |
 
 ---
 
