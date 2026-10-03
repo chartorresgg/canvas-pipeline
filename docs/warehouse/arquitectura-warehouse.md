@@ -183,6 +183,7 @@ de infraestructura en lugar de cuatro esfuerzos separados.
 
 ---
 
-Documentación operativa en [warehouse.md](guia-operacion.md). El modelo de datos y
-las reglas institucionales codificadas están en
-`canvas_warehouse/sql/views.sql`.
+Cómo se ejecuta y se consulta: [guia-operacion.md](guia-operacion.md). Qué
+tablas y vistas hay y qué reglas institucionales aplican:
+[modelo-de-datos.md](modelo-de-datos.md), cuya definición ejecutable es
+[`canvas_warehouse/sql/views.sql`](../../canvas_warehouse/sql/views.sql).

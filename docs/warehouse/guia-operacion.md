@@ -1,10 +1,120 @@
-# Warehouse de Canvas — pipeline ELT
+# Guía de operación del warehouse
 
-Extrae las tablas maestras de Canvas, las carga en DuckDB y expone una capa de
-vistas SQL para consultas propias, Power BI y automatizaciones.
+Cómo ejecutar el pipeline, dónde quedan los datos y cómo consultarlos.
 
-Sustituye la descarga manual de informes desde *Cuenta > Configuración >
-Informes*: es el mismo mecanismo, llamado por API.
+| Para… | Lee |
+|---|---|
+| Entender qué es y por qué está diseñado así | [arquitectura-warehouse.md](arquitectura-warehouse.md) |
+| Saber qué tablas y vistas hay y cómo se relacionan | [modelo-de-datos.md](modelo-de-datos.md) |
+| El catálogo del Sistema de Evaluación | [sistema-evaluacion.md](sistema-evaluacion.md) |
+
+---
+
+## Requisitos
+
+Ninguno aparte del entorno del proyecto ([getting-started.md](../getting-started.md)).
+DuckDB **no es un servidor** como MySQL o PostgreSQL: es una base embebida. El
+motor es la librería `duckdb` que ya instala `requirements.txt`, y la base
+completa es un solo archivo. No hay servicio que arrancar, ni usuarios, ni
+puerto.
+
+---
+
+## Comandos
+
+Todos se ejecutan desde la raíz del repositorio:
+
+```bash
+python -m canvas_warehouse --help                  # lista de subcomandos
+python -m canvas_warehouse provisioning --help     # opciones de cada uno
+```
+
+| Subcomando | Qué hace | Habla con Canvas |
+|---|---|---|
+| `provisioning` | Descarga usuarios, cursos, matrículas, períodos, secciones, cuentas y administradores; los carga y aplica las vistas | Sí |
+| `sistema-evaluacion` | Carga el catálogo del Sistema de Evaluación desde `data/00_sistema_evaluacion/` y valida su integridad | No |
+| `diccionario-cd2` | Genera el Excel del diccionario de Canvas Data 2 | No |
+
+### `provisioning`
+
+```bash
+# Un período
+python -m canvas_warehouse provisioning --term 1328
+
+# Toda la cuenta (sin --term)
+python -m canvas_warehouse provisioning
+
+# Recargar desde los CSV ya descargados, sin llamar a Canvas
+python -m canvas_warehouse provisioning --solo-cargar
+```
+
+`--solo-cargar` es el modo para iterar sobre `views.sql`: recarga en segundos y
+sin gastar cuota. Ver los problemas conocidos antes de usarlo.
+
+**Costo:** unos 7 puntos de cuota por informe. **Tiempo:** Canvas genera el
+informe de forma asíncrona; el período 1328 tardó unos 18 minutos. El
+`--timeout` por defecto es de 30 minutos.
+
+### El filtro de roles
+
+Por defecto se piden `TeacherEnrollment,StudentEnrollment,TaEnrollment`. Sin
+ese filtro Canvas puede devolver **solo matrículas de estudiantes**, y entonces
+todos los cursos parecerían no tener docente. Se comprobó en la primera
+corrida del período 2026-2: 79.100 matrículas, todas `student`.
+
+---
+
+## Dónde quedan los datos
+
+```
+data/warehouse/
+├── raw/<term>_<fecha>/     CSV tal como los entrega Canvas, una carpeta por descarga
+└── canvas.duckdb           La base: tablas raw_* y vistas dim_*, fact_*, rpt_*
+```
+
+Toda la carpeta está en `.gitignore`: contiene nombres, correos y documentos de
+toda la institución y **no debe salir del equipo**.
+
+---
+
+## Cómo ver la base
+
+Mientras un cliente tenga la base abierta, ciérralo antes de ejecutar el
+pipeline: DuckDB admite un solo proceso escritor a la vez.
+
+**Interfaz web de DuckDB.** Un editor SQL en el navegador, sin instalar nada:
+
+```bash
+python -c "import duckdb; c = duckdb.connect('data/warehouse/canvas.duckdb', read_only=True); c.sql('CALL start_ui()'); input('Enter para cerrar')"
+```
+
+La primera vez descarga la extensión `ui`, así que necesita internet. Se abre
+en solo lectura para que una consulta no pueda modificar la base.
+
+**DBeaver o DataGrip.** Nueva conexión de tipo DuckDB, apuntando al archivo
+`data/warehouse/canvas.duckdb`. Es lo más parecido a abrir MySQL Workbench.
+
+**Desde Python:**
+
+```python
+import duckdb
+con = duckdb.connect("data/warehouse/canvas.duckdb", read_only=True)
+con.sql("SELECT * FROM rpt_cursos_resumen LIMIT 10").show()
+```
+
+Consultas de ejemplo en [modelo-de-datos.md](modelo-de-datos.md#consultas-de-ejemplo).
+
+---
+
+## Estado actual y problemas conocidos
+
+Última carga: período 1328, 18 de agosto de 2026.
+
+| Problema | Efecto | Qué hacer |
+|---|---|---|
+| La carga se hizo antes de corregir el filtro de roles | Solo hay estudiantes: `rpt_carga_docente` y `rpt_cursos_sin_docente` salen vacías | Volver a extraer el período |
+| `--solo-cargar` elige la carpeta por **nombre**, no por fecha | Hoy tomaría `term_1331`, que está vacía, y reemplazaría `raw_courses` por una tabla vacía | No usarlo hasta corregirlo |
+| Usuarios, períodos y cuentas llegan **completos** en cada descarga, sin importar el período | Cargar varios períodos a la vez (`--term A --term B`) duplica usuarios, y cada matrícula se cuenta dos veces en los informes | Extraer un solo período o la cuenta completa |
 
 ---
 
@@ -12,169 +122,47 @@ Informes*: es el mismo mecanismo, llamado por API.
 
 | | Reports API (`provisioning_csv`) | REST paginada |
 |---|---|---|
-| Volumen | Tablas completas en un ZIP | 1 request por página |
-| Costo de cuota | ~7 puntos por informe | Miles de requests |
-| Latencia | Minutos (asíncrono) | Inmediato |
-| Uso | Carga masiva periódica | Deltas y datos puntuales |
+| Volumen | Tablas completas en un ZIP | Una petición por página |
+| Costo de cuota | ~7 puntos por informe | Miles de peticiones |
+| Latencia | Minutos (asíncrono) | Inmediata |
+| Uso | Carga masiva periódica | Datos puntuales y escritura |
 
-El pipeline usa **las dos**: Reports para el grueso (usuarios, cursos,
-matrículas), REST para lo que Reports no cubre (submissions, calificaciones al
-día) y para escribir en Canvas.
-
-Medición real (período 2026-2, cuenta completa de usuarios): ZIP de ~20 MB,
-256.551 usuarios, **7,2 puntos de cuota**. Reconstruir eso paginando habría
-costado decenas de miles de requests.
-
----
-
-## Arquitectura
-
-```
-Canvas Reports API ──┐
-                     ├─► CSV crudos (data/warehouse/raw/<term>_<ts>/)
-Canvas REST API ─────┘                │
-                                      ▼
-                        DuckDB  data/warehouse/canvas.duckdb
-                                      │
-                     raw_*  (crudo, todo VARCHAR, sin transformar)
-                                      │  views.sql
-                     dim_* / fact_* / rpt_*  (tipado + reglas de negocio)
-                                      │
-                     Power BI · consultas SQL · scripts de automatización
-```
-
-**Es ELT, no ETL**: el dato entra crudo y se transforma *dentro* de la base con
-SQL. Cambiar una regla de negocio es reescribir `views.sql` y volver a
-ejecutarlo — sin descargar nada de Canvas otra vez. Además el crudo queda
-siempre disponible para auditar de dónde salió una cifra.
-
-### Por qué todo entra como VARCHAR
-
-Los IDs de Canvas y los SIS ID son **identificadores, no cantidades**. Si
-DuckDB infiriera tipos, un SIS ID `000123` se cargaría como `123` y dejaría de
-casar con el mismo código en otra tabla. El tipado se aplica en las vistas,
-donde ya se sabe qué significa cada columna.
-
----
-
-## Uso
-
-```bash
-# Un período
-python -m canvas_warehouse provisioning --term 1328
-
-# Varios períodos de una vez
-python -m canvas_warehouse provisioning --term 1328 --term 1325
-
-# Recargar la base desde los CSV ya descargados (no llama a Canvas)
-python -m canvas_warehouse provisioning --solo-cargar
-```
-
-`--solo-cargar` es el modo de trabajo mientras se itera sobre `views.sql`:
-recarga en segundos y sin consumir cuota.
-
-### El filtro de roles importa
-
-Por defecto el script pide `TeacherEnrollment,StudentEnrollment,TaEnrollment`.
-Sin ese filtro, Canvas puede devolver **solo matrículas de estudiantes** — y
-entonces todos los cursos parecerían no tener docente asignado. Se comprobó en
-la primera corrida del período 2026-2: 79.100 matrículas, todas `student`.
-
-`rpt_cursos_sin_docente` está blindada contra ese falso positivo: si en la
-carga no hay ni un docente, devuelve 0 filas en vez de señalar toda la
-institución.
-
----
-
-## Resultado verificado (período 1328, 18-ago-2026)
-
-| Tabla | Filas |
-|---|---|
-| `raw_users` | 256.552 |
-| `raw_enrollments` | 79.100 |
-| `raw_courses` | 1.109 |
-| `raw_sections` | 1.109 |
-| `raw_terms` | 1.085 |
-| `raw_admins` | 68 |
-| `raw_accounts` | 45 |
-
-Tiempo: ~18 min de generación en Canvas + 8 s de carga. Coste: ~7 puntos de
-cuota. Control de integridad: la suma de matrículas de las vistas coincide
-exactamente con el crudo vigente (79.100 = 79.100).
-
-Hallazgo operativo inmediato: **36 cursos activos sin un solo estudiante**.
-
----
-
-## Modelo de datos
-
-**Dimensiones** — `dim_periodo`, `dim_curso`, `dim_usuario`, `dim_cuenta`
-**Hechos** — `fact_matricula`
-**Informes** — `rpt_matriculas`, `rpt_cursos_resumen`, `rpt_cursos_sin_docente`,
-`rpt_carga_docente`
-
-Reglas institucionales codificadas en `views.sql`:
-
-- El **nivel** (PREGRADO/POSGRADO) no es un campo de Canvas: se deduce del
-  nombre del período.
-- El **nombre del curso** es lo que sigue al último `/` del `long_name`.
-- Una matrícula cuenta como vigente si su estado es `active` o `concluded`
-  (`deleted` e `inactive` no).
-
-Si alguna regla no coincide con el criterio del área, se corrige en `views.sql`
-y se vuelve a aplicar; no hay que tocar Python.
-
----
-
-## Consultas de ejemplo
-
-```sql
--- Cursos publicados sin docente asignado
-SELECT * FROM rpt_cursos_sin_docente;
-
--- Estudiantes por facultad
-SELECT facultad, sum(estudiantes) AS total
-FROM rpt_cursos_resumen
-GROUP BY 1 ORDER BY 2 DESC;
-
--- Docentes con más de 5 cursos
-SELECT docente, cursos_asignados
-FROM rpt_carga_docente
-WHERE cursos_asignados > 5;
-```
+El pipeline usa Reports para el grueso. REST queda para lo que Reports no trae
+(calificaciones al día) y para escribir en Canvas.
 
 ---
 
 ## Conexión con Power BI
 
-DuckDB expone un driver ODBC. Una vez instalado, en Power BI:
-*Obtener datos > ODBC > DSN de DuckDB*, apuntando a
-`data/warehouse/canvas.duckdb`, e importar las vistas `rpt_*`.
+Todavía no hay ningún tablero conectado. Dos caminos:
 
-Alternativa sin ODBC: exportar las vistas a Parquet
-(`COPY rpt_matriculas TO 'x.parquet'`) y leerlas desde Power BI, que soporta
-Parquet nativamente.
+- **ODBC:** instalar el driver ODBC de DuckDB y en Power BI elegir
+  *Obtener datos > ODBC*, apuntando a `data/warehouse/canvas.duckdb`. Importar
+  las vistas `rpt_*`.
+- **Parquet:** exportar las vistas (`COPY rpt_matriculas TO 'x.parquet'`) y
+  leerlas desde Power BI, que soporta Parquet sin drivers.
 
 ---
 
 ## Notas operativas
 
-- **Períodos vacíos**: un período futuro puede devolver `courses.csv` y
-  `enrollments.csv` con 0 filas. El script lo marca como `<- vacía` en el
-  resumen; no es un error.
-- **Tablas partidas**: cuando una tabla es muy grande, Canvas la entrega como
+- **Períodos vacíos:** un período futuro puede traer `courses.csv` y
+  `enrollments.csv` con 0 filas. El resumen lo marca como `<- vacía`; no es un
+  error.
+- **Tablas partidas:** cuando una tabla es muy grande, Canvas la entrega como
   `enrollments_1.csv`, `_2.csv`… El cargador las une en una sola tabla.
-- **Informes ya programados**: la instancia tiene un `provisioning_csv`
+- **Informes ya programados:** la instancia tiene un `provisioning_csv`
   automático diario (~01:00). Conviene revisarlo antes de programar cargas
-  adicionales, para no duplicar trabajo.
+  propias, para no duplicar trabajo.
 
 ---
 
 ## Pendiente
 
-- Calificaciones: `provisioning_csv` no las trae. Vía REST
-  (`courses/:id/students/submissions`) o el informe `ilumno_grade_export_csv`,
-  ya disponible en la cuenta.
-- Carga incremental: hoy cada corrida reemplaza las tablas `raw_*`. Para
-  histórico entre períodos hace falta versionar por fecha de corte.
-- Automatización del refresco (tarea programada de Windows o similar).
+- **Calificaciones:** `provisioning_csv` no las trae. Vía REST
+  (`courses/:id/students/submissions`) o con el informe
+  `ilumno_grade_export_csv`, ya disponible en la cuenta.
+- **Carga incremental:** cada corrida reemplaza las tablas `raw_*`. Para
+  conservar histórico hay que versionar por fecha de corte.
+- **Refresco automático:** tarea programada de Windows o similar.
+- **Pruebas de calidad de datos** sobre las vistas.
