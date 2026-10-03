@@ -52,7 +52,7 @@ Eso no invalida pedirlo por Canvas Data; sí cambia la urgencia:
 | 3 · Almacenamiento | **Sí** — `course_storage_csv` | Opcional — CD2 añade el detalle por archivo |
 
 **Recomendación:** solicitar los tres a CD2 de todas formas (el trámite de
-acceso es el mismo y ya está en la [hoja de ruta, fase 4](00_vision-y-arquitectura-objetivo.md#fase-4--ampliar-continuo)),
+acceso es el mismo y ya está en la [hoja de ruta, fase 4](../../arquitectura/vision-y-arquitectura-objetivo.md#fase-4--ampliar-continuo)),
 pero resolver el 3 con `course_storage_csv` desde ya, porque no hay que
 esperar a nadie.
 
@@ -143,7 +143,7 @@ Grano: una fila por estudiante y actividad. Es la tabla central del informe.
 > **Nota sobre entregas ausentes:** `submissions` contiene filas con
 > `workflow_state = 'unsubmitted'` para estudiantes que nunca entregaron. No
 > filtrarlas: son precisamente las que alimentan la alerta de deserción
-> descrita en el [nivel 3 de valor](00_vision-y-arquitectura-objetivo.md#32-el-valor-en-tres-niveles).
+> descrita en el [nivel 3 de valor](../../arquitectura/vision-y-arquitectura-objetivo.md#32-el-valor-en-tres-niveles).
 
 ### 3.3 Tabla `scores` — totales por matrícula
 
@@ -176,7 +176,7 @@ período de calificación).
 > *proyección de riesgo* va `final_score`. **La regla institucional debe
 > escribirse antes de construir la vista**, o dos informes darán cifras
 > distintas — el escenario de inconsistencia advertido en la
-> [justificación](00_vision-y-arquitectura-objetivo.md#31-el-problema-enunciado-con-precisión).
+> [justificación](../../arquitectura/vision-y-arquitectura-objetivo.md#31-el-problema-enunciado-con-precisión).
 
 > **`override_score` no es opcional.** Si el docente fijó una nota manual, esa
 > es la nota real del estudiante. Una vista que ignore este campo reporta mal
@@ -304,7 +304,7 @@ es true; si no, seguir bajando.
 > correcto —devuelve una fila por actividad, con fechas plausibles— y estará
 > mal justamente para los estudiantes con ampliación, que son los que
 > interesan. Es el tipo de error silencioso que el documento de visión señala
-> como [más peligroso que no tener el dato](00_vision-y-arquitectura-objetivo.md#34-el-riesgo-de-no-hacerlo-bien).
+> como [más peligroso que no tener el dato](../../arquitectura/vision-y-arquitectura-objetivo.md#34-el-riesgo-de-no-hacerlo-bien).
 
 ### 4.5 Quizzes clásicos
 
@@ -417,7 +417,7 @@ requerimiento.
 
 Los tres informes necesitan las mismas dimensiones descriptivas. Ya existen
 como `dim_*` en el warehouse, alimentadas desde el *provisioning*
-([`views.sql`](../canvas_warehouse/sql/views.sql)) — ver
+([`views.sql`](../../../canvas_warehouse/sql/views.sql)) — ver
 [pregunta abierta 8.1](#81-cd2-reemplaza-o-convive-con-el-provisioning).
 
 ### 6.1 `courses`

@@ -355,7 +355,7 @@ Descarga el informe `provisioning_csv` de Canvas (users, courses, enrollments, t
 
 ### `python -m canvas_warehouse sistema-evaluacion` (`canvas_warehouse/sistema_evaluacion.py`)
 
-Carga el catálogo del Sistema de Evaluación (3 modelos, 22 planes, 128 actividades) desde CSV versionados y aplica su capa de vistas. No consume la API de Canvas: los CSV son la transcripción de los tres PDF oficiales de lineamiento y constituyen el "debe ser" contra el que se validarán los cursos. Ver [`sistema-evaluacion.md`](sistema-evaluacion.md).
+Carga el catálogo del Sistema de Evaluación (3 modelos, 22 planes, 128 actividades) desde CSV versionados y aplica su capa de vistas. No consume la API de Canvas: los CSV son la transcripción de los tres PDF oficiales de lineamiento y constituyen el "debe ser" contra el que se validarán los cursos. Ver [`sistema-evaluacion.md`](../warehouse/sistema-evaluacion.md).
 
 | | |
 |---|---|
@@ -370,7 +370,7 @@ Genera el Excel del diccionario de datos de Canvas Data 2: la matriz de tablas y
 
 | | |
 |---|---|
-| **Entrada** | Ninguna. El contenido vive en el propio módulo, transcrito de [`02_diccionario-datos-canvas-data.md`](02_diccionario-datos-canvas-data.md) y [`03_diccionario-campos-seguimiento.md`](03_diccionario-campos-seguimiento.md) |
+| **Entrada** | Ninguna. El contenido vive en el propio módulo, transcrito de [`diccionario-datos.md`](../warehouse/canvas-data-2/diccionario-datos.md) y [`campos-seguimiento.md`](../warehouse/canvas-data-2/campos-seguimiento.md) |
 | **Salida** | `-o RUTA` (por defecto un `.xlsx` en `data/`), con una hoja por informe mas la hoja `Criticos` |
 | **Cuota** | Ninguna: no habla con Canvas |
 | **Nota** | Las advertencias van en columna propia y en la hoja `Criticos`: son la parte que se pierde al pasar de prosa a celdas |

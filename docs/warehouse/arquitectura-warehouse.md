@@ -183,6 +183,6 @@ de infraestructura en lugar de cuatro esfuerzos separados.
 
 ---
 
-Documentación operativa en [warehouse.md](warehouse.md). El modelo de datos y
+Documentación operativa en [warehouse.md](guia-operacion.md). El modelo de datos y
 las reglas institucionales codificadas están en
 `canvas_warehouse/sql/views.sql`.

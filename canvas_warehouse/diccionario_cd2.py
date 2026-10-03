@@ -3,9 +3,9 @@
 Entregable para tramitar el acceso a CD2 ante Instructure: la matriz de tablas
 y campos a habilitar, con una hoja por informe.
 
-La fuente de verdad son los dos documentos de `docs/`:
-    - 02_diccionario-datos-canvas-data.md   (catálogo completo)
-    - 03_diccionario-campos-seguimiento.md  (recorte de seguimiento)
+La fuente de verdad son los dos documentos de `docs/warehouse/canvas-data-2/`:
+    - diccionario-datos.md   (catálogo completo)
+    - campos-seguimiento.md  (recorte de seguimiento)
 
 Este script NO los reemplaza: produce la vista tabular de lo mismo, para quien
 necesita marcar ítems en una hoja. Las advertencias van en la columna

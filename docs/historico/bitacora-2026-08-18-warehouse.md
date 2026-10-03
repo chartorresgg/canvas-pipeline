@@ -254,8 +254,8 @@ Costo de mantenimiento que añade:
 
 ## Referencias
 
-- [warehouse.md](warehouse.md) — documentación operativa
-- [arquitectura-warehouse-explicada.md](arquitectura-warehouse-explicada.md) —
+- [warehouse.md](../warehouse/guia-operacion.md) — documentación operativa
+- [arquitectura-warehouse-explicada.md](../warehouse/arquitectura-warehouse.md) —
   explicación conceptual: qué es un pipeline, qué es un warehouse, las cuatro
   capas
 - `scripts/07_warehouse/views.sql` — modelo de datos y reglas institucionales

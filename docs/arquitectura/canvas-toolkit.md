@@ -1,10 +1,10 @@
-# Arquitectura técnica — Canvas LMS Automation
+# canvas_toolkit — la librería central
 
 ## Visión general
 
-El proyecto sigue una arquitectura de dos capas: una librería central (`canvas_toolkit`, instalable con `pip install -e .`) que abstrae la comunicación con la API, y scripts operativos delgados organizados por dominio. Cada script consume `canvas_toolkit` en lugar de reimplementar autenticación, reintentos, paginación o logging.
+La automatización sigue una arquitectura de dos capas: una librería central (`canvas_toolkit`, instalable con `pip install -e .`) que abstrae la comunicación con la API, y scripts operativos delgados organizados por dominio. Cada script consume `canvas_toolkit` en lugar de reimplementar autenticación, reintentos, paginación o logging.
 
-> Las capas `models/` y `controllers/` de la arquitectura MVC original se retiraron junto con el código legacy: resultaron demasiado abstractas para tareas operativas concretas (ver `historial_desarrollo.md`, Fase 1).
+> Las capas `models/` y `controllers/` de la arquitectura MVC original se retiraron junto con el código legacy: resultaron demasiado abstractas para tareas operativas concretas (ver [historial_desarrollo.md](../historico/historial_desarrollo.md), Fase 1).
 
 ```
 ┌─────────────────────────────────────────────────┐
@@ -19,6 +19,11 @@ El proyecto sigue una arquitectura de dos capas: una librería central (`canvas_
         Canvas LMS API REST
         poli.instructure.com/api/v1/
 ```
+
+El warehouse (`canvas_warehouse/`) es un paquete aparte que reutiliza este
+cliente; la arquitectura del proyecto completo está en la
+[ficha técnica](ficha-tecnica.md). Cómo se organizan y escriben los scripts
+está en [automatización](../automatizacion/README.md).
 
 ---
 
@@ -132,61 +137,6 @@ Consolida lo que antes estaba copiado ≥3 veces entre scripts. Nada más entra 
 | `listar_cursos_por_termino(client, term_id, account_id?)` | Cursos de un término, paginados |
 | `a_fecha_local(iso)` / `formatear_fecha(iso)` | Conversión ISO-UTC → hora Colombia en un solo lugar |
 | `extraer_nombre_curso(nombre)` | Regla institucional: lo que sigue al último `/` |
-
----
-
-## Scripts operativos (`scripts/`)
-
-Cada subcarpeta es un dominio de negocio independiente. Los scripts leen un archivo de entrada (Excel/CSV) o piden parámetros por consola, llaman a la API de Canvas vía `canvas_toolkit`, y generan un reporte Excel con timestamp bajo `data/`.
-
-| Carpeta | Dominio |
-|---|---|
-| `02_courses/00_auditoria/` | Auditoría de configuración de cursos (solo lectura) |
-| `02_courses/01_pregrado_presencial/` | Creación masiva de cursos pregrado |
-| `02_courses/02_configuraciones/` | Publicación y asignación de sub-cuentas |
-| `02_courses/03_aulas_master/` | Carga de contenido a cursos (aulas máster) |
-| `02_courses/04_plantilla/` | Creación de cursos desde plantilla |
-| `02_courses/05_content_links/` | Auditoría de enlaces y páginas HTML |
-| `02_courses/duplicacion/` | Duplicación masiva de cursos |
-| `03_users/00_history_user/` | Historial de accesos y diagnóstico por usuario |
-| `03_users/01_enrollments/` | Matriculación masiva de estudiantes y docentes |
-| `03_users/02_profile/` | Perfil de usuario |
-| `03_users/03_course_users/` | Exportación de usuarios por curso |
-| `04_activities/assignments/` | Fechas, ampliaciones e informes de actividades |
-| `04_activities/discussions/` | Auditoría y gestión de foros |
-| `04_activities/quizzes_question_banks/` | Bancos de preguntas y cuestionarios |
-| `06_notas/` | Notas y calificaciones |
-| `local/planes_de_estudio/` | Planes de estudio (sin API Canvas) |
-
-### Estándar de script v3
-
-Todo script que **muta** Canvas debe tener: (1) modo dry-run, (2) validación previa de existencia, (3) confirmación explícita, (4) reporte Excel con resultado por fila, (5) salida con timestamp bajo `data/` vía `get_output_dir`. Los de solo lectura: (4) y (5). Los scripts de "segunda generación" (`00_enrollment`, `01_enrollment_docentes`, `00_courses`, `fechas_actividades_periodos`, `00_historial_usuario`, `01_informe_actividades`) son la referencia del patrón.
-
----
-
-## Flujo de datos típico
-
-```
-Archivo Excel/CSV (entrada)
-        │
-        ▼
-   io_utils.load_excel()
-        │
-        ▼
-   Validación de columnas
-        │
-        ▼
-   CanvasClient.get/post/put/paginate()
-        │
-   ┌────┴────┐
-  API OK   Error → logger.error() + registro en reporte
-   │
-   ▼
-   Lista de resultados
-        │
-        ▼
-   io_utils.save_excel()  →  data/<carpeta>/<nombre>_<timestamp>.xlsx
-```
 
 ---
 

@@ -6,8 +6,8 @@ razonamiento de *por qué* se decidió cada cosa vale tanto como el resultado.
 
 Documentos hermanos:
 - [bitacora-2026-08-18-warehouse.md](bitacora-2026-08-18-warehouse.md) — resumen ejecutivo
-- [arquitectura-warehouse-explicada.md](arquitectura-warehouse-explicada.md) — los conceptos
-- [warehouse.md](warehouse.md) — el manual de uso
+- [arquitectura-warehouse-explicada.md](../warehouse/arquitectura-warehouse.md) — los conceptos
+- [warehouse.md](../warehouse/guia-operacion.md) — el manual de uso
 
 ---
 

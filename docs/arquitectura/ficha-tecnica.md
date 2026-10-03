@@ -228,9 +228,9 @@ La arquitectura deja preparados estos crecimientos sin rediseño:
 
 | Documento | Para qué |
 |---|---|
-| `docs/arquitectura-warehouse.md` | Explicación narrativa del warehouse |
-| `docs/warehouse.md` | Guía de operación |
-| `docs/00_vision-y-arquitectura-objetivo.md` | Visión, justificación y hoja de ruta |
-| `docs/01_preguntas-y-decisiones.md` | Decisiones abiertas |
-| `docs/sistema-evaluacion.md` | Catálogo del Sistema de Evaluación |
+| `docs/warehouse/arquitectura-warehouse.md` | Explicación narrativa del warehouse |
+| `docs/warehouse/guia-operacion.md` | Guía de operación |
+| `docs/arquitectura/vision-y-arquitectura-objetivo.md` | Visión, justificación y hoja de ruta |
+| `docs/arquitectura/preguntas-y-decisiones.md` | Decisiones abiertas |
+| `docs/warehouse/sistema-evaluacion.md` | Catálogo del Sistema de Evaluación |
 | `canvas_warehouse/sql/views.sql` | Modelo de datos y reglas de negocio |

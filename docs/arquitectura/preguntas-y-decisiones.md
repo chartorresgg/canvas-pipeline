@@ -1,7 +1,7 @@
 # Preguntas abiertas y decisiones pendientes
 
 Segunda ronda de preguntas sobre el proyecto, posteriores a
-[`00_vision-y-arquitectura-objetivo.md`](00_vision-y-arquitectura-objetivo.md).
+[`vision-y-arquitectura-objetivo.md`](vision-y-arquitectura-objetivo.md).
 Ocho preguntas planteadas, más un bloque de preguntas que todavía no se han
 hecho y que conviene hacerse pronto.
 
