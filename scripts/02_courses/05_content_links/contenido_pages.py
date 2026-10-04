@@ -1,3 +1,27 @@
+"""Audita las páginas de los cursos de uno o varios períodos y valida sus enlaces.
+
+Recorre todas las páginas de cada curso, analiza su HTML con BeautifulSoup y
+comprueba enlaces e imágenes contra el servidor de destino. Detecta enlaces e
+imágenes rotos, páginas sin contenido y recursos servidos por HTTP inseguro.
+
+Solo lectura: no modifica ninguna página.
+
+Entrada:
+    Períodos académicos, pedidos por consola (uno o varios IDs separados por
+    comas). Un menú permite cambiar los períodos y el tiempo de espera antes
+    de generar el informe.
+
+Salida:
+    data/02_courses/content_links/informe_paginas_enlaces_<periodos>_<fecha>.xlsx
+    con hojas de detalle por página, enlaces e imágenes rotos, resúmenes por
+    curso y por período, y los cursos con más problemas.
+
+Uso:
+    python scripts/02_courses/05_content_links/contenido_pages.py [--timeout 10] [--account_id 1]
+
+    --timeout es el tiempo de espera, en segundos, al validar cada enlace. El
+    análisis puede tardar mucho: cada enlace externo es una petición.
+"""
 import os
 import sys
 import argparse

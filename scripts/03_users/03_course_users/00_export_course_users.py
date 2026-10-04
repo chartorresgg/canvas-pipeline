@@ -1,4 +1,15 @@
 #!/usr/bin/env python3
+"""Exporta a Excel los usuarios matriculados en un curso de Canvas.
+
+Solo lectura. Pide el ID de Canvas del curso por consola y descarga todos sus
+usuarios, sin importar el rol, con todos los campos que devuelve la API.
+
+Salida:
+    data/03_users/course_users/usuarios_<curso>_<fecha>.xlsx
+
+Uso:
+    python scripts/03_users/03_course_users/00_export_course_users.py
+"""
 import sys
 import pandas as pd
 from pathlib import Path

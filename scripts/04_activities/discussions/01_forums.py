@@ -1,3 +1,29 @@
+"""Audita y configura los foros de los cursos de las asignaturas del catálogo.
+
+Los cursos se eligen por período y por asignatura, a partir del catálogo de
+data/00_asignaturas/ (asignaturas_subgrupos.xlsx o, si no existe,
+asignaturas_foros.csv). La lectura revisa en cada foro la publicación, la
+rúbrica, la imagen institucional, la asociación a SUBGRUPOS y el SpeedGrader
+filtrado por grupo.
+
+Escribe en Canvas desde varias opciones del menú: asociar foros a SUBGRUPOS,
+fijarlos, publicarlos o despublicarlos, activar la rúbrica y el SpeedGrader
+por grupo. Al arrancar pregunta el modo: simulación (dry-run) o ejecución
+real. Las ediciones que el token no puede hacer por sí solo, como las de
+rúbrica, usan una matrícula temporal con el rol Operador
+(canvas_toolkit/operador.py); la opción 9 limpia las que hayan quedado
+pendientes.
+
+Salida:
+    Excel en data/04_activities/discussions/, con una fila por foro y una
+    columna por cada verificación (opción 4 del menú).
+
+Uso:
+    python scripts/04_activities/discussions/01_forums.py
+
+Configurable en el script: IMAGE_URL_TO_CHECK, la imagen institucional que
+se busca en cada foro.
+"""
 import sys
 import re
 import threading

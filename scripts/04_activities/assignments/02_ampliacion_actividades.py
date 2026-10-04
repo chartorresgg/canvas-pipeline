@@ -1,3 +1,36 @@
+"""Amplía fechas de entrega y concede intentos extra a estudiantes en Canvas.
+
+Escribe en Canvas: crea, modifica y elimina overrides de actividades por
+estudiante. Al arrancar pregunta el modo: simulación (dry-run, no cambia nada
+y muestra qué haría) o ejecución real, con confirmación.
+
+Opciones del menú:
+    1. Ampliación por IDs de cursos.
+    2. Ampliación por IDs de períodos (todos sus cursos).
+    3. Ampliación con formato específico.
+    4. Un estudiante individual, por PIDM o por cédula.
+    5. Estudiantes tardíos, desde la base Excel institucional o un CSV corto.
+    6. Lote desde la base de solicitudes en Excel.
+    7. Ver el estado de las actividades (vencida, próxima, activa).
+    8. Revertir o eliminar una extensión.
+    9. Informe de las operaciones de la sesión.
+
+Archivos de entrada (opciones 4 a 6):
+    - Cédula → PIDM: Matriculados_con_Materias.xlsx en OneDrive, o la ruta de
+      la variable MATRICULADOS_FILE.
+    - Base de solicitudes: "Ampliación de Fechas.xlsx" en OneDrive, o la ruta
+      de AMPLIACIONES_FILE.
+    - Tardíos: estudiantes_tardíos.xlsx, con columnas de ID SIS del curso,
+      PIDM y período. Guarda un checkpoint para retomar una corrida larga.
+
+Salida:
+    Excel en data/04_activities/assignments/: el informe de la sesión
+    (informe_ampliaciones_<fecha>.xlsx) y el resultado de cada lote; los
+    archivos de una simulación llevan el sufijo _simulado.
+
+Uso:
+    python scripts/04_activities/assignments/02_ampliacion_actividades.py
+"""
 import csv
 import difflib
 import json

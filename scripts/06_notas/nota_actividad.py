@@ -1,3 +1,22 @@
+"""Genera informes de calificaciones de los cursos elegidos.
+
+Solo lectura: no modifica ninguna calificación.
+
+Los cursos se eligen desde un menú: por períodos completos, o cursos
+específicos por ID, por búsqueda de nombre o código, o desde un archivo
+CSV/TXT. Hay tres tipos de informe:
+    a) Nota por actividad: cada actividad de cada estudiante.
+    b) Nota por curso: puntos obtenidos frente a posibles por estudiante.
+    c) Ambos.
+
+Salida:
+    Excel en data/06_notas/ (informe_notas_…_<fecha>.xlsx), con hojas de
+    detalle, estadísticas, cursos procesados, entregas sin calificar y
+    entregas tardías; en modo períodos, una hoja por período.
+
+Uso:
+    python scripts/06_notas/nota_actividad.py
+"""
 import sys
 import pandas as pd
 from datetime import datetime
