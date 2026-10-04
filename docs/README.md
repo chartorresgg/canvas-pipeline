@@ -50,6 +50,7 @@ docs/
 | Documento | Contenido |
 |---|---|
 | [guia-operacion.md](warehouse/guia-operacion.md) | Cómo se ejecuta, dónde quedan los datos, cómo verlos y problemas conocidos |
+| [flujo-de-datos.md](warehouse/flujo-de-datos.md) | Diagramas: dónde vive el dato en cada paso y en qué orden ocurre la extracción |
 | [modelo-de-datos.md](warehouse/modelo-de-datos.md) | Capas, diagrama entidad-relación, granularidad de cada vista y reglas de negocio |
 | [arquitectura-warehouse.md](warehouse/arquitectura-warehouse.md) | Explicación narrativa: qué es un pipeline y un warehouse, y cómo encaja |
 | [sistema-evaluacion.md](warehouse/sistema-evaluacion.md) | Catálogo del Sistema de Evaluación como referencia versionada |

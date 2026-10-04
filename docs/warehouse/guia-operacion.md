@@ -6,6 +6,7 @@ Cómo ejecutar el pipeline, dónde quedan los datos y cómo consultarlos.
 |---|---|
 | Entender qué es y por qué está diseñado así | [arquitectura-warehouse.md](arquitectura-warehouse.md) |
 | Saber qué tablas y vistas hay y cómo se relacionan | [modelo-de-datos.md](modelo-de-datos.md) |
+| Ver en un diagrama por dónde pasa el dato y en qué orden | [flujo-de-datos.md](flujo-de-datos.md) |
 | El catálogo del Sistema de Evaluación | [sistema-evaluacion.md](sistema-evaluacion.md) |
 
 ---
