@@ -50,13 +50,14 @@ Auditoría de cursos por período, **solo lectura**, con dos niveles de informe:
 
 ### `scripts/02_courses/05_content_links/contenido_pages.py` `canvas_toolkit`
 
-Audita el contenido HTML de las páginas de los cursos usando BeautifulSoup: detecta imágenes rotas, enlaces externos y problemas de estructura de plantilla.
+Audita el contenido HTML de las páginas de los cursos usando BeautifulSoup y valida sus enlaces: detecta enlaces e imágenes rotos, páginas sin contenido y recursos servidos por HTTP inseguro. Solo lectura.
 
 | | |
 |---|---|
-| **Entrada** | Lista de cursos (configurable en el script) |
-| **Salida** | Reporte de estado de páginas por curso |
+| **Entrada** | Períodos académicos, pedidos por consola. `--timeout` fija la espera por enlace |
+| **Salida** | `data/02_courses/content_links/informe_paginas_enlaces_<periodos>_<fecha>.xlsx` |
 | **Dependencia adicional** | `beautifulsoup4` |
+| **Cuidado** | Puede tardar mucho: cada enlace externo es una petición |
 
 ---
 
@@ -191,12 +192,13 @@ Con la matrícula eliminada Canvas deja de exponer las entregas del estudiante (
 
 ### `scripts/04_activities/assignments/02_ampliacion_actividades.py` `canvas_toolkit`
 
-Amplía las fechas de entrega de actividades y gestiona intentos por estudiante (overrides). Soporta modo individual interactivo y modo lote desde CSV. Sistema de caché, presets de fecha y reporte de operaciones.
+Amplía las fechas de entrega de actividades y gestiona intentos por estudiante (overrides). Menú de 9 opciones: por cursos, por períodos, un estudiante, estudiantes tardíos, lote desde la base de solicitudes, estado de actividades, reversión e informe. Arranca preguntando simulación (dry-run) o ejecución real.
 
 | | |
 |---|---|
 | **Entrada (opción 5 — lote)** | `scripts/04_activities/assignments/estudiantes_tardios.csv` con columnas `PIDM` y `curso_id` |
 | **Entrada (opciones 1–4)** | Interactiva: IDs de curso/período o, en la opción 4, PIDM o cédula del estudiante |
+| **Entrada (opción 6 — base de solicitudes)** | `Ampliación de Fechas.xlsx` en OneDrive (`AMPLIACIONES_FILE` para otra ruta) |
 | **Entrada (opción 4 — cédula)** | `Ambientes de Aprendizaje BI/Banner Data/Matriculados_con_Materias.xlsx` en OneDrive (`MATRICULADOS_FILE` para otra ruta): traduce `NUMERO_DOCUMENTO` → `PIDM` filtrando por `AÑO` (actual y anterior) |
 | **Salida** | Overrides aplicados en Canvas; Excel de informe de sesión |
 
@@ -295,11 +297,12 @@ Censo, control de calidad y administracion de las Aulas Máster (cursos semilla 
 
 ### `scripts/04_activities/discussions/01_forums.py` `canvas_toolkit`
 
-Audita y gestiona foros de Ciencias Básicas en Canvas: verifica publicación, rúbrica, imagen institucional, grupos SUBGRUPOS y SpeedGrader. Permite corregir la configuración desde el menú.
+Audita y configura los foros de los cursos de las asignaturas del catálogo: verifica publicación, rúbrica, imagen institucional, grupos SUBGRUPOS y SpeedGrader. **Escribe en Canvas** desde el menú (asociar a SUBGRUPOS, fijar, publicar, rúbrica, SpeedGrader), con simulación (dry-run) o ejecución real al arrancar.
 
 | | |
 |---|---|
-| **Entrada** | `scripts/04_activities/discussions/Ciencias_Basicas.xlsx` (hoja `Foros`, columna `canvas_course_id`) |
+| **Entrada** | Período y asignaturas elegidos por consola, sobre el catálogo `data/00_asignaturas/asignaturas_subgrupos.xlsx` (o `asignaturas_foros.csv`) |
+| **Operador** | Las ediciones de rúbrica usan una matrícula temporal con el rol Operador; la opción 9 limpia las pendientes |
 | **Salida** | Excel en `data/04_activities/discussions/` con una fila por foro y columnas booleanas |
 | **Configurable en el script** | `IMAGE_URL_TO_CHECK` — URL de la imagen institucional a verificar |
 
@@ -323,12 +326,12 @@ Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáti
 
 ### `scripts/06_notas/nota_actividad.py` `canvas_toolkit`
 
-Informe de calificaciones por actividad para los cursos que se elijan: nota obtenida frente a la máxima, estadísticas por curso y el detalle de quién quedó sin calificar.
+Informes de calificaciones de los cursos que se elijan, en tres tipos: nota por actividad, nota por curso o ambos. Incluye estadísticas, entregas sin calificar y entregas tardías.
 
 | | |
 |---|---|
-| **Entrada** | Periodos y cursos, elegidos por consola |
-| **Salida** | `data/06_notas/informe_notas_cursos_especificos_<fecha>.xlsx`, con las hojas `Notas_Detalladas`, `Estadisticas`, `Cursos_Procesados` y `Sin_Calificar` |
+| **Entrada** | Por consola: períodos completos, o cursos específicos por ID, por búsqueda de nombre o código, o desde un archivo CSV/TXT |
+| **Salida** | Excel en `data/06_notas/` (`informe_notas_…_<fecha>.xlsx`); en modo períodos, una hoja por período |
 | **Nota** | Solo lectura: no modifica ninguna calificación |
 
 ---

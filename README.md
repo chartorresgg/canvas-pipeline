@@ -89,7 +89,7 @@ canvas-pipeline/
 │   ├── 04_activities/       # Actividades, foros, bancos de preguntas
 │   ├── 06_notas/            # Notas y calificaciones
 │   └── local/               # Utilidades sin API (planes de estudio)
-├── tests/                   # 20 módulos de pruebas (unittest + mocks)
+├── tests/                   # 23 módulos de pruebas (unittest + mocks), también de la documentación
 ├── docs/                    # Documentación técnica y de decisiones
 ├── data/                    # Salida de reportes (gitignored)
 └── logs/                    # Logs de ejecución (gitignored)
@@ -131,7 +131,7 @@ save_excel(resultados, get_output_dir(__file__) / "reporte.xlsx")
 
 ## Stack
 
-Python 3.9+ · Canvas REST API + Reports API · DuckDB · pandas · Power BI
+Python 3.10+ · Canvas REST API + Reports API · DuckDB · pandas · Power BI
 
 | Capa              | Herramienta                                | Estado     |
 | ----------------- | ------------------------------------------ | ---------- |
@@ -141,7 +141,7 @@ Python 3.9+ · Canvas REST API + Reports API · DuckDB · pandas · Power BI
 | Consumo           | Power BI · SQL · scripts                   | Parcial    |
 | Documentación     | Markdown + Mermaid + ADRs                  | Parcial    |
 | Orquestación      | Tarea Programada → Dagster si escala       | **Falta**  |
-| Calidad de datos  | SQL asserts → dbt tests                    | **Falta**  |
+| Calidad de datos  | SQL asserts → dbt tests                    | Iniciado   |
 | CI/CD             | GitHub Actions                             | **Falta**  |
 | Observabilidad    | Alertas + `meta_ejecuciones`               | **Falta**  |
 
@@ -155,17 +155,18 @@ Ordenada por retorno sobre esfuerzo. Detalle y justificación en
 **Fase 1 — Cimentar** *(en curso)*
 
 - [ ] CI en GitHub Actions — la brecha de mayor retorno
-- [ ] Cinco diagramas C4 en Mermaid dentro del repo
+- [ ] Diagramas C4 en Mermaid (los del warehouse ya están: flujo de datos, secuencia y entidad-relación)
 - [ ] ADRs retroactivos de las cuatro decisiones ya tomadas
 - [ ] Medir el ahorro actual: qué scripts se usan y cuánto tiempo ahorran
-- [ ] Resolver el test de subgrupos que falla por el CSV excluido
+- [x] Resolver el test de subgrupos que falla por el CSV excluido
 
 **Fase 2 — Completar el warehouse**
 
 - [ ] Calificaciones (REST o `ilumno_grade_export_csv`)
-- [ ] Pruebas de calidad de datos como SQL asserts
+- [ ] Pruebas de calidad de datos como SQL asserts *(iniciado: cada carga rechaza claves repetidas)*
 - [ ] Carga incremental con versionado por fecha de corte
 - [ ] Power BI conectado a las vistas `rpt_*`
+- [ ] Política de retención para las descargas de `data/warehouse/raw/`
 
 **Fase 3 — Automatizar**
 
@@ -198,8 +199,12 @@ código. El [índice](docs/README.md) indica qué leer según lo que necesites.
 ## Pruebas
 
 ```bash
-python -m unittest discover -s tests -v
+python -m unittest discover -s tests      # sin dependencias extra
+python -m pytest -q                       # si tienes pytest instalado
 ```
+
+Además del código, las pruebas validan la documentación: que ningún enlace
+entre documentos esté roto y que cada script tenga su ficha en el catálogo.
 
 ---
 

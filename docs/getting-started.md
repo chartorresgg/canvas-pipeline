@@ -4,7 +4,7 @@
 
 | Herramienta | Versión mínima | Notas |
 |---|---|---|
-| Python | 3.9+ | Recomendado: 3.11+ |
+| Python | 3.10+ | Recomendado: 3.11+. El código usa anotaciones del tipo `str \| None`, que Python 3.9 no admite |
 | Git | cualquiera | Para clonar y versionar |
 | VS Code o PyCharm | cualquiera | IDE recomendado |
 | Token de Canvas API | — | Ver sección de credenciales |

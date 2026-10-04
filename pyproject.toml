@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "canvas-toolkit"
 version = "3.0.0"
 description = "Librería central de automatización Canvas LMS — Politécnico Grancolombiano"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "pandas",
     "requests",
