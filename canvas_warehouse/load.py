@@ -145,6 +145,25 @@ def transaccion(con: duckdb.DuckDBPyConnection) -> Iterator[duckdb.DuckDBPyConne
     con.execute("COMMIT")
 
 
+def claves_repetidas(con: duckdb.DuckDBPyConnection,
+                     claves: dict[str, str]) -> dict[str, int]:
+    """Cuántos valores repetidos tiene la clave de cada vista: {vista: n}.
+
+    Solo devuelve las vistas con repeticiones. Una dimensión con la clave
+    repetida multiplica las filas de todo lo que se une a ella, y el error no
+    se ve hasta que alguien cuadra una cifra a mano.
+    """
+    repetidas = {}
+    for vista, clave in claves.items():
+        n = con.execute(
+            f'SELECT count(*) FROM (SELECT "{clave}" FROM "{vista}" '
+            f'GROUP BY "{clave}" HAVING count(*) > 1)'
+        ).fetchone()[0]
+        if n:
+            repetidas[vista] = n
+    return repetidas
+
+
 def tablas_existentes(con: duckdb.DuckDBPyConnection) -> set[str]:
     filas = con.execute(
         "SELECT table_name FROM information_schema.tables"

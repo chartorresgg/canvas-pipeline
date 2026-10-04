@@ -27,6 +27,7 @@ flowchart LR
     end
     subgraph plata["Plata · dim_* / fact_* (vistas)"]
         du[dim_usuario]
+        dl[dim_login]
         dc[dim_curso]
         dp[dim_periodo]
         dcu[dim_cuenta]
@@ -39,6 +40,7 @@ flowchart LR
         rcd[rpt_carga_docente]
     end
     ru --> du
+    ru --> dl
     rc --> dc
     rt --> dp
     ra --> dcu
@@ -73,6 +75,7 @@ erDiagram
     dim_cuenta  ||--o{ dim_cuenta : "cuenta_padre_id"
     dim_curso   ||--o{ fact_matricula : "curso_id"
     dim_usuario ||--o{ fact_matricula : "usuario_id"
+    dim_usuario ||--|{ dim_login : "usuario_id"
 
     dim_periodo {
         BIGINT periodo_id PK
@@ -111,6 +114,15 @@ erDiagram
         VARCHAR nombre_completo
         VARCHAR email
         VARCHAR estado
+        BIGINT cantidad_logins
+    }
+    dim_login {
+        BIGINT usuario_id FK
+        VARCHAR usuario_sis_id
+        VARCHAR login
+        VARCHAR email
+        VARCHAR estado
+        BOOLEAN es_pidm
     }
     fact_matricula {
         BIGINT curso_id FK
@@ -140,7 +152,8 @@ personas.
 |---|---|---|---|
 | `dim_periodo` | Un período académico | `raw_terms` | `nivel` se deduce del nombre (ver reglas) |
 | `dim_curso` | Un curso | `raw_courses` | `nombre_curso` se extrae de `nombre_completo` (ver reglas) |
-| `dim_usuario` | Una persona | `raw_users` | `email` en minúsculas; `usuario_sis_id` es el PIDM |
+| `dim_usuario` | Una persona (un usuario de Canvas) | `raw_users` | Si la persona tiene varios logins, se elige uno (ver reglas). `cantidad_logins` dice cuántos tiene |
+| `dim_login` | Un login (cuenta de acceso) | `raw_users` | Todos los logins, tal como los trae Canvas. `es_pidm` marca los SIS ID numéricos |
 | `dim_cuenta` | Una cuenta o subcuenta (facultad) | `raw_accounts` | `cuenta_padre_id` forma el árbol de subcuentas |
 
 ### Hechos
@@ -170,6 +183,7 @@ el del área, se corrige en `views.sql` y se reaplica; Python no se toca.
 | Nivel del período | `dim_periodo.nivel` | `POSGRADO` si el nombre contiene "POSGRADO", `PREGRADO` si contiene "PREGRADO", si no `OTRO` |
 | Nombre real del curso | `dim_curso.nombre_curso` | Lo que sigue al último `/` del nombre largo |
 | Matrícula vigente | `fact_matricula.es_vigente` | Estado `active` o `concluded`; `deleted` e `inactive` no cuentan |
+| Login que representa a la persona | `dim_usuario` | `users.csv` trae una fila por login. Se elige el de SIS ID numérico (PIDM); si no decide, el activo; si tampoco, el primero en orden alfabético. Decidido el 3-oct-2026 a falta de un lineamiento institucional: hay personas con cuentas de estudiante y docente, o de administrativo y docente |
 | Sin falso positivo | `rpt_cursos_sin_docente` | Si la carga no trae ningún docente, devuelve 0 filas en vez de marcar toda la institución |
 
 ### Dos trampas de SQL que las vistas evitan

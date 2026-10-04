@@ -171,6 +171,77 @@ class TestCargaDeExtremoAExtremo(Base):
         self.assertEqual(provisioning.main(["--carpeta", "x"]), 1)
 
 
+class TestDimUsuario(Base):
+    """users.csv trae una fila por login; dim_usuario debe dar una por persona.
+
+    Los usuarios reproducen los casos reales de la carga del 3-oct-2026
+    (con datos inventados): el criterio es PIDM numérico primero, después el
+    login activo y por último el orden alfabético.
+    """
+
+    USUARIOS = (
+        "canvas_user_id,user_id,login_id,first_name,last_name,email,status\n"
+        # Docente con dos logins activos: se matricula una vez y antes salía
+        # dos veces en los informes.
+        "1,406069,jforero@x.co,John,Forero,jforero@x.co,active\n"
+        "1,janforeroc,janforeroc@x.co,John,Forero,janforeroc@x.co,active\n"
+        # PIDM suspendido frente a login de texto activo: gana el PIDM.
+        "2,80315,ksalazar@x.co,Kerly,Salazar,ksalazar@x.co,suspended\n"
+        "2,kesalazar3,kesalazar3@x.co,Kerly,Salazar,kesalazar3@x.co,active\n"
+        # Dos SIS ID de texto: desempate alfabético ('1' va antes que 'v').
+        "3,lrinconv,lrinconv@x.co,Luis,Rincon,lrinconv@x.co,suspended\n"
+        "3,lrincon1.nuevo,lrincon1@x.co,Luis,Rincon,lrincon1@x.co,suspended\n"
+        "4,000104,eva,Eva,Gil,eva@x.co,active\n"
+    )
+
+    def setUp(self):
+        super().setUp()
+        globales = dict(CSV, **{"users.csv": self.USUARIOS})
+        self.periodo("term_100_20260801_080000", 1, 100,
+                     [(1, "teacher"), (4, "student")], globales=globales)
+        self.assertEqual(provisioning.main(["--solo-cargar"]), 0)
+
+    def test_una_fila_por_persona(self):
+        self.assertEqual(self.consultar(
+            "SELECT count(*), count(DISTINCT usuario_id) FROM dim_usuario"), [(4, 4)])
+
+    def test_criterio_de_eleccion(self):
+        elegidos = dict(self.consultar(
+            "SELECT usuario_id, usuario_sis_id FROM dim_usuario"))
+        self.assertEqual(elegidos[1], "406069")          # PIDM sobre texto
+        self.assertEqual(elegidos[2], "80315")           # PIDM aunque esté suspendido
+        self.assertEqual(elegidos[3], "lrincon1.nuevo")  # alfabético
+        self.assertEqual(elegidos[4], "000104")          # conserva los ceros
+
+    def test_dim_login_conserva_todos(self):
+        self.assertEqual(self.consultar("SELECT count(*) FROM dim_login")[0][0], 7)
+        self.assertEqual(self.consultar(
+            "SELECT cantidad_logins FROM dim_usuario WHERE usuario_id = 1")[0][0], 2)
+
+    def test_la_matricula_del_docente_no_se_duplica(self):
+        self.assertEqual(self.consultar("SELECT count(*) FROM rpt_matriculas")[0][0], 2)
+        self.assertEqual(self.consultar(
+            "SELECT count(*), sum(asignaciones) FROM rpt_carga_docente"), [(1, 1)])
+
+
+class TestClavesRepetidas(Base):
+    def test_una_dimension_con_clave_repetida_revierte_la_carga(self):
+        self.periodo("term_100_20260801_080000", 1, 100, [(1, "student")])
+        self.assertEqual(provisioning.main(["--solo-cargar"]), 0)
+
+        # Descarga nueva con el mismo curso dos veces: dim_curso repetiría la
+        # clave y cada matrícula de ese curso se contaría doble.
+        carpeta = self.periodo("term_100_20260802_080000", 1, 100, [(2, "student")])
+        cursos = curso(1, 100)
+        (carpeta / "courses.csv").write_text(
+            cursos + cursos.splitlines()[1] + "\n", encoding="utf-8")
+
+        self.assertEqual(provisioning.main(["--solo-cargar"]), 1)
+        # Se revirtió: siguen las matrículas de la carga anterior.
+        self.assertEqual(self.consultar(
+            "SELECT canvas_user_id FROM raw_enrollments"), [("1",)])
+
+
 class TestTransaccion(unittest.TestCase):
     def test_un_error_revierte_tablas_y_vistas(self):
         con = duckdb.connect()

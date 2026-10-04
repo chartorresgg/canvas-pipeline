@@ -28,6 +28,7 @@ from .load import (
     PREFIJO_RAW,
     aplicar_vistas,
     cargar_directorio,
+    claves_repetidas,
     conectar,
     nombre_tabla,
     ruta_warehouse,
@@ -53,6 +54,17 @@ TABLAS = ("users", "accounts", "courses", "enrollments", "terms", "sections", "a
 # se anexaran, cada usuario quedaría repetido y cada matrícula se contaría
 # una vez por descarga en los informes.
 TABLAS_GLOBALES = ("users", "accounts", "terms", "admins")
+
+# Clave de cada dimensión: tiene que identificar una sola fila. Se comprueba
+# en cada carga porque los datos de Canvas no siempre cumplen lo que el
+# modelo supone: users.csv trae una fila por login, y dim_usuario repetía
+# personas hasta que se corrigió.
+CLAVES_DIMENSIONES = {
+    "dim_periodo": "periodo_id",
+    "dim_curso": "curso_id",
+    "dim_usuario": "usuario_id",
+    "dim_cuenta": "cuenta_id",
+}
 
 # Sufijo de fecha que carpeta_descarga() pone a cada descarga.
 _FECHA_CARPETA = re.compile(r"_(\d{8}_\d{6})$")
@@ -232,6 +244,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         with transaccion(con):
             resumen = cargar_directorio(con, archivos)
             aplicar_vistas(con, SQL_VISTAS, requeridas=requeridas)
+            repetidas = claves_repetidas(con, CLAVES_DIMENSIONES)
+            if repetidas:
+                detalle = ", ".join(f"{v}: {n}" for v, n in repetidas.items())
+                raise RuntimeError(
+                    f"Claves repetidas en las dimensiones ({detalle}); los "
+                    "informes contarían filas de más.")
     except (RuntimeError, duckdb.Error) as e:
         logger.error(f"{e} -- Se revirtió la carga: la base quedó como estaba.")
         return 1

@@ -103,7 +103,7 @@ El warehouse es un paquete propio, `canvas_warehouse/`, separado de la librería
 | Tipo | Objetos | Contenido |
 |---|---|---|
 | Bronce | `raw_users`, `raw_courses`, `raw_enrollments`, `raw_sections`, `raw_terms`, `raw_accounts`, `raw_admins` | CSV de Canvas tal cual |
-| Dimensiones | `dim_periodo`, `dim_curso`, `dim_usuario`, `dim_cuenta` | Entidades descriptivas, tipadas |
+| Dimensiones | `dim_periodo`, `dim_curso`, `dim_usuario`, `dim_login`, `dim_cuenta` | Entidades descriptivas, tipadas |
 | Hechos | `fact_matricula` | Usuario × curso × rol, con bandera de vigencia |
 | Informes | `rpt_matriculas`, `rpt_cursos_resumen`, `rpt_cursos_sin_docente`, `rpt_carga_docente` | Tablas anchas listas para consumo |
 
@@ -118,6 +118,9 @@ carga en la base principal.
   del nombre del período.
 - El **nombre real del curso** es lo que sigue al último `/` del nombre largo.
 - **Matrícula vigente** = estado `active` o `concluded`.
+- **Una fila por persona:** Canvas entrega una fila por login. Si alguien
+  tiene varios, `dim_usuario` elige el de PIDM numérico, después el activo; la
+  vista `dim_login` los conserva todos.
 - `rpt_cursos_sin_docente` devuelve 0 filas si la carga no trae ningún
   docente, en vez de marcar toda la institución como falso positivo.
 
@@ -193,7 +196,7 @@ automatizadas en verde, 142 commits en 16 meses, y un ejecutable
 | Consumo | Power BI | Pendiente de conectar |
 | CI/CD | GitHub Actions | **Falta** |
 | Orquestación | Tarea programada → Dagster si escala | **Falta** |
-| Calidad de datos | Asserts SQL → dbt tests | **Falta** (hoy el control es manual) |
+| Calidad de datos | Asserts SQL → dbt tests | **Iniciado**: cada carga verifica que las dimensiones no repitan su clave; faltan integridad referencial y rangos |
 | Observabilidad | Alertas + tabla `meta_ejecuciones` | **Falta** (solo logs locales) |
 | Decisiones | ADR | **Falta** (las decisiones están documentadas en prosa) |
 

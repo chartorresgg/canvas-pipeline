@@ -45,6 +45,33 @@ SELECT
     TRY_CAST(end_date   AS TIMESTAMP)       AS fecha_fin
 FROM raw_courses;
 
+-- users.csv trae una fila por LOGIN, no por persona: un usuario de Canvas con
+-- dos cuentas de acceso aparece dos veces con el mismo canvas_user_id. Esta
+-- vista los conserva todos; dim_usuario elige uno.
+CREATE OR REPLACE VIEW dim_login AS
+SELECT
+    CAST(canvas_user_id AS BIGINT)          AS usuario_id,
+    user_id                                 AS usuario_sis_id,
+    login_id                                AS login,
+    lower(email)                            AS email,
+    status                                  AS estado,
+    -- El PIDM de Banner es numérico; los SIS ID de texto (janforeroc,
+    -- kesalazar3…) son cuentas sin un lineamiento institucional que diga
+    -- cuál es la principal.
+    coalesce(regexp_full_match(user_id, '[0-9]+'), false) AS es_pidm
+FROM raw_users;
+
+-- Una fila por persona (por usuario de Canvas). Sin esto, las matrículas de
+-- quien tiene dos logins se contaban dos veces en los informes: pasó con un
+-- docente del período 1330 en la carga del 3-oct-2026.
+--
+-- Qué login representa a la persona (decisión del 3-oct-2026, a falta de un
+-- lineamiento institucional):
+--   1. el que tiene PIDM numérico, porque es lo que cruza con Banner sea cual
+--      sea el rol de la persona;
+--   2. si no decide, el activo;
+--   3. si tampoco, el SIS ID y luego el login en orden alfabético, para que
+--      el resultado no cambie entre una consulta y otra.
 CREATE OR REPLACE VIEW dim_usuario AS
 SELECT
     CAST(canvas_user_id AS BIGINT)          AS usuario_id,
@@ -54,8 +81,17 @@ SELECT
     last_name                               AS apellidos,
     trim(coalesce(first_name, '') || ' ' || coalesce(last_name, '')) AS nombre_completo,
     lower(email)                            AS email,
-    status                                  AS estado
-FROM raw_users;
+    status                                  AS estado,
+    count(*) OVER (PARTITION BY canvas_user_id) AS cantidad_logins
+FROM raw_users
+QUALIFY row_number() OVER (
+    PARTITION BY canvas_user_id
+    ORDER BY
+        coalesce(regexp_full_match(user_id, '[0-9]+'), false) DESC,
+        (status = 'active') DESC,
+        user_id NULLS LAST,
+        login_id
+) = 1;
 
 CREATE OR REPLACE VIEW dim_cuenta AS
 SELECT

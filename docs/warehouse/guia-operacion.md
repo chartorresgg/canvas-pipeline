@@ -123,16 +123,21 @@ Consultas de ejemplo en [modelo-de-datos.md](modelo-de-datos.md#consultas-de-eje
 
 ## Estado actual y problemas conocidos
 
-Última carga: período 1328, 18 de agosto de 2026.
+Última carga: período 1330, 3 de octubre de 2026, con estudiantes, docentes y
+monitores. No hay problemas abiertos.
 
-| Problema | Efecto | Qué hacer |
-|---|---|---|
-| La carga se hizo antes de corregir el filtro de roles | Solo hay estudiantes: `rpt_carga_docente` y `rpt_cursos_sin_docente` salen vacías | Volver a extraer el período |
+**Control de claves en cada carga.** Después de aplicar las vistas se
+comprueba que ninguna dimensión repita su clave (`usuario_id`, `curso_id`…).
+Si alguna la repite, la carga se revierte: una clave repetida hace que los
+informes cuenten filas de más. Así se descubrió que `users.csv` trae una fila
+por login y no por persona.
 
 Corregidos el 3 de octubre de 2026, con pruebas en
 `tests/test_warehouse_provisioning.py`: `--solo-cargar` elegía la carpeta por
 nombre y no por fecha; cargar varios períodos duplicaba usuarios y
-matrículas; y una descarga incompleta reemplazaba tablas antes de fallar.
+matrículas; una descarga incompleta reemplazaba tablas antes de fallar; y
+quien tenía dos logins aparecía dos veces en `dim_usuario`, con sus
+matrículas contadas doble.
 
 ---
 
