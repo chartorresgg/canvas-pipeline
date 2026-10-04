@@ -7,6 +7,12 @@ hecho y que conviene hacerse pronto.
 
 Escrito el 2 de septiembre de 2026.
 
+> **Nota de vigencia.** Las cifras (número de scripts, de pruebas) son las de
+> su fecha; el estado actual está en la [ficha técnica](ficha-tecnica.md).
+> Del catálogo de diagramas (§5) ya existen el W1 (flujo de datos), el W3
+> (entidad-relación) y el S5 (secuencia de la extracción), en
+> `docs/warehouse/`.
+
 > **Cómo leer esto.** Donde hay una recomendación, está marcada como tal y va
 > acompañada del criterio que la sostiene. Donde falta información para
 > decidir, se dice explícitamente en vez de rellenar con supuestos.

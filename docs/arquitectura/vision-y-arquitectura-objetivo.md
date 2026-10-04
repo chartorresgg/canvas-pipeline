@@ -5,6 +5,12 @@ qué debería aspirar y bajo qué marco de trabajo construirlo.
 
 Escrito el 1 de septiembre de 2026.
 
+> **Nota de vigencia.** Las cifras y las columnas de "estado" de este
+> documento son las de su fecha. El estado actual del proyecto está en la
+> [ficha técnica](ficha-tecnica.md); lo que sigue vigente aquí es el
+> razonamiento: la justificación, los criterios para elegir herramientas y la
+> hoja de ruta.
+
 > **Advertencia de lectura.** Este documento contradice algunas de las
 > premisas de las preguntas que lo originaron. Eso es deliberado: una
 > respuesta que solo confirma lo que ya se pensaba no ayuda a decidir.
