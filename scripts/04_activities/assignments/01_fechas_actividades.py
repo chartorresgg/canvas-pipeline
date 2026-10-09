@@ -31,6 +31,10 @@ Fuentes (solo lectura, nunca se modifican):
   ("ID TERM CANVAS"), el nivel de estudio (Pregrado/Posgrado, decide qué hoja
   usar) y la fecha real de inicio/fin de clases del periodo (reemplaza el
   ancla 2026-05-05).
+- Recesos: "recesos_academicos.csv", junto a la plantilla (misma carpeta
+  FECHAS_SOURCE_DIR). Registro de las vacaciones por nivel de estudio; el
+  calendario del nivel se detiene durante cada receso y las fechas que caen
+  después se corren (ver _ajustar_por_recesos).
 
 Nota: se ignora la columna MODELO INSTRUCCIONAL de la plantilla -- se aplica
 la misma lista de actividades a todos los cursos del término, sin distinguir
@@ -65,7 +69,7 @@ from canvas_toolkit import config, CanvasClient, CanvasAPIError
 from canvas_toolkit.io_utils import generate_timestamp, save_csv
 from canvas_toolkit.terms import Periodo, cargar_terms
 from canvas_toolkit.cli import (
-    a_iso_utc, confirmar, contar as _n, elegir_opcion, menu_nivel,
+    a_fecha_local, a_iso_utc, confirmar, contar as _n, elegir_opcion, menu_nivel,
     pedir_periodo, pedir_periodos_vigentes,
 )
 
@@ -91,6 +95,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 FECHAS_SOURCE_DIR = Path(os.getenv("FECHAS_SOURCE_DIR", str(SCRIPT_DIR)))
 
 PLANTILLA_FILE = FECHAS_SOURCE_DIR / "Calendario de actividades - Oferta Académica Virtual.xlsx"
+RECESOS_FILE = FECHAS_SOURCE_DIR / "recesos_academicos.csv"
 
 MODELOS_EXCLUIDOS: set = set()
 
@@ -112,6 +117,47 @@ def _hoja_para_nivel(nivel_estudio: str) -> str:
     if nivel == "posgrado":
         return "Posgrado"
     raise ValueError(f"Nivel de estudio no soportado: '{nivel_estudio}' (se esperaba Pregrado/Posgrado)")
+
+
+# Etiquetas con las que cada campo puede venir rotulado en la hoja, en orden
+# de preferencia. No se fijan nombres de columna a mano porque las hojas no
+# coinciden entre sí (Pregrado y Posgrado usan rótulos distintos para lo
+# mismo) y porque cada bloque repite el encabezado con las columnas en otro
+# orden -- ver _resolver_columnas.
+ETIQUETAS_COLUMNA: Dict[str, Tuple[str, ...]] = {
+    "nombre": ("NOMBRE DE LA ACTIVIDAD", "ACTIVIDAD"),
+    "tipo": ("TIPO DE ACTIVIDAD",),
+    "modelo": ("MODELO INSTRUCCIONAL",),
+    "inicio": ("INICIO",),
+    "fin": ("FIN", "FECHA FIN"),
+}
+
+
+def _resolver_columnas(etiquetas: Dict[Any, Any]) -> Dict[str, Any]:
+    """Traduce {columna -> rótulo} a {campo lógico -> columna}.
+
+    Se usa con los nombres de columna del DataFrame (encabezado principal de
+    la hoja) y con las filas de encabezado que cada bloque repite más abajo.
+    Solo devuelve los campos que encontró: quien llama completa el resto."""
+    rotulos = {columna: str(valor).strip().upper() for columna, valor in etiquetas.items()}
+    cols: Dict[str, Any] = {}
+    for campo, alias in ETIQUETAS_COLUMNA.items():
+        for etiqueta in alias:
+            columna = next((c for c, rotulo in rotulos.items() if rotulo == etiqueta), None)
+            if columna is not None:
+                cols[campo] = columna
+                break
+    return cols
+
+
+def _es_fila_encabezado(row: pd.Series) -> bool:
+    """¿Esta fila vuelve a rotular las columnas? Los bloques de segundo
+    periodo y transversal repiten el encabezado, y en la hoja Posgrado lo
+    hacen con TIPO DE ACTIVIDAD y MODELO INSTRUCCIONAL intercambiados: si no
+    se relee, el tipo se lee de la columna del modelo (vacía) y las filas se
+    descartan por 'tipo faltante' sin que nadie se entere."""
+    rotulos = {str(valor).strip().upper() for valor in row.values}
+    return bool(rotulos & set(ETIQUETAS_COLUMNA["nombre"])) and "INICIO" in rotulos
 
 
 def _es_marcador_bloque(nombre: Any, modelo: Any) -> Optional[str]:
@@ -156,12 +202,14 @@ def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLAN
     df = pd.read_excel(plantilla_file, sheet_name=hoja, header=fila_encabezado)
     df.columns = [str(c).strip() for c in df.columns]
 
-    if hoja == "Pregrado":
-        col_nombre, col_tipo, col_modelo = "ACTIVIDAD", "TIPO DE ACTIVIDAD", "MODELO INSTRUCCIONAL"
-        col_inicio, col_fin = "INICIO", "FECHA FIN"
-    else:
-        col_nombre, col_tipo, col_modelo = "NOMBRE DE LA ACTIVIDAD", "TIPO DE ACTIVIDAD", "MODELO INSTRUCCIONAL"
-        col_inicio, col_fin = "INICIO", "FIN"
+    cols_hoja = _resolver_columnas({c: c for c in df.columns})
+    faltan = [campo for campo in ETIQUETAS_COLUMNA if campo not in cols_hoja]
+    if faltan:
+        raise ValueError(
+            f"La hoja '{hoja}' de la plantilla no tiene columna para: {', '.join(faltan)}. "
+            f"Columnas encontradas: {', '.join(map(str, df.columns))}"
+        )
+    cols = cols_hoja
 
     bloque_actual = "primero"  # "primero" | "segundo" | "transversal"
 
@@ -171,11 +219,17 @@ def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLAN
     vistos = set()
 
     for _, row in df.iterrows():
-        nombre = row.get(col_nombre)
-        tipo = row.get(col_tipo)
-        inicio = row.get(col_inicio)
-        fin = row.get(col_fin)
-        modelo = row.get(col_modelo)
+        # Un encabezado repetido no es una actividad: reasigna las columnas
+        # del bloque que viene debajo y se salta.
+        if _es_fila_encabezado(row):
+            cols = {**cols_hoja, **_resolver_columnas(row.to_dict())}
+            continue
+
+        nombre = row.get(cols["nombre"])
+        tipo = row.get(cols["tipo"])
+        inicio = row.get(cols["inicio"])
+        fin = row.get(cols["fin"])
+        modelo = row.get(cols["modelo"])
 
         if str(modelo).strip().lower() in MODELOS_EXCLUIDOS:
             continue
@@ -197,10 +251,6 @@ def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLAN
         if pd.isna(nombre) or pd.isna(tipo) or pd.isna(inicio) or pd.isna(fin):
             continue
 
-        # Saltar filas de encabezado repetidas dentro de la hoja
-        if str(inicio).strip().upper() == col_inicio.upper():
-            continue
-
         nombre = str(nombre).strip()
         tipo = str(tipo).strip()
         # Se normaliza a solo fecha (sin hora): en Posgrado, INICIO/FIN no
@@ -216,7 +266,10 @@ def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLAN
         crudas.append((tipo, nombre, inicio, fin))
 
     if not crudas:
-        return []
+        raise ValueError(
+            f"La hoja '{hoja}' de la plantilla no aportó ninguna actividad. "
+            "Revisar que los encabezados (nombre, tipo, inicio, fin) sigan en su sitio."
+        )
 
     crudas = _resolver_colisiones_de_nombre(crudas)
 
@@ -307,7 +360,102 @@ def _martes_de_referencia(fecha: datetime) -> datetime:
     return fecha - timedelta(days=dias_desde_martes)
 
 
-def calcular_fechas_actividades(periodo: Periodo, plantilla_file: Path = PLANTILLA_FILE) -> pd.DataFrame:
+# ── Recesos académicos ───────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Receso:
+    """Vacaciones de un nivel de estudio. INICIO y FIN son días de receso,
+    los dos incluidos: ninguna actividad puede abrir ni cerrar entre ellos."""
+    nivel_estudio: str
+    inicio: pd.Timestamp
+    fin: pd.Timestamp
+    descripcion: str
+
+    @property
+    def corrimiento(self) -> timedelta:
+        """Cuánto se detiene el calendario: las semanas COMPLETAS del receso.
+        Correr por semanas enteras conserva el día de la semana de cada
+        actividad (lo que abría sábado sigue abriendo sábado). Del 23/12 al
+        13/01 son 22 días -> 3 semanas; el día suelto lo resuelve
+        _ajustar_por_recesos llevando la fecha al día siguiente del receso."""
+        semanas = ((self.fin - self.inicio).days + 1) // 7
+        return timedelta(weeks=semanas)
+
+
+FORMATOS_FECHA_RECESO = ("%Y-%m-%d", "%d/%m/%Y")
+
+
+def _leer_fecha_receso(valor: Any, fila: int, columna: str) -> pd.Timestamp:
+    """Acepta AAAA-MM-DD y también DD/MM/AAAA, que es como Excel en español
+    guarda el CSV si alguien lo abre y lo vuelve a grabar."""
+    texto = str(valor).strip()
+    for formato in FORMATOS_FECHA_RECESO:
+        try:
+            return pd.Timestamp(datetime.strptime(texto, formato))
+        except ValueError:
+            continue
+    raise ValueError(f"recesos_academicos.csv, fila {fila}: {columna} '{texto}' no es una fecha "
+                     "válida (se esperaba AAAA-MM-DD o DD/MM/AAAA)")
+
+
+@lru_cache(maxsize=None)
+def cargar_recesos(recesos_file: Path = RECESOS_FILE) -> Tuple[Receso, ...]:
+    """Lee el registro de recesos. Sin archivo no hay recesos, pero se avisa:
+    si el archivo se perdió, las fechas saldrían sin las vacaciones y eso no
+    debe pasar en silencio. Se cachea para no releerlo por cada periodo."""
+    if not recesos_file.exists():
+        print(Fore.YELLOW + f"\n⚠️  No se encontró {recesos_file}: las fechas se calculan "
+                            "sin recesos académicos.")
+        return ()
+
+    df = pd.read_csv(recesos_file, dtype=str, encoding="utf-8-sig").fillna("")
+    df.columns = [str(c).strip().upper() for c in df.columns]
+    faltan = [c for c in ("NIVEL DE ESTUDIO", "INICIO", "FIN") if c not in df.columns]
+    if faltan:
+        raise ValueError(f"recesos_academicos.csv no tiene la(s) columna(s): {', '.join(faltan)}")
+
+    recesos = []
+    for indice, row in df.iterrows():
+        fila = indice + 2  # +1 por el encabezado, +1 porque el Excel cuenta desde 1
+        if not any(str(v).strip() for v in row.values):
+            continue
+        nivel = _hoja_para_nivel(row["NIVEL DE ESTUDIO"])  # valida Pregrado/Posgrado
+        inicio = _leer_fecha_receso(row["INICIO"], fila, "INICIO")
+        fin = _leer_fecha_receso(row["FIN"], fila, "FIN")
+        if fin < inicio:
+            raise ValueError(f"recesos_academicos.csv, fila {fila}: FIN ({fin.date()}) es "
+                             f"anterior a INICIO ({inicio.date()})")
+        recesos.append(Receso(nivel_estudio=nivel, inicio=inicio, fin=fin,
+                              descripcion=str(row.get("DESCRIPCION", "")).strip()))
+
+    return tuple(sorted(recesos, key=lambda r: r.inicio))
+
+
+def recesos_del_nivel(nivel_estudio: str, recesos: Tuple[Receso, ...]) -> List[Receso]:
+    nivel = _hoja_para_nivel(nivel_estudio)
+    return [r for r in recesos if r.nivel_estudio == nivel]
+
+
+def _ajustar_por_recesos(fecha: pd.Timestamp, recesos: List[Receso]) -> pd.Timestamp:
+    """Corre una fecha (de apertura o de cierre) por los recesos del nivel.
+
+    El calendario académico se DETIENE durante el receso: toda fecha desde el
+    primer día de receso en adelante se corre las semanas que dura, también
+    las que ya caían después del receso -- si solo se movieran las de adentro,
+    la semana 8 quedaría después de la 9. Si aun corrida queda dentro del
+    receso (el día suelto que no completa semana), pasa al día siguiente al
+    receso. Los recesos llegan en orden, y cada uno se compara con la fecha
+    ya corrida por los anteriores."""
+    for receso in recesos:
+        if fecha >= receso.inicio:
+            fecha = fecha + receso.corrimiento
+            if fecha <= receso.fin:
+                fecha = receso.fin + timedelta(days=1)
+    return fecha
+
+
+def calcular_fechas_actividades(periodo: Periodo, plantilla_file: Path = PLANTILLA_FILE,
+                                 recesos_file: Path = RECESOS_FILE) -> pd.DataFrame:
     """Reproyecta la plantilla de actividades sobre la fecha real de inicio
     de clases del periodo. Devuelve un DataFrame con el mismo esquema que
     activitiesmaster.csv (tipo, nombre, fecha_inicio, fecha_fin).
@@ -321,23 +469,37 @@ def calcular_fechas_actividades(periodo: Periodo, plantilla_file: Path = PLANTIL
 
     El ancla de offsets es el martes inmediatamente anterior o igual a
     INICIO DE CLASES (ver DIA_SEMANA_ANCLA), no INICIO DE CLASES en sí,
-    porque las semanas de actividades siempre arrancan en martes."""
+    porque las semanas de actividades siempre arrancan en martes.
+
+    Los recesos del nivel (recesos_academicos.csv) se aplican sobre el día de
+    apertura y el día de CIERRE real -- el anterior a FIN --, no sobre FIN:
+    una actividad que cierra el martes 22/12 tiene FIN 23/12 y no debe
+    correrse por un receso que empieza el 23/12. La columna ajuste_receso
+    dice qué se corrió, para el reporte."""
     duracion_dias = (pd.Timestamp(periodo.fin_clases) - pd.Timestamp(periodo.inicio_clases)).days
     semanas_periodo = round(duracion_dias / 7)
     actividades = cargar_plantilla_actividades(periodo.nivel_estudio, plantilla_file, semanas_periodo)
     inicio_clases = _martes_de_referencia(periodo.inicio_clases)
+    recesos = recesos_del_nivel(periodo.nivel_estudio, cargar_recesos(recesos_file))
 
     filas = []
     for act in actividades:
-        fecha_inicio = inicio_clases + act.offset_inicio
-        fecha_fin = inicio_clases + act.offset_fin
-        apertura = datetime.combine(fecha_inicio.date(), HORA_APERTURA_LOCAL)
-        cierre = datetime.combine((fecha_fin - DIAS_ANTES_DE_FIN).date(), HORA_CIERRE_LOCAL)
+        dia_apertura = inicio_clases + act.offset_inicio
+        dia_cierre = inicio_clases + act.offset_fin - DIAS_ANTES_DE_FIN
+        nueva_apertura = _ajustar_por_recesos(dia_apertura, recesos)
+        nuevo_cierre = _ajustar_por_recesos(dia_cierre, recesos)
+
+        corridas = [campo for campo, antes, despues in (("inicio", dia_apertura, nueva_apertura),
+                                                        ("cierre", dia_cierre, nuevo_cierre))
+                    if antes != despues]
+        apertura = datetime.combine(nueva_apertura.date(), HORA_APERTURA_LOCAL)
+        cierre = datetime.combine(nuevo_cierre.date(), HORA_CIERRE_LOCAL)
         filas.append({
             "tipo": act.tipo,
             "nombre": act.nombre,
             "fecha_inicio": a_iso_utc(apertura),
             "fecha_fin": a_iso_utc(cierre),
+            "ajuste_receso": ("Corrido por receso: " + " y ".join(corridas)) if corridas else "",
         })
 
     return pd.DataFrame(filas)
@@ -462,6 +624,7 @@ def planificar_fechas_curso(client: CanvasClient, course_id: int,
             "unlock_actual": unlock_actual,
             "due_actual": due_actual,
             "lock_actual": lock_actual,
+            "ajuste_receso": act.get("ajuste_receso", ""),
             "cambia": (unlock_actual != act["fecha_inicio"]
                        or due_actual != act["fecha_fin"]
                        or lock_actual != act["fecha_fin"]),
@@ -658,6 +821,7 @@ def procesar_cursos(client: CanvasClient, cursos: List[Dict[str, Any]], df_activ
                 "Fin_Anterior": item["due_actual"],
                 "Fecha_Inicio": item["fecha_inicio"],
                 "Fecha_Fin": item["fecha_fin"],
+                "Ajuste_Receso": item.get("ajuste_receso", ""),
                 "Resultado": estado_actividad,
             })
 
@@ -903,6 +1067,25 @@ def preguntar_siguiente_accion(nivel: str) -> str:
     return {"1": "seguir", "2": "nivel", "3": "salir"}[opcion]
 
 
+def _imprimir_avisos_calendario(df_actividades: pd.DataFrame, periodo: Periodo) -> None:
+    """Líneas en la ficha del periodo: cuántas fechas movió el receso y si
+    alguna actividad termina cerrando después del FIN DE CLASES. Lo segundo
+    delata una plantilla que ya trae unas vacaciones metidas a mano en sus
+    fechas: el receso se cuenta dos veces y el periodo se alarga."""
+    corridas = int((df_actividades["ajuste_receso"] != "").sum())
+    if corridas:
+        print(Fore.WHITE + f"  🏖️  {_n(corridas, 'actividad', 'actividades')} con fechas corridas "
+                           "por receso académico (columna Ajuste_Receso del reporte)")
+
+    fin_clases = pd.Timestamp(periodo.fin_clases).date()
+    cierres = [a_fecha_local(f).date() for f in df_actividades["fecha_fin"]]
+    tardias = [c for c in cierres if c > fin_clases]
+    if tardias:
+        print(Fore.YELLOW + f"  ⚠️  {_n(len(tardias), 'actividad', 'actividades')} cierran después del "
+                            f"fin de clases ({fin_clases}); la última, el {max(tardias)}. "
+                            "Revisar la plantilla y recesos_academicos.csv.")
+
+
 def preparar_periodo(client: CanvasClient, periodo: Periodo, solo_nuevos: bool
                       ) -> Tuple[pd.DataFrame, List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Calcula las fechas del periodo y lista sus cursos. Devuelve
@@ -927,6 +1110,7 @@ def procesar_periodo(client: CanvasClient, periodo: Periodo) -> bool:
     print(Fore.WHITE + f"  {periodo.nivel_estudio} · clases del "
                        f"{periodo.inicio_clases.date()} al {periodo.fin_clases.date()}")
     print(Fore.WHITE + f"  {_n(len(df_actividades), 'actividad', 'actividades')} en la plantilla")
+    _imprimir_avisos_calendario(df_actividades, periodo)
 
     cursos = listar_cursos_termino(client, periodo.canvas_term_id)
     if not cursos:
@@ -1023,6 +1207,7 @@ def procesar_lote(client: CanvasClient, periodos: List[Periodo], solo_nuevos: bo
             continue
 
         print(Fore.WHITE + f"  Actividades de la plantilla: {len(df_actividades)}")
+        _imprimir_avisos_calendario(df_actividades, periodo)
         print(Fore.WHITE + f"  Cursos del término: {len(cursos)} — a procesar: {len(objetivo)}")
 
         if not objetivo:
