@@ -15,10 +15,9 @@ Entrada: data.xlsx junto a este script, con dos columnas:
 
 Los encabezados se reconocen con tolerancia: la columna del curso puede venir
 como ID_SIS, SIS_ID, sis_course_id o CANVAS (como la nombra la base de
-matricula tardia del area), y las columnas de mas se ignoran. Para leer otro
-archivo, se pasa su ruta como argumento o en la variable TARDIOS_FILE:
-
-    python 00_ampliacion_por_sis.py ../assignments/estudiantes_tardios.xlsx
+matricula tardia del area), y las columnas de mas se ignoran. El script lee
+SOLO ese data.xlsx: no acepta rutas por argumento ni por variable de entorno,
+para que no se pueda apuntar por error a la lista de otro semestre.
 
 El periodo NO se pide: viene dentro del propio ID_SIS. El formato es
     <PROGRAMA>-<MATERIA>-<INGRESO>-<NRC>   p. ej. DRE-51391-202680-K1-10639
@@ -89,7 +88,6 @@ y por eso no se copia.
 """
 
 import importlib.util
-import os
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -114,23 +112,10 @@ from canvas_toolkit.cli import confirmar, extraer_nombre_curso
 init(autoreset=True)
 
 BAR = "─" * 62
-# El archivo de entrada por defecto vive junto al script, pero el area lo
-# exporta con otros nombres y en otras carpetas (p. ej. estudiantes_tardios.xlsx
-# en 04_activities/assignments). Se puede apuntar a otro con el primer argumento
-# de linea de comandos o con TARDIOS_FILE, mismo patron que FECHAS_SOURCE_DIR
-# en 01_fechas_actividades.py.
-ARCHIVO_POR_DEFECTO = Path(__file__).resolve().parent / "data.xlsx"
-
-
-def _resolver_archivo_entrada(argumentos=None) -> Path:
-    """Ruta del Excel de entrada: argumento > TARDIOS_FILE > data.xlsx."""
-    argumentos = sys.argv[1:] if argumentos is None else argumentos
-    if argumentos:
-        return Path(argumentos[0]).expanduser()
-    desde_entorno = os.getenv("TARDIOS_FILE")
-    if desde_entorno:
-        return Path(desde_entorno).expanduser()
-    return ARCHIVO_POR_DEFECTO
+# La única entrada es data.xlsx junto al script. El área exporta copias con
+# otros nombres y en otras carpetas; leer siempre el mismo archivo evita
+# ampliarle por error a la lista de otro semestre.
+ARCHIVO_ENTRADA = Path(__file__).resolve().parent / "data.xlsx"
 OUTPUT_DIR = Path(__file__).resolve().parents[3] / "data" / "04_activities" / "ampliacion_tardios"
 
 # Cuántos pares (estudiante, curso) se resuelven contra Canvas a la vez. El
@@ -825,11 +810,11 @@ def main() -> None:
         sys.exit(1)
 
     # ── Fase 1 ────────────────────────────────────────────────────────────
-    archivo_entrada = _resolver_archivo_entrada()
+    archivo_entrada = ARCHIVO_ENTRADA
     titulo(f"📖 Leyendo {archivo_entrada.name}")
     if not archivo_entrada.is_file():
         print(Fore.RED + f"\n❌ No se encontró {archivo_entrada}")
-        print(Fore.YELLOW + "   Indica otro archivo con:  python 00_ampliacion_por_sis.py <ruta.xlsx>")
+        print(Fore.YELLOW + "   Coloca el Excel con el nombre data.xlsx en esa misma carpeta.")
         sys.exit(1)
 
     try:
@@ -883,7 +868,7 @@ def main() -> None:
                        f"de {len(filas)} fila(s)")
     if not objetivos:
         print(Fore.RED + "\n❌ Ningún par se pudo resolver en Canvas.")
-        generar_informe([], descartes, datetime.now(), datetime.now(), simulacion)
+        generar_informe([], descartes, datetime.now(), simulacion)
         return
 
     # ── Fase 3 ────────────────────────────────────────────────────────────

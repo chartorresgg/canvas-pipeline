@@ -454,30 +454,18 @@ class TestFiltrarPorPeriodo(unittest.TestCase):
             self.assertEqual(len(aps.filtrar_por_periodo(filas)), 1)
 
 
-class TestResolverArchivoEntrada(unittest.TestCase):
-    """De donde sale el Excel: argumento > TARDIOS_FILE > data.xlsx.
+class TestArchivoEntrada(unittest.TestCase):
+    """El Excel es siempre data.xlsx junto al script.
 
     El area exporta el archivo con otros nombres y en otras carpetas, y apuntar
     a la copia equivocada es ampliarle a la lista de otro semestre."""
 
-    def test_el_argumento_gana(self):
-        ruta = aps._resolver_archivo_entrada(["/datos/otro.xlsx"])
-        self.assertEqual(ruta.name, "otro.xlsx")
+    def test_es_data_xlsx_junto_al_script(self):
+        self.assertEqual(aps.ARCHIVO_ENTRADA.name, "data.xlsx")
+        self.assertEqual(aps.ARCHIVO_ENTRADA.parent, SCRIPT.resolve().parent)
 
-    def test_sin_argumento_manda_la_variable_de_entorno(self):
-        with mock.patch.dict(os.environ, {"TARDIOS_FILE": "/datos/env.xlsx"}):
-            self.assertEqual(aps._resolver_archivo_entrada([]).name, "env.xlsx")
-
-    def test_el_argumento_tiene_prioridad_sobre_la_variable(self):
-        with mock.patch.dict(os.environ, {"TARDIOS_FILE": "/datos/env.xlsx"}):
-            ruta = aps._resolver_archivo_entrada(["/datos/arg.xlsx"])
-            self.assertEqual(ruta.name, "arg.xlsx")
-
-    def test_sin_nada_cae_en_el_default_junto_al_script(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
-            ruta = aps._resolver_archivo_entrada([])
-        self.assertEqual(ruta, aps.ARCHIVO_POR_DEFECTO)
-        self.assertEqual(ruta.name, "data.xlsx")
+    def test_no_existe_otra_via_de_entrada(self):
+        self.assertFalse(hasattr(aps, "_resolver_archivo_entrada"))
 
 
 if __name__ == "__main__":
