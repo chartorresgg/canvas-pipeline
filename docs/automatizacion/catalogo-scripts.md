@@ -210,8 +210,10 @@ Aplica fechas a las actividades de todos los cursos de un período usando **offs
 
 | | |
 |---|---|
-| **Entrada 1** | `Calendario de actividades - Oferta Académica.xlsx` (hojas "Pregrado" y "Posgrado") |
+| **Entrada 1** | `Calendario de actividades - Oferta Académica Virtual.xlsx` (hojas "Pregrado" y "Posgrado"). El primer bloque (semanas 1–8) sirve para los periodos de primer y de segundo bloque, y el transversal para los de 16 semanas |
 | **Entrada 2** | `terms_power_bi.csv` con columna `ID TERM CANVAS` |
+| **Entrada 3** | `recesos_academicos.csv` junto a la plantilla: vacaciones por nivel (`NIVEL DE ESTUDIO`, `INICIO`, `FIN`, `DESCRIPCION`, días incluidos). Durante un receso el calendario se detiene: las fechas desde el inicio del receso se corren sus semanas completas y ninguna actividad abre ni cierra dentro de él |
+| **Excluidas** | Las herramientas del profesor (`Validación de módulo`, `Creación de preguntas`): son LTI en la página de Tareas que siempre van sin fecha y sin calificación. Se reconocen por la URL de la LTI —no por el nombre, que varía entre aulas— y no se emparejan ni aparecen en la cobertura ni en los reportes |
 | **Salida** | Fechas aplicadas en Canvas; registro local de cursos procesados por término |
 | **Ventaja** | Un solo Excel de referencia sirve para cualquier período futuro |
 

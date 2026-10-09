@@ -100,3 +100,8 @@ dist/
 # 150 a 160 queda en el historial en vez de perderse dentro del .duckdb.
 !data/00_sistema_evaluacion/
 !data/00_sistema_evaluacion/*.csv
+# Registro de recesos académicos (vacaciones por nivel) que lee
+# 01_fechas_actividades.py. Misma excepción que el catálogo de arriba: no lleva
+# datos personales y cambia cada año, así que el historial de cada receso
+# agregado o corregido debe quedar en git.
+!scripts/04_activities/assignments/recesos_academicos.csv

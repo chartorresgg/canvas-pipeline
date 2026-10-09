@@ -112,6 +112,8 @@ no tienen nada colgando (✔ = hecho):
        ✔ Inventario completo de los periodos (todos los cursos)
        ✔ Solo las Aulas Máster activas
          Nombres del aula
+       ✔ Duplicar Aulas Máster con un código nuevo ✏️ escribe en Canvas
+           (lee duplicar_master.xlsx, junto al script)
     ⚙️  Configuración del aula    ¿cómo está montada?
        ✔ Configuraciones del curso
            Informe de configuraciones
@@ -347,11 +349,13 @@ from __future__ import annotations
 import os
 import re
 import sys
+import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote
 from typing import (Any, Callable, Dict, Iterator, List, Optional, Protocol,
                     Sequence, Tuple, Union)
 
@@ -5614,6 +5618,422 @@ def menu_movimiento(client: CanvasClient, sesion: "Sesion") -> None:
     ])
 
 
+# ── Duplicar Aulas Máster con un código nuevo ────────────────────────────
+#
+# Crea un aula NUEVA con el sis_id que pide el área y le copia el contenido
+# completo de un aula máster activa. Lo que se duplica lo dice un archivo,
+# duplicar_master.xlsx, que vive junto a este script (no en data/: lo
+# diligencia el área, no lo genera el script).
+#
+# El origen se busca por CÓDIGO DE MATERIA entre las activas, no por su
+# sis_id literal: el archivo trae los orígenes escritos con cinco ceros
+# (TIC-49048-00000) y las aulas tienen seis. Es seguro porque la regla del
+# catálogo es "un código, una sola aula"; si justo ese código está repetido
+# la fila se rechaza en vez de elegir una de las dos al azar.
+#
+# El aula nueva nace en la subcuenta del origen (la subcuenta es el diseño
+# instruccional, y la copia lo hereda) y en el periodo que le toca al nivel de
+# su código NUEVO, que no tiene por qué ser el del origen.
+#
+# Nada se crea sin validar antes TODAS las filas: origen inexistente, código
+# nuevo mal formado, repetido en el archivo o que ya existe en Canvas se
+# rechazan y salen en el informe, y el resto sigue.
+
+ARCHIVO_DUPLICAR = "duplicar_master.xlsx"
+
+# Los encabezados se comparan normalizados (sin tildes ni mayúsculas): el
+# archivo lo escribe una persona y 'ID Master origen' debe valer igual.
+COLUMNA_DUP_ORIGEN = "ID Máster origen"
+COLUMNA_DUP_NUEVO = "ID Máster nuevo"
+COLUMNA_DUP_NOMBRE = "Nombre nuevo"
+
+# El origen tal como llega en el archivo: el código y, opcionalmente, un
+# sufijo de ceros de cualquier largo.
+PATRON_ORIGEN_DUPLICAR = re.compile(r"^(?P<codigo>[A-Za-z]+-\d+)(?:-0+)?$")
+
+# La copia de un aula grande tarda; sin tope, una migración atascada deja el
+# hilo colgado para siempre.
+ESPERA_MAXIMA_COPIA = 60 * 60
+INTERVALO_SONDEO_COPIA = 15
+
+RESULTADO_DUPLICADA = "Duplicada"
+RESULTADO_DUP_SIMULADA = "Se duplicaría (simulación)"
+RESULTADO_RECHAZADA = "Rechazada"
+RESULTADO_COPIA_FALLIDA = "Creada, pero la copia falló"
+
+COLUMNAS_DUPLICAR = [
+    "fila_archivo", "origen_archivo", "origen_sis_id", "origen_curso_id",
+    "origen_nombre", "nuevo_sis_id", "nuevo_nombre", "nivel_nuevo",
+    "subcuenta_id", "subcuenta", "periodo_id", "periodo", "resultado",
+    "detalle", "nuevo_curso_id", "migracion_id", "url_origen", "url_nuevo",
+]
+
+
+def ruta_duplicar() -> Path:
+    return Path(__file__).resolve().parent / ARCHIVO_DUPLICAR
+
+
+@dataclass
+class Duplicacion:
+    """Una fila del archivo, y lo que se resolvió de ella."""
+    fila_archivo: int
+    origen_archivo: str
+    nuevo_sis_id: str
+    nombre: str
+    origen: Optional[dict] = None
+    periodo_id: str = ""
+    periodo: str = ""
+    motivo: str = ""          # por qué se rechaza; vacío si es válida
+
+    @property
+    def valida(self) -> bool:
+        return not self.motivo
+
+    def fila(self, resultado: str, detalle: str = "", nuevo_curso_id: Any = "",
+             migracion_id: Any = "") -> dict:
+        o = self.origen or {}
+        return {
+            "fila_archivo": self.fila_archivo,
+            "origen_archivo": self.origen_archivo,
+            "origen_sis_id": o.get("sis_id", ""),
+            "origen_curso_id": o.get("curso_id", ""),
+            "origen_nombre": o.get("nombre_curso", ""),
+            "nuevo_sis_id": self.nuevo_sis_id,
+            "nuevo_nombre": self.nombre,
+            "nivel_nuevo": nivel_de(_codigo_de(self.nuevo_sis_id)),
+            "subcuenta_id": o.get("subcuenta_id", ""),
+            "subcuenta": o.get("subcuenta", ""),
+            "periodo_id": self.periodo_id,
+            "periodo": self.periodo,
+            "resultado": resultado,
+            "detalle": detalle or self.motivo,
+            "nuevo_curso_id": nuevo_curso_id,
+            "migracion_id": migracion_id,
+            "url_origen": o.get("url", ""),
+            "url_nuevo": (f"{_host_canvas()}/courses/{nuevo_curso_id}"
+                          if nuevo_curso_id else ""),
+        }
+
+
+def _codigo_de(sis_id: str) -> str:
+    coincidencia = PATRON_AULA_MASTER.match(sis_id or "")
+    return coincidencia.group("codigo") if coincidencia else ""
+
+
+def _texto_celda(valor: Any) -> str:
+    texto = str(valor if valor is not None else "").strip()
+    return "" if texto.lower() == "nan" else texto
+
+
+def leer_duplicaciones(ruta: Path) -> List[Duplicacion]:
+    """Las filas del archivo, sin validar todavía contra Canvas.
+
+    Las filas enteramente vacías se ignoran (un Excel arrastra filas en
+    blanco al final); una a medio llenar sí se lee, para rechazarla con su
+    motivo y que no desaparezca sin que nadie lo note.
+    """
+    df = pd.read_excel(ruta, dtype=str)
+    por_normalizado = {normalizar_titulo(c): c for c in df.columns}
+    columnas = {}
+    faltantes = []
+    for esperada in (COLUMNA_DUP_ORIGEN, COLUMNA_DUP_NUEVO, COLUMNA_DUP_NOMBRE):
+        real = por_normalizado.get(normalizar_titulo(esperada))
+        if real is None:
+            faltantes.append(esperada)
+        columnas[esperada] = real
+    if faltantes:
+        raise ValueError(f"{ruta.name} no tiene la columna "
+                         f"{', '.join(repr(f) for f in faltantes)}. ¿Se renombró?")
+
+    filas: List[Duplicacion] = []
+    for posicion, (_, fila) in enumerate(df.iterrows(), start=2):
+        origen = _texto_celda(fila[columnas[COLUMNA_DUP_ORIGEN]])
+        nuevo = _texto_celda(fila[columnas[COLUMNA_DUP_NUEVO]])
+        nombre = _texto_celda(fila[columnas[COLUMNA_DUP_NOMBRE]])
+        if not (origen or nuevo or nombre):
+            continue
+        filas.append(Duplicacion(posicion, origen, nuevo.upper(), nombre))
+    return filas
+
+
+def _existe_en_canvas(client: CanvasClient, sis_id: str) -> Optional[bool]:
+    """Si ya hay un curso con ese sis_id en TODA la instancia.
+
+    Se pregunta a Canvas y no al inventario porque los sis_id son únicos en
+    toda la cuenta: un curso con ese ID en cualquier otro periodo hace que la
+    creación falle igual. None si Canvas no contesta con claridad.
+    """
+    respuesta = client.request(
+        "GET", f"courses/sis_course_id:{quote(sis_id, safe='')}")
+    if respuesta.status_code == 200:
+        return True
+    if respuesta.status_code == 404:
+        return False
+    return None
+
+
+def validar_duplicaciones(client: CanvasClient, filas: Sequence[Duplicacion],
+                          inventario: Inventario) -> None:
+    """Resuelve el origen y el destino de cada fila, o anota por qué no.
+
+    Deja `motivo` escrito en las que no se pueden hacer. El orden de las
+    comprobaciones va de lo barato a lo caro: la consulta a Canvas solo se
+    gasta en las filas que pasaron todo lo demás.
+    """
+    por_codigo: Dict[str, List[dict]] = {}
+    for aula in inventario.activas:
+        por_codigo.setdefault(aula["codigo_materia"].upper(), []).append(aula)
+
+    vistos: Dict[str, int] = {}
+    for dup in filas:
+        if not dup.origen_archivo:
+            dup.motivo = "falta el ID del aula de origen"
+            continue
+        if not dup.nuevo_sis_id:
+            dup.motivo = "falta el ID nuevo"
+            continue
+
+        coincidencia = PATRON_ORIGEN_DUPLICAR.match(dup.origen_archivo)
+        if not coincidencia:
+            dup.motivo = (f"el ID de origen '{dup.origen_archivo}' no tiene la forma "
+                          "<CÓDIGO>-000000")
+            continue
+        candidatas = por_codigo.get(coincidencia.group("codigo").upper(), [])
+        if not candidatas:
+            dup.motivo = ("el aula de origen no existe entre las Aulas Máster activas "
+                          f"(código {coincidencia.group('codigo')})")
+            continue
+        if len(candidatas) > 1:
+            dup.motivo = ("hay varias aulas activas con ese código ("
+                          + ", ".join(a["sis_id"] for a in candidatas)
+                          + "); no se elige una al azar")
+            continue
+        dup.origen = candidatas[0]
+        if not str(dup.origen.get("subcuenta_id") or "").strip():
+            dup.motivo = "Canvas no devolvió la subcuenta del aula de origen"
+            continue
+
+        codigo_nuevo = _codigo_de(dup.nuevo_sis_id)
+        if not codigo_nuevo:
+            dup.motivo = (f"el ID nuevo '{dup.nuevo_sis_id}' no tiene la forma "
+                          "<CÓDIGO>-000000 (seis ceros)")
+            continue
+        if dup.nuevo_sis_id == dup.origen["sis_id"]:
+            dup.motivo = "el ID nuevo es el mismo del origen"
+            continue
+        if dup.nuevo_sis_id in vistos:
+            dup.motivo = (f"el ID nuevo ya aparece en la fila {vistos[dup.nuevo_sis_id]} "
+                          "del archivo")
+            continue
+        vistos[dup.nuevo_sis_id] = dup.fila_archivo
+        if codigo_nuevo.upper() in por_codigo:
+            dup.motivo = ("ya hay un aula máster activa con el código "
+                          f"{codigo_nuevo} ({por_codigo[codigo_nuevo.upper()][0]['sis_id']})")
+            continue
+
+        if not dup.nombre:
+            dup.motivo = "falta el nombre del aula nueva"
+            continue
+
+        # El periodo lo decide el nivel del código NUEVO (regla del script).
+        # Sin nivel legible se queda en el del origen, y se dice.
+        nivel = nivel_de(codigo_nuevo)
+        destino = next((t for t, n in NIVEL_POR_PERIODO.items() if n == nivel), None)
+        dup.periodo_id = str(destino or dup.origen["periodo_id"])
+        dup.periodo = inventario.periodos.get(dup.periodo_id, f"term-{dup.periodo_id}")
+
+    pendientes = [d for d in filas if d.valida]
+    if not pendientes:
+        return
+    print(Fore.WHITE + f"  Comprobando en Canvas que los {len(pendientes)} ID nuevos "
+                       "no existan…")
+    for dup in pendientes:
+        existe = _existe_en_canvas(client, dup.nuevo_sis_id)
+        if existe:
+            dup.motivo = "ya existe un curso en Canvas con ese ID SIS"
+        elif existe is None:
+            dup.motivo = "Canvas no respondió al comprobar si el ID nuevo ya existe"
+
+
+def _esperar_copia(client: CanvasClient, course_id: Any,
+                   migracion_id: Any) -> Tuple[str, str]:
+    """Sondea la copia hasta que termine. (estado, detalle)."""
+    limite = time.time() + ESPERA_MAXIMA_COPIA
+    estado = "unknown"
+    while time.time() < limite:
+        migracion = client.get(f"courses/{course_id}/content_migrations/{migracion_id}",
+                               operation=f"Estado de la copia {migracion_id}")
+        estado = str((migracion or {}).get("workflow_state") or "unknown")
+        if estado in ("completed", "failed"):
+            break
+        time.sleep(INTERVALO_SONDEO_COPIA)
+    else:
+        return "timeout", (f"la copia no terminó en {ESPERA_MAXIMA_COPIA // 60} min; "
+                           "puede seguir corriendo en Canvas")
+
+    if estado == "failed":
+        return estado, "Canvas marcó la copia como fallida"
+    incidencias = list(client.paginate(
+        f"courses/{course_id}/content_migrations/{migracion_id}/migration_issues",
+        params={"per_page": 100}, operation="Incidencias de la copia", strict=False))
+    if incidencias:
+        return estado, f"copiada con {_n(len(incidencias), 'incidencia')} (ver Canvas)"
+    return estado, ""
+
+
+def duplicar_aula(client: CanvasClient, dup: Duplicacion, simular: bool) -> dict:
+    """Crea el aula nueva y le copia el contenido del origen. Devuelve su fila.
+
+    No lanza por un rechazo de Canvas: es un resultado del informe. Si el
+    curso se crea pero la copia falla, el curso YA EXISTE y el informe lo
+    dice con su ID — volver a correr el archivo lo rechazaría por repetido.
+    """
+    if simular:
+        return dup.fila(RESULTADO_DUP_SIMULADA)
+
+    origen = dup.origen
+    respuesta = client.request("POST", f"accounts/{origen['subcuenta_id']}/courses", data={
+        "course[name]": dup.nombre,
+        "course[course_code]": dup.nombre,
+        "course[sis_course_id]": dup.nuevo_sis_id,
+        "course[term_id]": dup.periodo_id,
+    })
+    if not 200 <= respuesta.status_code < 300:
+        return dup.fila(RESULTADO_ERROR, f"no se creó el curso: HTTP {respuesta.status_code}: "
+                                         f"{(respuesta.text or '')[:200]}")
+    nuevo_id = respuesta.json().get("id")
+
+    respuesta = client.request("POST", f"courses/{nuevo_id}/content_migrations", json={
+        "migration_type": "course_copy_importer",
+        "settings": {"source_course_id": origen["curso_id"]},
+    })
+    if not 200 <= respuesta.status_code < 300:
+        return dup.fila(RESULTADO_COPIA_FALLIDA,
+                        f"no se lanzó la copia: HTTP {respuesta.status_code}: "
+                        f"{(respuesta.text or '')[:200]}", nuevo_curso_id=nuevo_id)
+    migracion_id = respuesta.json().get("id")
+
+    estado, detalle = _esperar_copia(client, nuevo_id, migracion_id)
+    resultado = RESULTADO_DUPLICADA if estado == "completed" else RESULTADO_COPIA_FALLIDA
+    return dup.fila(resultado, detalle, nuevo_curso_id=nuevo_id, migracion_id=migracion_id)
+
+
+def ejecutar_duplicacion(client: CanvasClient, inventario: Inventario) -> Optional[Path]:
+    """Duplica las aulas que pide duplicar_master.xlsx con su código nuevo."""
+    if not inventario.solo_master:
+        print(Fore.YELLOW + "\n⚠️  La duplicación solo aplica a las Aulas Máster.")
+        print(Fore.WHITE + "   El origen se busca entre las activas. Cambia el origen "
+                           "a Aulas Máster.")
+        return None
+
+    titulo("🧬 Duplicar Aulas Máster — ESCRIBE EN CANVAS")
+
+    ruta = ruta_duplicar()
+    if not ruta.exists():
+        print(Fore.RED + f"\n❌ No existe {ruta}.")
+        print(Fore.WHITE + f"   Debe tener las columnas '{COLUMNA_DUP_ORIGEN}', "
+                           f"'{COLUMNA_DUP_NUEVO}' y '{COLUMNA_DUP_NOMBRE}'.")
+        return None
+
+    filas = leer_duplicaciones(ruta)
+    print(Fore.WHITE + f"\n  Archivo: {ruta.name} — {_n(len(filas), 'fila')}")
+    if not filas:
+        print(Fore.YELLOW + "\n⚠️  El archivo no tiene filas diligenciadas.")
+        return None
+
+    validar_duplicaciones(client, filas, inventario)
+    validas = [d for d in filas if d.valida]
+    rechazadas = [d for d in filas if not d.valida]
+
+    print(Fore.WHITE + f"\n  Filas en el archivo:  {len(filas)}")
+    print(Fore.WHITE + f"  Rechazadas:           {len(rechazadas)}")
+    print(Fore.CYAN + Style.BRIGHT + f"  Se van a duplicar:    {len(validas)}")
+    for dup in rechazadas:
+        print(Fore.YELLOW + f"   ✗ fila {dup.fila_archivo}: {dup.origen_archivo} → "
+                            f"{dup.nuevo_sis_id}: {dup.motivo}")
+
+    if validas:
+        simular = preguntar_modo()
+        if not simular and not confirmar(
+                f"\n¿Confirmas CREAR {_n(len(validas), 'aula nueva', 'aulas nuevas')} "
+                "y copiarles el contenido?"):
+            print(Fore.YELLOW + "Cancelado.")
+            return None
+        if not simular:
+            print(Fore.WHITE + "   Cada copia tarda varios minutos; se lanzan en paralelo.")
+    else:
+        print(Fore.YELLOW + "\n⚠️  Ninguna fila se puede duplicar. Se genera el informe "
+                            "con los motivos.")
+        simular = True
+
+    # _revisar_en_paralelo reporta los fallos con las claves de un aula.
+    como_aula = [{"sis_id": d.nuevo_sis_id, "curso_id": d.origen["curso_id"],
+                  "nombre_curso": d.nombre, "dup": d} for d in validas]
+    resultados, errores = _revisar_en_paralelo(
+        lambda a: duplicar_aula(client, a["dup"], simular), como_aula,
+        descripcion="  Duplicando")
+    resultados += [d.fila(RESULTADO_RECHAZADA) for d in rechazadas]
+    resultados.sort(key=lambda f: f["fila_archivo"])
+
+    sufijo = "_simulado" if simular else ""
+    path = OUTPUT_DIR / f"duplicar_master_{generate_timestamp()}{sufijo}.xlsx"
+    with _excel(path) as writer:
+        _hoja(writer, "Resumen",
+              _resumen_duplicacion(resultados, simular, len(errores)),
+              ["indicador", "valor"])
+        _hoja(writer, "Resultado", resultados, COLUMNAS_DUPLICAR)
+        _hoja(writer, "Rechazadas",
+              [f for f in resultados if f["resultado"] == RESULTADO_RECHAZADA],
+              COLUMNAS_DUPLICAR)
+        _hoja(writer, "Fallidas",
+              [f for f in resultados
+               if f["resultado"] in (RESULTADO_ERROR, RESULTADO_COPIA_FALLIDA)],
+              COLUMNAS_DUPLICAR)
+        _hoja(writer, "Errores", errores, COLUMNAS_ERRORES)
+
+    def _cuenta(resultado) -> int:
+        return sum(1 for f in resultados if f["resultado"] == resultado)
+
+    print(Fore.GREEN + f"\n✅ Informe generado: {path}")
+    if simular:
+        print(Fore.CYAN + f"   🧪 SIMULACIÓN: se habrían duplicado "
+                          f"{_n(_cuenta(RESULTADO_DUP_SIMULADA), 'aula')}. No se tocó Canvas.")
+    else:
+        print(Fore.WHITE + f"   {_n(_cuenta(RESULTADO_DUPLICADA), 'aula duplicada', 'aulas duplicadas')}")
+    if _cuenta(RESULTADO_COPIA_FALLIDA):
+        print(Fore.RED + f"   ⚠️  {_n(_cuenta(RESULTADO_COPIA_FALLIDA), 'aula')} se creó pero "
+                         "la copia falló (hoja 'Fallidas', con el ID del curso nuevo).")
+    if _cuenta(RESULTADO_ERROR):
+        print(Fore.RED + f"   ⚠️  {_n(_cuenta(RESULTADO_ERROR), 'aula')} no se pudo crear "
+                         "(hoja 'Fallidas').")
+    if rechazadas:
+        print(Fore.YELLOW + f"   ⚠️  {_n(len(rechazadas), 'fila rechazada', 'filas rechazadas')} "
+                            "(hoja 'Rechazadas').")
+    if errores:
+        print(Fore.RED + f"   ⚠️  {_n(len(errores), 'fila')} no se pudo procesar "
+                         "(hoja 'Errores').")
+    return path
+
+
+def _resumen_duplicacion(filas: Sequence[dict], simular: bool,
+                         errores: int) -> List[dict]:
+    def _cuenta(resultado) -> int:
+        return sum(1 for f in filas if f["resultado"] == resultado)
+
+    return [
+        {"indicador": "Archivo", "valor": ARCHIVO_DUPLICAR},
+        {"indicador": "Modo", "valor": "Simulación (no se tocó Canvas)" if simular
+         else "Ejecución real"},
+        {"indicador": "Filas del archivo", "valor": len(filas) + errores},
+        {"indicador": "Duplicadas" if not simular else "Se duplicarían",
+         "valor": _cuenta(RESULTADO_DUP_SIMULADA if simular else RESULTADO_DUPLICADA)},
+        {"indicador": "Creadas, pero la copia falló", "valor": _cuenta(RESULTADO_COPIA_FALLIDA)},
+        {"indicador": "No se pudieron crear", "valor": _cuenta(RESULTADO_ERROR)},
+        {"indicador": "Rechazadas por validación", "valor": _cuenta(RESULTADO_RECHAZADA)},
+        {"indicador": "No se pudieron procesar", "valor": errores},
+    ]
+
+
 # ── El universo de cursos: aulas máster o periodos académicos ────────────
 #
 # El kit nació sobre los periodos 105/106, pero NINGUNA de las acciones que
@@ -5897,6 +6317,12 @@ def main() -> None:
     client = CanvasClient(timeout=TIMEOUT_HTTP)
     sesion = Sesion(client, Origen.aulas_master())
 
+    def _duplicar():
+        # Las aulas creadas son activas nuevas: el inventario en memoria ya no
+        # las cuenta, y una segunda pasada del archivo no las vería repetidas.
+        _generar(lambda: ejecutar_duplicacion(client, sesion.datos()))
+        sesion.refrescar()
+
     # El árbol completo. Las opciones sin acción son las que faltan por
     # construir: se muestran marcadas para que el menú sea también el mapa de
     # lo previsto y de dónde va a entrar cada cosa.
@@ -5908,6 +6334,8 @@ def main() -> None:
                   Opcion("🌱 Solo las Aulas Máster activas (ID SIS -000000)",
                          lambda: _generar(lambda: generar_informe_activas(sesion.datos()))),
                   Opcion("🏷️  Nombres del aula"),
+                  Opcion("🧬 Duplicar Aulas Máster con un código nuevo  ✏️ ESCRIBE EN CANVAS",
+                         lambda: _duplicar()),
               ]),
         Grupo("⚙️  Configuración del aula — cómo está montada",
               "⚙️  Configuración del aula", [
