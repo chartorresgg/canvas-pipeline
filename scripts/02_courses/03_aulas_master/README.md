@@ -35,7 +35,7 @@ tienen nada colgando:
 
 | Rama | Contesta | Opciones |
 |---|---|---|
-| 📚 Catálogo de aulas | ¿qué aulas hay y cuáles cumplen? | ✔ Inventario completo · ✔ Solo las activas · Nombres del aula |
+| 📚 Catálogo de aulas | ¿qué aulas hay y cuáles cumplen? | ✔ Inventario completo · ✔ Solo las activas · Nombres del aula · **✔ Duplicar Aulas Máster con un código nuevo** |
 | ⚙️ Configuración del aula | ¿cómo está montada? | ✔ Configuraciones del curso (informe pendiente · **✔ publicar / despublicar** · SpeedGrader · anuncios) · ✔ Navegación · ✔ Herramientas del profesor · **✔ Gestión de LTI** · ✔ Movimiento de aulas · Permisos |
 | 📦 Contenidos | ¿qué recursos tiene cada aula? | ✔ Simuladores: dónde aparece PLEXIN (censo completo) · ✔ E-Books · **✔ Actividades: grupos de la página de Tareas** · Importación de contenidos |
 | 👥 Usuarios | ¿quién está dentro del aula? | Usuarios matriculados |
@@ -54,6 +54,26 @@ cambiar `Opcion("📝 Actividades")` por `Opcion("📝 Actividades", lambda: ...
 Los menús son datos —listas de `Opcion` y `Grupo`—, así que agregar una
 función es una línea más en la rama que le toca, no otro `elif`. Los cursos
 se descargan una sola vez por corrida y los comparten todas las opciones.
+
+### Duplicar Aulas Máster con un código nuevo
+
+`Catálogo de aulas → Duplicar Aulas Máster` lee `duplicar_master.xlsx`
+(junto al script) con tres columnas: `ID Máster origen`, `ID Máster nuevo` y
+`Nombre nuevo`. Por cada fila crea un curso con el ID SIS nuevo y le copia
+**todo** el contenido del origen (`course_copy_importer`).
+
+- El origen se busca por **código de materia** entre las activas, así que
+  `TIC-49048-00000` (cinco ceros) encuentra `TIC-49048-000000`.
+- El aula nueva nace en la **subcuenta del origen** y en el **periodo del
+  nivel de su código nuevo** (105/106), sin publicar.
+- Antes de crear nada se validan todas las filas. Se rechaza una fila si el
+  origen no existe o su código está repetido, si el ID nuevo no es
+  `<CÓDIGO>-000000`, si se repite en el archivo, si su código ya es de un
+  aula activa o si el ID ya existe en Canvas, y también si le falta el
+  nombre. Las rechazadas salen en el informe con su motivo.
+- Simula por defecto. Si el curso se crea pero la copia falla, el informe
+  lo marca con el ID del curso nuevo: una segunda corrida lo rechazaría por
+  ya existir.
 
 ### Lo que escribe en Canvas
 
