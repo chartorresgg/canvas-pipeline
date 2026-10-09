@@ -40,6 +40,13 @@ Nota: se ignora la columna MODELO INSTRUCCIONAL de la plantilla -- se aplica
 la misma lista de actividades a todos los cursos del término, sin distinguir
 Escenarios/Tradicional/Unidades.
 
+Herramientas del profesor: "Validación de módulo" (y "Creación de
+preguntas") son LTI que viven en la página de Tareas como actividad, pero no
+son evaluación: siempre van sin fecha y sin calificación. Se descartan al leer
+los cursos, así que no se emparejan ni aparecen en la cobertura ni en los
+reportes. Se reconocen por la URL de la LTI, no por el nombre (ver
+URLS_HERRAMIENTAS_PROFESOR).
+
 El modo simulación (dry-run) hace el mismo emparejamiento contra Canvas que la
 ejecución real, pero solo con lecturas: reporta cuántas actividades coinciden,
 cuáles no existen en el curso y cuáles cambiarían de fecha. Un curso solo se
@@ -192,9 +199,12 @@ def cargar_plantilla_actividades(nivel_estudio: str, plantilla_file: Path = PLAN
     si se actualiza el periodo base de la plantilla el cálculo sigue siendo
     correcto. Pregrado arranca 2026-05-05 y Posgrado 2026-09-22, por ejemplo.
 
-    Cada hoja tiene tres bloques separados por filas de título:
-      - Bloque 1 (semanas 1-8): siempre se incluye.
-      - Segundo bloque (duplicado para otro periodo): siempre se ignora.
+    Cada hoja tiene bloques separados por filas de título:
+      - Bloque 1 (semanas 1-8): siempre se incluye. Es la fuente para los
+        periodos de primer y de segundo bloque: las fechas son offsets, así
+        que sirven para cualquier inicio de clases.
+      - Segundo bloque (duplicado para otro periodo): siempre se ignora. La
+        hoja Posgrado ya no lo trae; Pregrado sí.
       - Bloque transversal (semanas 1-16): se incluye solo si semanas_periodo >= 16.
     """
     hoja = _hoja_para_nivel(nivel_estudio)
@@ -575,6 +585,27 @@ def _normalizar(nombre: Any) -> str:
     return str(nombre).strip().lower()
 
 
+# Herramientas del profesor: LTI que viven en la página de Tareas como
+# actividad (0 puntos, external_tool) pero no son evaluación -- "Validación
+# de módulo" es una encuesta al docente --, así que siempre van sin fecha y
+# sin nota. Se dejan fuera del emparejamiento y de los reportes: si no,
+# aparecían en todos los cursos como "quedó sin fecha" y tapaban a las
+# actividades reales que de verdad quedan sin fecha.
+#
+# Se reconocen por la URL de la LTI y no por el nombre, igual que en
+# inventario_aulas_master.py (URLS_HERRAMIENTAS_PROFESOR): hay aulas que la
+# llaman "Validación del módulo".
+URLS_HERRAMIENTAS_PROFESOR = (
+    "academico.poligran.edu.co/encuesta/lticanvas",   # Validación de módulo
+    "academico.poligran.edu.co/pregunta/lticanvas",   # Creación de preguntas
+)
+
+
+def _es_herramienta_del_profesor(actividad: Dict[str, Any]) -> bool:
+    url = str((actividad.get("external_tool_tag_attributes") or {}).get("url") or "")
+    return any(patron in url for patron in URLS_HERRAMIENTAS_PROFESOR)
+
+
 def planificar_fechas_curso(client: CanvasClient, course_id: int,
                              df_actividades: pd.DataFrame) -> PlanCurso:
     """Empareja la plantilla con los assignments del curso sin escribir nada.
@@ -583,11 +614,17 @@ def planificar_fechas_curso(client: CanvasClient, course_id: int,
     criterio de aplicar_fechas_a_curso en 06_auditoria_cursos.py. Además de
     las coincidencias devuelve las actividades de la plantilla que no existen
     en el curso y las del curso que no están en la plantilla, que son las dos
-    señales que antes se perdían en silencio."""
-    actividades_canvas = list(client.paginate(
-        f"courses/{course_id}/assignments",
-        operation=f"Listar actividades del curso {course_id}",
-    ))
+    señales que antes se perdían en silencio.
+
+    Las herramientas del profesor (ver URLS_HERRAMIENTAS_PROFESOR) se
+    descartan al leer: no se emparejan ni cuentan como extras."""
+    actividades_canvas = [
+        actividad for actividad in client.paginate(
+            f"courses/{course_id}/assignments",
+            operation=f"Listar actividades del curso {course_id}",
+        )
+        if not _es_herramienta_del_profesor(actividad)
+    ]
 
     por_nombre: Dict[str, Dict[str, Any]] = {}
     for actividad in actividades_canvas:

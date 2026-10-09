@@ -161,5 +161,43 @@ class TestCalcularFechasKO1(BaseReceso):
         self.assertEqual(fechas["Semana 6 - entrega"], ("2026-12-26", "2026-12-29", ""))
 
 
+class ClienteFalso:
+    def __init__(self, actividades):
+        self.actividades = actividades
+
+    def paginate(self, endpoint, **kwargs):
+        return iter(self.actividades)
+
+
+def lti(nombre, url):
+    return {"id": hash(nombre) % 1000, "name": nombre, "points_possible": 0,
+            "submission_types": ["external_tool"],
+            "external_tool_tag_attributes": {"url": url}}
+
+
+class TestHerramientasDelProfesor(unittest.TestCase):
+    """Validación de módulo es una encuesta al docente: siempre va sin fecha,
+    así que no debe salir como actividad 'que quedó sin fecha' en cada curso."""
+
+    def test_se_excluyen_de_coincidencias_y_extras(self):
+        actividades = [
+            {"id": 1, "name": "Semana 5 - entrega", "unlock_at": None, "due_at": None, "lock_at": None},
+            {"id": 2, "name": "Actividad sin plantilla"},
+            lti("Validación de módulo", "https://academico.poligran.edu.co/encuesta/lticanvas?x=1"),
+            # Se reconoce por la URL aunque el nombre esté escrito distinto.
+            lti("Validación del módulo", "https://academico.poligran.edu.co/encuesta/lticanvas"),
+            lti("Creación de preguntas", "https://academico.poligran.edu.co/pregunta/lticanvas"),
+        ]
+        df = pd.DataFrame([{"tipo": "Tarea", "nombre": "Semana 5 - entrega",
+                            "fecha_inicio": "x", "fecha_fin": "y", "ajuste_receso": ""}])
+        plan = f.planificar_fechas_curso(ClienteFalso(actividades), 1, df)
+        self.assertEqual([c["actividad"] for c in plan.coincidencias], ["Semana 5 - entrega"])
+        self.assertEqual(plan.extras, ["Actividad sin plantilla"])
+
+    def test_otra_lti_no_se_excluye(self):
+        self.assertFalse(f._es_herramienta_del_profesor(lti("Simulador", "https://plexin.example/lti")))
+        self.assertFalse(f._es_herramienta_del_profesor({"name": "Validación de módulo"}))
+
+
 if __name__ == "__main__":
     unittest.main()
