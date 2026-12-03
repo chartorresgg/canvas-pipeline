@@ -2779,6 +2779,7 @@ COLUMNAS_MATRICULADOS = {
 # Solo dan contexto al mostrar las coincidencias; si el extracto cambia y
 # desaparecen, la traducción cédula → PIDM sigue funcionando.
 COLUMNAS_MATRICULADOS_EXTRA = {
+    "codigo":   ("codigo", "codigo_estudiante"),
     "periodo":  ("periodo",),
     "nombre":   ("nombre", "nombres"),
     "apellido": ("apellido", "apellidos"),
@@ -2865,11 +2866,12 @@ def _leer_matriculados(ruta):
                     f"❌ Ninguna hoja de {ruta.name} tiene las columnas clave.\n"
                     f"   Hojas revisadas: {', '.join(libro.sheet_names)}\n"
                     f"   Se esperaba: {esperadas}")
-            df = libro.parse(
-                hoja,
-                usecols=list(columnas.values()),
-                dtype={columnas["pidm"]: str, columnas["documento"]: str},
-            )
+            # El código estudiantil también va como texto: si la columna trae
+            # una celda vacía pandas la vuelve float y '100474836' saldría
+            # como '100474836.0'.
+            como_texto = {columnas[c]: str for c in ("pidm", "documento", "codigo")
+                          if c in columnas}
+            df = libro.parse(hoja, usecols=list(columnas.values()), dtype=como_texto)
     except Exception as e:
         return None, f"❌ Error al leer {ruta.name}: {e}"
     finally:
@@ -2913,7 +2915,9 @@ def cargar_matriculados(ruta):
         return en_memoria[1], None
 
     temporales  = Path(tempfile.gettempdir())
-    cache_disco = temporales / f"matriculados_pidm_{clave}.pkl"
+    # La versión en el nombre invalida los temporales de corridas anteriores
+    # cuando cambian las columnas que se conservan (v2: se agregó CODIGO).
+    cache_disco = temporales / f"matriculados_pidm_v2_{clave}.pkl"
     if cache_disco.is_file():
         try:
             df = pd.read_pickle(cache_disco)
@@ -2977,6 +2981,9 @@ def _descripcion_matricula(fila):
     vigencia = f"{anio}-{periodo}" if anio and periodo else anio
 
     partes = [f"PIDM {fila['pidm']}"]
+    codigo = _texto(fila.get("codigo"))
+    if codigo:
+        partes.append(f"Código {codigo}")
     for dato in (nombre, vigencia, _texto(fila.get("programa"))):
         if dato:
             partes.append(dato)
