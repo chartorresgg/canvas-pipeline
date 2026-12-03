@@ -2991,7 +2991,8 @@ def _descripcion_matricula(fila):
 
 
 def resolver_pidm_por_documento(documento):
-    """El PIDM del estudiante a partir de su cédula, o None si no se resuelve.
+    """La matrícula (fila del extracto) elegida para la cédula, o None si no se
+    resuelve. De ella salen el PIDM y el código estudiantil.
 
     Cuando la cédula trae más de un PIDM en las vigencias buscadas (un cambio
     de programa que abrió otro registro en Banner) se listan y elige el
@@ -3024,7 +3025,7 @@ def resolver_pidm_por_documento(documento):
 
     if len(pidms) == 1:
         print(f"\n✅ Cédula {documento} → {_descripcion_matricula(dentro[0])}")
-        return pidms[0]
+        return primeras[pidms[0]]
 
     print(f"\n⚠️  La cédula {documento} tiene {len(pidms)} PIDM en {anios}:")
     for indice, pidm in enumerate(pidms, start=1):
@@ -3033,11 +3034,15 @@ def resolver_pidm_por_documento(documento):
     if not seleccion.isdigit() or not 1 <= int(seleccion) <= len(pidms):
         print("❌ Selección no válida.")
         return None
-    return pidms[int(seleccion) - 1]
+    return primeras[pidms[int(seleccion) - 1]]
 
 
 def pedir_identificador_estudiante():
-    """Pregunta con qué dato buscar al estudiante y devuelve siempre un PIDM.
+    """Pregunta con qué dato buscar al estudiante y devuelve (PIDM, código).
+
+    El código estudiantil solo se conoce al buscar por cédula (sale del
+    extracto de Banner); por PIDM llega vacío para no cargar el extracto, que
+    tarda cerca de un minuto, solo para mostrarlo.
 
     Se pregunta el tipo en vez de adivinarlo por el número: en el extracto hay
     valores que existen a la vez como PIDM y como cédula de otra persona, y
@@ -3051,18 +3056,21 @@ def pedir_identificador_estudiante():
         pidm = input("\n👤 Ingrese el PIDM del estudiante: ").strip()
         if not pidm:
             print("❌ PIDM requerido.")
-            return None
-        return pidm
+            return None, ""
+        return pidm, ""
 
     if opcion != "2":
         print("❌ Opción no válida.")
-        return None
+        return None, ""
 
     documento = input("\n🪪 Ingrese la cédula del estudiante: ").strip()
     if not documento:
         print("❌ Cédula requerida.")
-        return None
-    return resolver_pidm_por_documento(documento)
+        return None, ""
+    fila = resolver_pidm_por_documento(documento)
+    if fila is None:
+        return None, ""
+    return fila["pidm"], _texto(fila.get("codigo"))
 
 
 # ==================== FLUJO PRINCIPAL (OPCIÓN 4) ====================
@@ -3074,7 +3082,7 @@ def flujo_ampliacion_estudiante_individual():
 
     limpiar_cache()
 
-    sis_id = pedir_identificador_estudiante()
+    sis_id, codigo = pedir_identificador_estudiante()
     if not sis_id:
         return
 
@@ -3085,6 +3093,8 @@ def flujo_ampliacion_estudiante_individual():
     print(f"\n✅ Estudiante: {estudiante_info['name']}")
     print(f"   📧 Email:     {estudiante_info.get('email', 'N/A')}")
     print(f"   🆔 Canvas ID: {estudiante_info['id']}")
+    if codigo:
+        print(f"   🎫 Código:    {codigo}")
 
     cursos_raw = obtener_cursos_estudiante(estudiante_info['id'])
     if not cursos_raw:
