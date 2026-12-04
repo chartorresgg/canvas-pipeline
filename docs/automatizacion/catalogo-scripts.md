@@ -231,6 +231,18 @@ Amplía las actividades vencidas de estudiantes concretos, a partir de un Excel 
 
 ---
 
+### `scripts/04_activities/ampliacion_tardios/01_ampliacion_por_pidm.py` `canvas_toolkit`
+
+Amplía los quizzes vencidos de una lista de estudiantes que NO trae el curso (p. ej. un extracto de Banner por región). Descubre en Canvas los cursos activos de cada estudiante, se queda con los de los términos de su `PERIODO BANNER` elegidos por el operador (por defecto, los vigentes) y aplica el mismo flujo de `00_ampliacion_por_sis.py`.
+
+| | |
+|---|---|
+| **Entrada** | Excel con `PIDM` y `PERIODO BANNER` (ruta por argumento, o `data_pidm.xlsx` junto al script) |
+| **Salida** | `data/04_activities/ampliacion_tardios/ampliacion_<archivo>_*.xlsx`: resultado por actividad y descartes |
+| **Nota** | Filtro opcional "vencidas desde DD/MM/YYYY" para acotar a la fecha de la novedad; volver a correrlo no reamplía lo ya ampliado |
+
+---
+
 ### `scripts/04_activities/assignments/03_informe_actividades.py` `canvas_toolkit`
 
 Auditoría de actividades de Canvas LMS para uno o varios períodos. Consolida la reportería de los scripts legacy `actividades_fechasv3.py` y `fechas_v4.py`.
