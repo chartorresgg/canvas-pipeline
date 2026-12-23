@@ -36,11 +36,11 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from canvas_toolkit import CanvasClient
+from canvas_toolkit import CanvasClient, config
 
 # ---------------------- CONFIGURACIÓN Y LOGGING ----------------------
 def get_access_token():
-    token = os.getenv('ACCESS_TOKEN')
+    token = config.get_access_token()
     if not token:
         logging.error("❌ ACCESS_TOKEN environment variable not set.")
         sys.exit(1)
@@ -57,7 +57,6 @@ def setup_logging():
 class CanvasAPI:
     def __init__(self, api_url=None, token=None):
         self.client = CanvasClient()
-        from canvas_toolkit import config
         # api_url la usa generar_informe_paginas_multiperiodo para construir
         # las URLs visibles de cada página (base_url = api_url sin /api/v1/).
         self.api_url = api_url or config.CANVAS_API_URL
