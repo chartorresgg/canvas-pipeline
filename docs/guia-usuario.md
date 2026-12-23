@@ -100,18 +100,18 @@ Los 25 scripts arrancan correctamente. El estado indica qué tan listo está cad
 
 - **Listo:** se puede usar con los archivos de la sección anterior.
 - **Requiere archivo:** funciona, pero hay que preparar primero el Excel que se indica.
-- **Con supervisión:** borra información, no tiene simulación o le falta algo. Úselo acompañado la primera vez.
+- **Con supervisión:** borra información o necesita una preparación cuidadosa. Úselo acompañado la primera vez.
 
 ### Los 11 de mayor valor
 
-Definidos por el equipo. Son también los candidatos a tener un ejecutable
-(`.exe`): ver [ejecutables](automatizacion/ejecutables.md).
+Definidos por el equipo. Tienen además un ejecutable (`.exe`), que se usa con
+doble clic y sin instalar Python: ver [ejecutables](automatizacion/ejecutables.md).
 
 | Script | Para qué sirve | ¿Modifica Canvas? |
 |---|---|---|
 | `inventario_aulas_master.py` | Inventario y administración de Aulas Máster | Sí, en las opciones que dicen ESCRIBE |
 | `06_auditoria_cursos.py` | Revisa los cursos de un periodo | No |
-| `script_cargue_contenidos.py` | Monta un Aula Máster desde un ZIP | Sí, **sin simulación** |
+| `script_cargue_contenidos.py` | Monta un Aula Máster desde un ZIP | Sí |
 | `03_matricula_por_nrc.py` | Matricula por PIDM o correo y NRC | Sí |
 | `00_subgrupos.py` | Crea subgrupos y reparte estudiantes | Sí |
 | `02_ampliacion_actividades.py` | Amplía fechas y da intentos extra | Sí |
@@ -167,7 +167,7 @@ Las tablas siguientes describen los 25 scripts, con su ruta y lo que necesitan.
 | `scripts/02_courses/duplicacion/duplicate_courses.py` | Duplica y **publica** cursos. Si la copia tarda más de 10 minutos, publica sin esperar: revise el curso en Canvas | `cursos.xlsx` junto al script, con `course_id` y `course_name` | Requiere archivo |
 | `scripts/02_courses/03_aulas_master/inventario_aulas_master.py` | Inventario y administración de Aulas Máster. Las opciones que cambian Canvas dicen **ESCRIBE** | Nada para los informes | Listo |
 | `scripts/02_courses/03_aulas_master/contents_migration.py` | Copia el contenido de un Aula Máster a sus NRC. **Antes de copiar, borra el contenido anterior del NRC** | ID del aula y periodos | Con supervisión |
-| `scripts/02_courses/03_aulas_master/script_cargue_contenidos.py` | Monta un Aula Máster desde el ZIP del proveedor. **No tiene simulación** | El ZIP en Documentos. Antes de cada módulo, llene la hoja `Cargar` de `GM_ESC562.xlsx`: trae los textos y videos de otro módulo, y el script los publicaría en el curso nuevo | Con supervisión |
+| `scripts/02_courses/03_aulas_master/script_cargue_contenidos.py` | Monta un Aula Máster desde el ZIP del proveedor. La simulación deja un Excel con cada cambio que haría | El ZIP en Documentos. Antes de cada módulo, llene la hoja `Cargar` de `GM_ESC562.xlsx`: trae los textos y videos de otro módulo, y el script los publicaría en el curso nuevo | Con supervisión |
 
 ### Modifican archivos de OneDrive
 

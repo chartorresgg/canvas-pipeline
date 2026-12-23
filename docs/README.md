@@ -46,7 +46,7 @@ docs/
 |---|---|
 | [README.md](automatizacion/README.md) | Organización por dominio, estándar de script v3 y dónde se documenta cada cosa |
 | [catalogo-scripts.md](automatizacion/catalogo-scripts.md) | Una ficha por script: entrada, salida, cuota y cuidados |
-| [ejecutables.md](automatizacion/ejecutables.md) | Viabilidad y diseño de los `.exe` para los 11 scripts de mayor valor |
+| [ejecutables.md](automatizacion/ejecutables.md) | Cómo construir, repartir y usar los `.exe` de los 11 scripts de mayor valor |
 
 ### `warehouse/`
 

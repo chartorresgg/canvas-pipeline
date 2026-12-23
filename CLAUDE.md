@@ -47,10 +47,13 @@ Python 3.13. Con 3.15 la instalación falla (pandas 2.x).
    plantilla. Las pruebas fallan si falta alguna.
 5. Corre todas las pruebas. Haz commit o push solo si la persona lo pide.
 
+Once scripts se reparten también como `.exe` (`ejecutables/construir.py`). En ellos
+usa `carpeta_script(__file__)` y `get_output_dir(__file__)`, nunca `__file__`
+directamente. Al corregir uno hay que reconstruir su `.exe` y volver a repartirlo.
+
 ## Trampas conocidas
 
-- `script_cargue_contenidos.py` **no tiene simulación** y publica lo que haya en
-  la hoja `Cargar` de `GM_ESC562.xlsx`, que se llena para cada módulo.
+- `script_cargue_contenidos.py` publica lo que haya en la hoja `Cargar` de `GM_ESC562.xlsx`, que se llena para cada módulo.
 - `duplicate_courses.py` publica el curso aunque la copia no haya terminado a
   los 10 minutos.
 - `02_enrollment_paresmen.py` borra matrículas y la opción 4 de

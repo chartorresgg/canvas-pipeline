@@ -267,7 +267,7 @@ Auditoría de actividades de Canvas LMS para uno o varios períodos. Consolida l
 | **Entrada** | Nombre del ZIP en la carpeta `AULAS_MASTER_ZIP_DIR` (variable de entorno; default: `~/Documents` del usuario actual) + selección interactiva de plantilla |
 | **Recursos** | `templates_aulasmaster.xlsx`, `GM_ESC562.xlsx`, `course_front.html` (versionados en la misma carpeta) |
 | **Antes de cada módulo** | Reemplazar en `GM_ESC562.xlsx`, hoja `Cargar`, los textos y las URL de video. El archivo versionado trae los de un módulo real, y el script los publica tal cual en el curso |
-| **Cuidado** | No tiene simulación: probar primero sobre un curso de ensayo |
+| **Simulación** | Recorre todo el proceso sin escribir y deja `cargue_contenidos_<fecha>_simulado.xlsx` con cada cambio previsto |
 | **Salida** | Contenido cargado y páginas actualizadas en Canvas |
 | **Nota** | El pipeline modular anterior (`run_upload.py`, `upload_aulamaster_refactored.py`, `managers/`, `models/`, `config/`, `local_utils/`) se eliminó en la v3: dependía de `utils.api_client` (borrado con `legacy/`) y duplicaba este script |
 

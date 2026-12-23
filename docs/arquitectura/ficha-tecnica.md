@@ -73,8 +73,7 @@ Las dos caras tienen riesgos distintos y por eso exigen prácticas distintas:
 | Escritura | Crea cursos, matricula, modifica fechas | Ingeniería de software | Daño real en producción |
 
 Todo script que escribe en Canvas tiene `dry-run`, validación previa,
-confirmación explícita y reporte de resultado por fila. Excepción pendiente:
-`script_cargue_contenidos.py`, que aún no simula.
+confirmación explícita y reporte de resultado por fila.
 
 ---
 

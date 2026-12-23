@@ -1,36 +1,61 @@
 # Ejecutables (.exe) para los scripts de mayor valor
 
-**Estado: viable, comprobado con un prototipo el 23 de diciembre de 2026. Los
-ejecutables definitivos todavía no se han creado.**
+**Estado: construidos y probados el 23 de diciembre de 2026 en un solo equipo.
+Falta comprobar que abren en el equipo de un compañero.**
 
 Un `.exe` permite usar un script con doble clic, sin instalar Python ni el
 proyecto. No reemplaza al token ni a los Excel de entrada: cada persona sigue
 usando los suyos.
 
+## Cómo se construyen
+
+Desde la raíz del proyecto, en Windows:
+
+```powershell
+.venv\Scripts\python.exe -m pip install pyinstaller      # una sola vez
+.venv\Scripts\python.exe ejecutables/construir.py        # todos, unos 3 minutos
+.venv\Scripts\python.exe ejecutables/construir.py forums # solo uno
+```
+
+Quedan en `ejecutables/Ejecutables Canvas/`. Volver a construir reemplaza el
+`.exe` y su `LEEME.txt`, pero no los Excel de entrada, que pueden estar llenos.
+Para agregar otro script, se añade a la lista `EJECUTABLES` de `construir.py`.
+
+## Cómo se usan
+
+1. Copiar la carpeta `Ejecutables Canvas` al equipo, fuera de OneDrive.
+2. Abrir `Configurar.bat`, reemplazar `tu_token_aqui` por el token propio y
+   guardar. Se hace una sola vez y sirve para todos.
+3. Entrar a la carpeta del script y abrir el `.exe` con doble clic.
+
+Si el equipo no permite archivos `.bat`, basta copiar `env.ejemplo.txt` con el
+nombre `.env` y editarlo.
+
 ## Qué se comprobó
 
-Se construyeron los 11 con PyInstaller, en una copia temporal del proyecto, y se
-ejecutaron con datos reales a través de un filtro que bloqueaba toda escritura.
+Se ejecutaron con datos reales, sin Python disponible y a través de un filtro
+que bloqueaba toda escritura en Canvas.
 
 | Comprobación | Resultado |
 |---|---|
-| Se construyen | Los 11 |
-| Arrancan, leen el token y llegan a su menú | Los 11 |
-| Terminan una consulta y generan el Excel | Los 2 que se probaron: `nota_actividad` e `inventario_aulas_master` |
-| Tamaño | 33 MB cada uno, unos 370 MB en total |
-| Tiempo de apertura | Unos 5 segundos |
+| Arrancan, leen el `.env` compartido y llegan a su menú | Los 11 |
+| Recorrido completo | `nota_actividad` (informe real) y `script_cargue_contenidos` (simulación) |
+| Tamaño | Unos 35 MB cada uno, 390 MB en total |
+| Tiempo de apertura | Unos 6 segundos |
 | Intentos de escribir en Canvas durante la prueba | Ninguno |
 | Antivirus de Windows en el equipo de prueba | Microsoft Defender no encontró amenazas |
 
-**No se probó:** ninguna escritura real desde un `.exe`, ni su ejecución en un
-equipo sin Python o con las políticas de seguridad de la institución.
+**No se probó:** ninguna escritura real desde un `.exe`, ni su ejecución en otro
+equipo o con las políticas de seguridad de la institución.
 
-## Estructura propuesta
+## Estructura
 
 ```
-Ejecutables/                        en cada equipo, fuera de OneDrive
+Ejecutables Canvas/                 en cada equipo, fuera de OneDrive
+├── Configurar.bat                  crea el .env y lo abre para poner el token
+├── env.ejemplo.txt
 ├── .env                            token de esa persona: uno para todos
-├── 03_matricula_por_nrc/
+├── matricula_por_nrc/
 │   ├── matricula_por_nrc.exe
 │   ├── matriculas_nrc.xlsx         archivo de entrada
 │   ├── LEEME.txt
@@ -61,28 +86,26 @@ y no 11 copias que se desactualizan por separado.
 | `nota_actividad.py` | Ninguno | — |
 | `00_historial_usuario.py` | Ninguno | Periodos |
 
-## Cambios que necesita el código
+## Cómo funciona por dentro
 
-1. **Rutas.** Los scripts ubican sus archivos según la carpeta del código, y
-   dentro de un `.exe` esa carpeta es temporal: se borra al cerrar. Hay que
-   usar la carpeta del `.exe`. Afecta a `canvas_toolkit/io_utils.py` y a 9 de
-   los 11 scripts, en una a cinco líneas cada uno.
-2. **Token compartido.** `canvas_toolkit/config.py` ya busca el `.env` junto al
-   `.exe`; falta que busque también en la carpeta principal.
-3. **Ventana.** Debe esperar un ENTER antes de cerrarse; si no, un error
-   desaparece sin que se alcance a leer.
-4. **Construcción.** Un solo comando que genere los 11 y arme las carpetas, para
-   que cualquiera pueda repetirlo después de un cambio.
+- **Rutas.** Dentro de un `.exe`, la carpeta del código es temporal y se borra al
+  cerrar. Por eso los scripts usan `carpeta_script()`, `find_project_root()` y
+  `get_output_dir()`, que en un `.exe` devuelven la carpeta del ejecutable. Una
+  prueba falla si algún script de la lista vuelve a usar `__file__` directamente.
+- **Token.** `canvas_toolkit/config.py` busca el `.env` junto al `.exe` y luego en
+  la carpeta de arriba. Una variable de Windows con el token gana sobre ambos.
+- **Ventana.** Espera un ENTER antes de cerrarse, para poder leer los errores.
+- **Versión.** Cada `.exe` muestra al abrir su fecha y el commit de Git.
 
 ## Riesgos y cómo manejarlos
 
 | Riesgo | Qué hacer |
 |---|---|
 | El `.exe` no está firmado: Windows o la política institucional pueden advertir o bloquearlo | Probar **uno** en el equipo de un compañero antes de repartir los 11. Si se bloquea, pedir autorización a TI |
-| Versiones viejas: corregir un script no actualiza los `.exe` ya repartidos | Mostrar la versión al abrir, tener una sola carpeta oficial en SharePoint y reemplazar ahí |
+| Versiones viejas: corregir un script no actualiza los `.exe` ya repartidos | Comparar la versión que muestran al abrir, tener una sola carpeta oficial en SharePoint y reemplazar ahí |
 | Un token escrito en la carpeta que se comparte | La carpeta de SharePoint nunca lleva `.env`; cada persona crea el suyo en su equipo |
 | Datos de estudiantes en `data/` | Copiar la carpeta al equipo y ejecutar allí, no desde SharePoint |
-| El doble clic hace parecer inofensivo un script que modifica Canvas | Se mantienen la simulación y la confirmación. `script_cargue_contenidos.py` **no tiene simulación**: conviene agregarla antes de repartirlo |
+| El doble clic hace parecer inofensivo un script que modifica Canvas | Todos los que modifican preguntan simulación o ejecución real, y piden confirmación |
 
 Los `.exe` no se suben a Git: son pesados y se pueden volver a generar. En Git
 queda el código y el comando de construcción; en SharePoint, los ejecutables.

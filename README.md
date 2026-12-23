@@ -29,8 +29,7 @@ Entender esta división explica casi todas las decisiones del repo:
 es la fuente cuando se escribe, cuando se verifica lo escrito, o cuando la
 respuesta tiene que reflejar el estado de este minuto.
 
-Todo script que modifica producción tiene simulación (dry-run), y es innegociable. La
-única excepción pendiente es `script_cargue_contenidos.py`.
+Todo script que modifica producción tiene simulación (dry-run), y es innegociable.
 
 ---
 
