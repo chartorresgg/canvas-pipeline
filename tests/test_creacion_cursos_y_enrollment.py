@@ -27,9 +27,12 @@ Nada de esto toca la red.
 
 import importlib.util
 import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import pandas as pd
 
 os.environ.setdefault("ACCESS_TOKEN", "token-de-prueba")
 
@@ -276,6 +279,101 @@ class TestDuplicarCursos(unittest.TestCase):
         cliente = ClienteFalso()
         self.assertTrue(du.publish_course(202, cliente))
         self.assertEqual(cliente.escrituras[0][2]["course[event]"], "offer")
+
+
+# ══ Simulación de los dos scripts de creación ════════════════════════════
+
+class TestSimulacionDuplicar(unittest.TestCase):
+    """duplicate_courses.py no tenía dry-run ni confirmación: abrirlo con el
+    Excel presente ya creaba y publicaba cursos."""
+
+    def _correr(self, dry_run, cliente):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(du, "CanvasClient", return_value=cliente), \
+                mock.patch.object(du, "get_output_dir", return_value=Path(tmp)), \
+                mock.patch.object(du.time, "sleep"), mock.patch("builtins.print"):
+            entrada = Path(tmp) / "cursos.xlsx"
+            pd.DataFrame({"course_id": [101], "course_name": ["Cálculo"]}).to_excel(
+                entrada, index=False)
+            stats = du.process_courses_from_excel_concurrent(str(entrada), dry_run=dry_run)
+            reporte = next(Path(tmp).glob("cursos_duplicados_*.xlsx"))
+            return stats, reporte.name, pd.read_excel(reporte)
+
+    def test_simular_no_escribe_en_canvas(self):
+        cliente = ClienteFalso()
+        stats, nombre, reporte = self._correr(True, cliente)
+        self.assertEqual(cliente.escrituras, [])
+        self.assertEqual(stats["exitosos"], 1)
+        self.assertTrue(nombre.endswith("_simulado.xlsx"))
+        self.assertEqual(reporte.loc[0, "Resultado"], "Simulado")
+
+    def test_simular_informa_el_curso_inexistente(self):
+        cliente = ClienteFalso()
+        cliente.get = lambda *a, **k: None
+        stats, _, reporte = self._correr(True, cliente)
+        self.assertEqual(stats["errores"], 1)
+        self.assertEqual(reporte.loc[0, "Resultado"], "Fallo")
+
+    def test_la_ejecucion_real_crea_migra_y_publica(self):
+        cliente = ClienteFalso(respuesta_request=Respuesta(201, {"id": 202}))
+        cliente.get = lambda *a, **k: {"id": 101, "name": "Curso",
+                                       "workflow_state": "completed"}
+        _, nombre, reporte = self._correr(False, cliente)
+        self.assertEqual([(m, e.split("/")[-1]) for m, e, _ in cliente.escrituras],
+                         [("POST", "courses"), ("POST", "content_migrations"), ("PUT", "202")])
+        self.assertNotIn("_simulado", nombre)
+        self.assertEqual(reporte.loc[0, "Curso nuevo"], 202)
+
+
+class ClienteLecturas(ClienteFalso):
+    """Contesta los GET de request() según qué recursos existen."""
+
+    def __init__(self, existentes, **kwargs):
+        super().__init__(**kwargs)
+        self.existentes = existentes
+
+    def request(self, metodo, endpoint, **kwargs):
+        if metodo == "GET":
+            return Respuesta(200 if endpoint in self.existentes else 404)
+        return super().request(metodo, endpoint, **kwargs)
+
+
+class TestSimulacionPlantilla(unittest.TestCase):
+    def _correr(self, filas, cliente, modo):
+        with tempfile.TemporaryDirectory() as tmp:
+            entrada = Path(tmp) / "cursos_plantilla.xlsx"
+            pd.DataFrame(filas).to_excel(entrada, index=False)
+            guardado = []
+            with mock.patch.object(pl, "EXCEL_FILE", entrada), \
+                    mock.patch.object(pl, "CanvasClient", return_value=cliente), \
+                    mock.patch.object(pl, "preguntar_modo", return_value=modo), \
+                    mock.patch.object(pl, "save_excel",
+                                      side_effect=lambda d, r, **k: guardado.append((d, r))), \
+                    mock.patch("builtins.input", side_effect=["10", "18418", ""]), \
+                    mock.patch("builtins.print"), mock.patch.object(pl.tqdm, "write"):
+                pl.main()
+        return guardado[0]
+
+    def test_simular_no_escribe_y_detecta_problemas(self):
+        cliente = ClienteLecturas({"accounts/10", "courses/18418",
+                                   "courses/sis_course_id:OCUPADO"})
+        filas = [{"NOMBRE_CURSO": "Bueno", "ID_SIS": "LIBRE"},
+                 {"NOMBRE_CURSO": "Choca", "ID_SIS": "OCUPADO"},
+                 {"NOMBRE_CURSO": "Repite", "ID_SIS": "LIBRE"},
+                 {"NOMBRE_CURSO": None, "ID_SIS": "OTRO"}]
+        datos, ruta = self._correr(filas, cliente, True)
+        self.assertEqual(cliente.escrituras, [])
+        self.assertEqual([d["RESULTADO"] for d in datos],
+                         ["Simulado", "Fallo", "Fallo", "Omitida"])
+        self.assertTrue(ruta.name.endswith("_simulado.xlsx"))
+
+    def test_la_ejecucion_real_crea_y_acepta_periodos_con_celdas_vacias(self):
+        """Con una celda vacía, pandas entrega TERM_ID como 1343.0."""
+        cliente = ClienteLecturas(set(), respuesta_request=Respuesta(201, {"id": 202}))
+        datos, _ = self._correr([{"NOMBRE_CURSO": "A", "TERM_ID": 1343},
+                                 {"NOMBRE_CURSO": "B", "TERM_ID": None}], cliente, False)
+        self.assertEqual([d["RESULTADO"] for d in datos], ["Exitoso", "Exitoso"])
+        self.assertEqual(cliente.escrituras[0][2]["json"]["course"]["enrollment_term_id"], 1343)
 
 
 # ══ Matrícula genérica ═══════════════════════════════════════════════════

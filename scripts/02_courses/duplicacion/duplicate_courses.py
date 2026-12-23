@@ -1,8 +1,23 @@
 """
-Script OPTIMIZADO para Duplicación RÁPIDA y Masiva de Cursos en Canvas LMS
-Versión: 2.0 - Con procesamiento concurrente asíncrono
-Autor: Automatización Educativa
-Descripción: Procesa múltiples cursos simultáneamente para máxima velocidad
+Duplicación masiva de cursos en Canvas LMS, varios a la vez.
+
+Por cada fila de cursos.xlsx crea un curso nuevo en la cuenta destino, le copia
+el contenido del original y lo PUBLICA.
+
+Al arrancar pregunta el modo: simulación (dry-run), que solo comprueba que cada
+curso original exista y muestra qué se crearía, o ejecución real, que pide
+confirmación. En los dos casos deja un Excel con el resultado por fila.
+
+Entrada:
+    cursos.xlsx junto a este script, con las columnas course_id y course_name.
+    La cuenta destino sale de TARGET_ACCOUNT_ID (.env; por defecto 311).
+
+Salida:
+    data/duplicacion/cursos_duplicados_<fecha>.xlsx (sufijo _simulado en
+    simulación).
+
+Uso:
+    python scripts/02_courses/duplicacion/duplicate_courses.py
 """
 
 import sys
@@ -15,7 +30,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from canvas_toolkit import CanvasClient
+from canvas_toolkit import CanvasClient, config
+from canvas_toolkit.cli import preguntar_modo
+from canvas_toolkit.io_utils import generate_timestamp, get_output_dir, save_excel
 
 # ============================================================================
 # CONFIGURACIÓN
@@ -74,11 +91,12 @@ def publish_course(course_id: int, client: CanvasClient) -> bool:
     return result is not None
 
 
-def process_single_course(course_data: Tuple[int, int, str, str]) -> Dict:
+def process_single_course(course_data: Tuple[int, int, str, str], *, dry_run: bool) -> Dict:
     """
     Procesa un curso completo: crear, migrar, monitorear y publicar.
     Esta función se ejecutará en paralelo para múltiples cursos.
     Cada hilo crea su propio CanvasClient para evitar problemas de concurrencia.
+    Con dry_run solo se valida el curso original: no se escribe nada en Canvas.
     """
     index, course_id, original_name, new_name = course_data
     client = CanvasClient()
@@ -105,6 +123,12 @@ def process_single_course(course_data: Tuple[int, int, str, str]) -> Dict:
             return result
 
         print(f"  ✅ [{index}] Curso validado: {actual_name}")
+
+        if dry_run:
+            print(f"  🧪 [{index}] [SIMULADO] Se crearía y publicaría '{new_name}' "
+                  f"en la cuenta {TARGET_ACCOUNT_ID}")
+            result['success'] = True
+            return result
 
         # Paso 2: Crear curso vacío
         print(f"  📝 [{index}] Creando curso vacío...")
@@ -174,13 +198,33 @@ def process_single_course(course_data: Tuple[int, int, str, str]) -> Dict:
     return result
 
 
-def process_courses_from_excel_concurrent(excel_file: str) -> Dict:
+def guardar_reporte(resultados: list, dry_run: bool) -> Path:
+    """Excel con una fila por curso, en el orden del archivo de entrada."""
+    exito = "Simulado" if dry_run else "Éxito"
+    filas = [{
+        "Fila": r['index'] + 1,
+        "Curso original": r['original_id'],
+        "Nombre original": r['original_name'],
+        "Nombre nuevo": r['nuevo_nombre'],
+        "Curso nuevo": r['nuevo_id'] or "",
+        "URL": r.get('url', ""),
+        "Resultado": exito if r['success'] else "Fallo",
+        "Detalle": r['error'] or "",
+    } for r in sorted(resultados, key=lambda r: r['index'])]
+    sufijo = "_simulado" if dry_run else ""
+    ruta = get_output_dir(__file__) / f"cursos_duplicados_{generate_timestamp()}{sufijo}.xlsx"
+    save_excel(filas, ruta, sheet_name="Resultados")
+    return ruta
+
+
+def process_courses_from_excel_concurrent(excel_file: str, *, dry_run: bool) -> Dict:
     """
     Función principal que procesa múltiples cursos simultáneamente.
     """
     
     print("=" * 80)
-    print("🚀 DUPLICACIÓN MASIVA DE CURSOS - MODO RÁPIDO CONCURRENTE")
+    print("🧪 DUPLICACIÓN MASIVA DE CURSOS - SIMULACIÓN" if dry_run
+          else "🚀 DUPLICACIÓN MASIVA DE CURSOS - EJECUCIÓN REAL")
     print("=" * 80)
     print(f"⚡ Procesando hasta {MAX_CONCURRENT_COURSES} cursos simultáneamente")
     print("=" * 80)
@@ -222,20 +266,23 @@ def process_courses_from_excel_concurrent(excel_file: str) -> Dict:
     print(f"🔥 Iniciando procesamiento paralelo de {stats['total']} cursos...")
     print(f"⏱️  Hora de inicio: {stats['start_time'].strftime('%H:%M:%S')}\n")
     
+    resultados = []
     # Procesar cursos en paralelo usando ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_COURSES) as executor:
         # Enviar todos los cursos al pool de threads
         future_to_course = {
-            executor.submit(process_single_course, course_data): course_data 
+            executor.submit(process_single_course, course_data, dry_run=dry_run): course_data 
             for course_data in courses_to_process
         }
         
         # Recopilar resultados a medida que se completan
         for future in as_completed(future_to_course):
             result = future.result()
+            resultados.append(result)
             
             if result['success']:
                 stats['exitosos'] += 1
+            if result['success'] and not dry_run:
                 stats['nuevos_cursos'].append({
                     'original_id': result['original_id'],
                     'original_name': result['original_name'],
@@ -243,7 +290,7 @@ def process_courses_from_excel_concurrent(excel_file: str) -> Dict:
                     'nuevo_nombre': result['nuevo_nombre'],
                     'url': result['url']
                 })
-            else:
+            elif not result['success']:
                 stats['errores'] += 1
             
             # Mostrar progreso
@@ -260,7 +307,7 @@ def process_courses_from_excel_concurrent(excel_file: str) -> Dict:
     print("📊 RESUMEN FINAL DEL PROCESO")
     print("=" * 80)
     print(f"✅ Total procesados: {stats['total']}")
-    print(f"✅ Duplicaciones exitosas: {stats['exitosos']}")
+    print(f"✅ {'Cursos que se duplicarían' if dry_run else 'Duplicaciones exitosas'}: {stats['exitosos']}")
     print(f"❌ Errores: {stats['errores']}")
     print(f"📈 Tasa de éxito: {(stats['exitosos']/stats['total']*100):.1f}%")
     print(f"⏱️  Tiempo total: {total_duration:.1f} segundos ({total_duration/60:.1f} minutos)")
@@ -275,6 +322,10 @@ def process_courses_from_excel_concurrent(excel_file: str) -> Dict:
     
     print("=" * 80)
     
+    print(f"📄 Reporte: {guardar_reporte(resultados, dry_run)}")
+    if dry_run:
+        print("🧪 Simulación: no se creó ni publicó ningún curso.")
+
     return stats
 
 
@@ -285,9 +336,20 @@ if __name__ == "__main__":
     # Archivo Excel con los cursos (en la misma carpeta que el script)
     EXCEL_FILE = os.path.join(SCRIPT_DIR, "cursos.xlsx")
     
-    print(f"📂 Buscando archivo en: {EXCEL_FILE}\n")
+    if not config.validate():
+        sys.exit(1)
+
+    print(f"📂 Archivo de entrada: {EXCEL_FILE}")
+    if not os.path.isfile(EXCEL_FILE):
+        print("❌ No se encontró. Crea cursos.xlsx con las columnas course_id y course_name.")
+        sys.exit(1)
+
+    try:
+        dry_run = preguntar_modo()
+    except KeyboardInterrupt:
+        sys.exit("\n👋 Cancelado. No se creó nada.")
     
     # Ejecutar proceso
-    results = process_courses_from_excel_concurrent(EXCEL_FILE)
+    results = process_courses_from_excel_concurrent(EXCEL_FILE, dry_run=dry_run)
     
     print("\n✅ Proceso completado. Revisa los resultados arriba.")
