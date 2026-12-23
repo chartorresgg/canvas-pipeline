@@ -113,3 +113,6 @@ dist/
 # Plantillas de Excel vacías: solo encabezados e instrucciones. Una prueba
 # verifica que sigan sin datos (tests/test_plantillas.py).
 !plantillas/*.xlsx
+# Ejecutables generados: pesan cientos de MB, se reconstruyen con
+# ejecutables/construir.py y junto a ellos vive el .env de cada persona.
+ejecutables/Ejecutables Canvas/
