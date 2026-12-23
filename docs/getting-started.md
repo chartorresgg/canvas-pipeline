@@ -4,7 +4,7 @@
 
 | Herramienta | Versión mínima | Notas |
 |---|---|---|
-| Python | 3.10+ | Recomendado: 3.11+. El código usa anotaciones del tipo `str \| None`, que Python 3.9 no admite |
+| Python | 3.10 a 3.14 | Recomendado: 3.13. **Con 3.15 la instalación falla** (pandas 2.x no lo soporta). El código usa anotaciones del tipo `str \| None`, que Python 3.9 no admite |
 | Git | cualquiera | Para clonar y versionar |
 | VS Code o PyCharm | cualquiera | IDE recomendado |
 | Token de Canvas API | — | Ver sección de credenciales |
@@ -15,7 +15,7 @@
 
 ```bash
 git clone <url-del-repositorio>
-cd 00_data_pipeline
+cd canvas-pipeline
 ```
 
 ---
@@ -26,7 +26,7 @@ Es obligatorio usar un entorno virtual para aislar las dependencias del proyecto
 
 **Windows (PowerShell):**
 ```powershell
-python -m venv .venv
+py -3.13 -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
@@ -92,6 +92,19 @@ CANVAS_API_URL=https://poli.instructure.com/api/v1/
 # ID de la cuenta Canvas (opcional — ya tiene valor por defecto)
 CANVAS_ACCOUNT_ID=1
 ```
+
+### 4.3 Varias personas, cada una con su token
+
+No hay que cambiar nada en el código: cada equipo tiene su propio `.env` y los
+scripts leen el token de ahí. Cada quien usa **su** token, porque Canvas
+registra los cambios a nombre del dueño.
+
+- El token puede llamarse `ACCESS_TOKEN` (recomendado), `Access_Token` o
+  `CANVAS_ACCESS_TOKEN`. Con otro nombre no se encuentra.
+- Si el equipo ya tiene una **variable de entorno de Windows** con uno de esos
+  nombres, también sirve, sin `.env`. Si están las dos, **gana la de Windows**:
+  si aparece otro usuario o un token vencido, revisar esa variable primero.
+- El comando del paso 5 muestra a nombre de quién quedó la conexión.
 
 > **Importante:** el archivo `.env` está en `.gitignore` y **nunca debe subirse al repositorio**. Cada desarrollador mantiene su propio `.env` local.
 

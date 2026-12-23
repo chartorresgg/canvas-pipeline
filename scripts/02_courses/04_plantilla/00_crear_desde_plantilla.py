@@ -11,11 +11,16 @@ Excel de entrada (cursos_plantilla.xlsx en la misma carpeta):
   Columna requerida : NOMBRE_CURSO
   Columnas opcionales: ID_SIS, ACCOUNT_ID, TERM_ID, SOURCE_COURSE_ID
 
+Al arrancar pregunta el modo: simulación (dry-run), que comprueba en Canvas la
+cuenta, el curso plantilla y que el ID SIS esté libre, sin crear nada; o
+ejecución real, que pide confirmación.
+
 Los valores opcionales por columna se completan con los defaults que se
 ingresan de forma interactiva al iniciar el script.
 """
 
 import sys
+from urllib.parse import quote
 import pandas as pd
 from pathlib import Path
 from colorama import Fore, Style, init
@@ -23,6 +28,7 @@ from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from canvas_toolkit import CanvasClient, config
+from canvas_toolkit.cli import preguntar_modo
 from canvas_toolkit.io_utils import generate_timestamp, save_excel
 
 init(autoreset=True)
@@ -72,8 +78,37 @@ def _pedir(prompt: str, default: str = "") -> str:
 
 def _valor_fila(row, col: str, default: str) -> str:
     """Devuelve el valor de la columna si existe y no está vacío, o el default."""
-    val = str(row.get(col, "")).strip()
+    val = row.get(col, "")
+    # Una columna numérica con celdas vacías llega como decimal: 1343.0
+    if isinstance(val, float) and val.is_integer():
+        val = int(val)
+    val = str(val).strip()
     return val if val and val.lower() != "nan" else default
+
+
+def problemas_de_fila(client: CanvasClient, account_id: str, source_id: str,
+                      sis_id: str | None, term_id: str | None, sis_vistos: set,
+                      cache: dict) -> list[str]:
+    """Lo que impediría crear el curso. Solo lee de Canvas; vacío = todo bien."""
+    def existe(endpoint: str) -> bool:
+        if endpoint not in cache:
+            cache[endpoint] = client.request("GET", endpoint).status_code == 200
+        return cache[endpoint]
+
+    problemas = []
+    if not existe(f"accounts/{account_id}"):
+        problemas.append(f"La cuenta {account_id} no existe o no es accesible")
+    if not existe(f"courses/{source_id}"):
+        problemas.append(f"El curso plantilla {source_id} no existe o no es accesible")
+    if term_id and not term_id.isdigit():
+        problemas.append(f"TERM_ID debe ser un número: {term_id}")
+    if sis_id:
+        if sis_id in sis_vistos:
+            problemas.append(f"ID_SIS repetido en el Excel: {sis_id}")
+        elif existe(f"courses/sis_course_id:{quote(sis_id, safe='')}"):
+            problemas.append(f"Ya existe un curso con el ID_SIS {sis_id}")
+        sis_vistos.add(sis_id)
+    return problemas
 
 
 def main():
@@ -112,15 +147,18 @@ def main():
         print(Fore.RED + "❌ Source Course ID es obligatorio.")
         sys.exit(1)
 
+    dry_run = preguntar_modo()
     client = CanvasClient()
     resultados = []
+    sis_vistos: set = set()
+    cache: dict = {}
 
-    titulo(f"🚀 Procesando {len(df)} curso(s)...")
+    titulo(f"{'🧪 Simulando' if dry_run else '🚀 Procesando'} {len(df)} curso(s)...")
     barra = tqdm(df.iterrows(), total=len(df), desc="Creando", unit="curso",
                   bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}", colour="cyan")
 
     for _, row in barra:
-        nombre     = str(row.get("NOMBRE_CURSO", "")).strip()
+        nombre     = _valor_fila(row, "NOMBRE_CURSO",     "")
         sis_id     = _valor_fila(row, "ID_SIS",           "") or None
         account_id = _valor_fila(row, "ACCOUNT_ID",       default_account)
         term_id    = _valor_fila(row, "TERM_ID",          default_term)   or None
@@ -131,6 +169,17 @@ def main():
             resultados.append({"NOMBRE_CURSO": "", "ID_SIS": "", "ACCOUNT_ID": account_id,
                                 "SOURCE_COURSE_ID": source_id, "NUEVO_ID": "",
                                 "RESULTADO": "Omitida", "ERROR": "Sin nombre"})
+            continue
+
+        if dry_run:
+            problemas = problemas_de_fila(client, account_id, source_id, sis_id,
+                                          term_id, sis_vistos, cache)
+            tqdm.write(Fore.RED + f"  ❌ {nombre}: {'; '.join(problemas)}" if problemas
+                       else Fore.MAGENTA + f"  🧪 [SIMULADO] Se crearía: {nombre}")
+            resultados.append({"NOMBRE_CURSO": nombre, "ID_SIS": sis_id or "",
+                                "ACCOUNT_ID": account_id, "SOURCE_COURSE_ID": source_id,
+                                "NUEVO_ID": "", "RESULTADO": "Fallo" if problemas else "Simulado",
+                                "ERROR": "; ".join(problemas)})
             continue
 
         curso = crear_curso(client, nombre, account_id, sis_id, term_id)
@@ -165,11 +214,12 @@ def main():
 
     output_dir = Path(__file__).resolve().parents[3] / "data" / "02_courses" / "plantilla"
     output_dir.mkdir(parents=True, exist_ok=True)
-    reporte = output_dir / f"cursos_creados_{generate_timestamp()}.xlsx"
+    reporte = output_dir / f"cursos_creados_{generate_timestamp()}{'_simulado' if dry_run else ''}.xlsx"
     save_excel(resultados, reporte, sheet_name="Resultados")
 
-    exitosos = sum(1 for r in resultados if r["RESULTADO"] == "Exitoso")
-    titulo(f"📊 Resumen: {exitosos}/{len(resultados)} exitosos")
+    exitosos = sum(1 for r in resultados if r["RESULTADO"] in ("Exitoso", "Simulado"))
+    titulo(f"📊 Resumen: {exitosos}/{len(resultados)} "
+           f"{'se crearían (simulación: no se creó nada)' if dry_run else 'exitosos'}")
     print(Fore.GREEN + f"📊 Reporte: {reporte}")
     print(Fore.GREEN + Style.BRIGHT + "\n🎉 Proceso finalizado.\n")
 

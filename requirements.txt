@@ -1,13 +1,10 @@
 pandas~=2.3.0
 requests~=2.32.4
 colorama~=0.4.6
-python-docx~=1.1.2
 beautifulsoup4~=4.12.3
-# lxml >=5.3 tiene wheels para Python 3.13 (5.2.x no compila en Windows sin toolchain C)
-lxml>=5.3
 openpyxl~=3.1.5
 python-dotenv>=1.0.0
 tqdm>=4.66.0
-# Motor del warehouse local (scripts/07_warehouse): base analítica en un solo
+# Motor del warehouse local (canvas_warehouse): base analítica en un solo
 # archivo, sin servidor.
 duckdb>=1.0

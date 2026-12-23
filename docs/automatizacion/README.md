@@ -43,13 +43,12 @@ Cada subcarpeta es un dominio de negocio independiente. Los scripts leen un arch
 | `03_users/03_course_users/` | Exportación de usuarios por curso |
 | `04_activities/assignments/` | Fechas, ampliaciones e informes de actividades |
 | `04_activities/discussions/` | Auditoría y gestión de foros |
-| `04_activities/quizzes_question_banks/` | Bancos de preguntas y cuestionarios |
 | `06_notas/` | Notas y calificaciones |
 | `local/planes_de_estudio/` | Planes de estudio (sin API Canvas) |
 
 ## Estándar de script v3
 
-Todo script que **muta** Canvas debe tener: (1) modo dry-run, (2) validación previa de existencia, (3) confirmación explícita, (4) reporte Excel con resultado por fila, (5) salida con timestamp bajo `data/` vía `get_output_dir`. Los de solo lectura: (4) y (5). Los scripts de "segunda generación" (`00_enrollment`, `01_enrollment_docentes`, `00_courses`, `fechas_actividades_periodos`, `00_historial_usuario`, `01_informe_actividades`) son la referencia del patrón.
+Todo script que **muta** Canvas debe tener: (1) modo dry-run, (2) validación previa de existencia, (3) confirmación explícita, (4) reporte Excel con resultado por fila, (5) salida con timestamp bajo `data/` vía `get_output_dir`. Los de solo lectura: (4) y (5). Los scripts de "segunda generación" (`00_enrollment`, `01_enrollment_docentes`, `00_courses`, `01_fechas_actividades`, `00_historial_usuario`, `03_informe_actividades`) son la referencia del patrón.
 
 ## Flujo de datos típico
 

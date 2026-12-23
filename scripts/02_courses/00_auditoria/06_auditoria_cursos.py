@@ -9,7 +9,7 @@ Genera dos informes Excel complementarios:
 
 La aplicación masiva de fechas que este script tenía se retiró en la v3:
 esa responsabilidad vive en scripts/04_activities/assignments/
-fechas_actividades_periodos.py (con dry-run y registro de procesados).
+01_fechas_actividades.py (con dry-run y registro de procesados).
 """
 
 import os

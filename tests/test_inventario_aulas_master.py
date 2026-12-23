@@ -549,6 +549,102 @@ class TestRevisarSimulador(unittest.TestCase):
         self.assertEqual(revision.hallazgos, [])
 
 
+URL_PEIBOX = "https://peibox.poligran.edu.co/Account/Lti"
+
+
+class TestDeteccionPeibox(unittest.TestCase):
+    def test_reconoce_por_nombre_y_por_dominio(self):
+        # En Canvas el ítem se llama "Paibox lti prod": se aceptan las dos grafías.
+        self.assertEqual(inv.simulador_de("Paibox lti prod"), "PEIBOX")
+        self.assertEqual(inv.simulador_de("PEIBOX"), "PEIBOX")
+        self.assertEqual(inv.simulador_de("Simulador", URL_PEIBOX), "PEIBOX")
+        self.assertEqual(inv.simulador_de("PLEXIN", URL_LTI), "PLEXIN")
+        self.assertEqual(inv.simulador_de("Wiki", "https://wiki.poligran.edu.co"), "")
+        self.assertFalse(inv.es_plexin("Paibox lti prod", URL_PEIBOX))
+
+    def test_censo_distingue_los_dos_simuladores(self):
+        # Como el curso 101570: PLEXIN publicado y PEIBOX despublicado en el
+        # mismo módulo.
+        client = RegistroFalso({"modules": [{"id": 1, "name": "Simulador", "items": [
+            {"type": "ExternalTool", "title": "Paibox lti prod",
+             "external_url": URL_PEIBOX, "published": False},
+            {"type": "ExternalTool", "title": "Wiki",
+             "external_url": "https://wiki.poligran.edu.co/lti2.php", "published": False},
+            {"type": "ExternalTool", "title": "PLEXIN",
+             "external_url": URL_LTI, "published": True}]}]})
+        revision = inv.revisar_simulador(client, AULA)
+        self.assertEqual(sorted(h.simulador for h in revision.hallazgos),
+                         ["PEIBOX", "PLEXIN"])
+        fila = inv._fila_simulador(revision, False)
+        self.assertEqual(fila["simuladores"], "PLEXIN; PEIBOX")
+        self.assertEqual(fila["tiene_plexin"], "Sí")
+        self.assertEqual(fila["plexin_visible"], "Sí")
+        self.assertEqual(fila["tiene_peibox"], "Sí")
+        self.assertEqual(fila["peibox_visible"], "No")
+        # El chulo verde: PLEXIN publicado, PEIBOX no.
+        self.assertEqual(fila["plexin_publicado"], "Sí")
+        self.assertEqual(fila["peibox_publicado"], "No")
+        self.assertEqual(fila["simuladores_publicados"], "PLEXIN")
+        self.assertEqual(fila["items_modulo"], 2)
+
+    def test_solo_peibox(self):
+        client = RegistroFalso({"modules": [{"id": 1, "name": "Simulador", "items": [
+            {"type": "ExternalTool", "title": "Paibox lti prod",
+             "external_url": URL_PEIBOX, "published": True}]}]})
+        fila = inv._fila_simulador(inv.revisar_simulador(client, AULA), False)
+        self.assertEqual(fila["tiene_simulador"], "Sí")
+        self.assertEqual(fila["tiene_plexin"], "No")
+        self.assertEqual(fila["tiene_peibox"], "Sí")
+        self.assertEqual(fila["visible_estudiantes"], "Sí")
+        self.assertEqual(fila["peibox_publicado"], "Sí")
+        # Sin PLEXIN, su "publicado" queda vacío: no es lo mismo que despublicado.
+        self.assertEqual(fila["plexin_publicado"], "")
+        self.assertEqual(fila["simuladores_publicados"], "PEIBOX")
+
+    def test_pestana_visible_no_es_chulo_verde(self):
+        # La pestaña de navegación cuenta como visible, pero no como publicado.
+        client = RegistroFalso({
+            "modules": [{"id": 1, "name": "Simulador", "items": [
+                {"type": "ExternalTool", "title": "Paibox lti prod",
+                 "external_url": URL_PEIBOX, "published": False}]}],
+            "tabs": [{"label": "PEIBOX", "url": URL_PEIBOX, "hidden": False}]})
+        fila = inv._fila_simulador(inv.revisar_simulador(client, AULA), False)
+        self.assertEqual(fila["peibox_publicado"], "No")
+        self.assertEqual(fila["peibox_visible"], "Sí")
+        self.assertEqual(fila["simuladores_publicados"], "")
+
+    def test_censo_anota_profesor_y_estudiantes(self):
+        client = RegistroFalso({"enrollments": [
+            {"user_id": 1, "user": {"id": 1, "name": "Ana Ruiz",
+                                    "email": "ana@poligran.edu.co"}}]})
+        fila = inv._fila_simulador(
+            inv.revisar_simulador(client, AULA, incluir_docencia=True), False)
+        self.assertEqual(fila["profesor"], "Ana Ruiz")
+        self.assertEqual(fila["correo_profesor"], "ana@poligran.edu.co")
+        # El cliente falso devuelve lo mismo a las dos consultas: 1 persona.
+        self.assertEqual(fila["estudiantes_activos"], 1)
+
+    def test_si_falla_la_docencia_el_censo_sigue(self):
+        client = RegistroFalso({"modules": [{"id": 1, "name": "Simulador", "items": [
+            {"type": "ExternalTool", "title": "PLEXIN",
+             "external_url": URL_LTI, "published": True}]}]},
+            fallan=("enrollments",))
+        fila = inv._fila_simulador(
+            inv.revisar_simulador(client, AULA, incluir_docencia=True), False)
+        self.assertEqual(fila["tiene_plexin"], "Sí")
+        self.assertEqual(fila["profesor"], "")
+        self.assertIn("docentes", fila["revision_incompleta"])
+
+    def test_paginas_con_los_dos_dominios(self):
+        paginas = {"pages": [{"url": "u1"}],
+                   "pages/u1": {"title": "U1", "published": True,
+                                "body": f'<a href="{URL_LTI}"></a><a href="{URL_PEIBOX}"></a>'}}
+        revision = inv.revisar_simulador(RegistroFalso(paginas), AULA,
+                                         revisar_paginas=True)
+        self.assertEqual(sorted(h.simulador for h in revision.hallazgos),
+                         ["PEIBOX", "PLEXIN"])
+
+
 EBOOK_1 = "https://ebooks.poligran.edu.co/2023_e109_Analisis_de_Algoritmos"
 EBOOK_2 = "https://ebooks.poligran.edu.co/2023_e110_Rutas_para_Emprender"
 EBOOK_3 = "https://ebooks.poligran.edu.co/2023_e111_Ruta_del_Emprendedor"

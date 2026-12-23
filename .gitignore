@@ -31,6 +31,7 @@ venv.bak/
 
 # IDEs y herramientas de desarrollo
 .vscode/
+.idea/
 .cursor/
 .claude/
 *.swp
@@ -105,3 +106,7 @@ dist/
 # datos personales y cambia cada año, así que el historial de cada receso
 # agregado o corregido debe quedar en git.
 !scripts/04_activities/assignments/recesos_academicos.csv
+# Recursos de script_cargue_contenidos.py: sin ellos el script no arranca. No
+# llevan datos personales.
+!scripts/02_courses/03_aulas_master/templates_aulasmaster.xlsx
+!scripts/02_courses/03_aulas_master/GM_ESC562.xlsx
