@@ -90,7 +90,8 @@ canvas-pipeline/
 │   ├── 04_activities/       # Actividades y foros
 │   ├── 06_notas/            # Notas y calificaciones
 │   └── local/               # Utilidades sin API (planes de estudio)
-├── tests/                   # 24 módulos de pruebas (unittest + mocks), también de la documentación
+├── plantillas/             # Excel de entrada vacíos, con instrucciones
+├── tests/                   # 25 módulos de pruebas (unittest + mocks), también de la documentación
 ├── docs/                    # Documentación técnica y de decisiones
 ├── data/                    # Salida de reportes (gitignored)
 └── logs/                    # Logs de ejecución (gitignored)
@@ -192,6 +193,8 @@ código. El [índice](docs/README.md) indica qué leer según lo que necesites.
 |---|---|
 | Preparar el entorno | [docs/getting-started.md](docs/getting-started.md) |
 | Saber qué hace cada script | [docs/automatizacion/catalogo-scripts.md](docs/automatizacion/catalogo-scripts.md) |
+| Preparar el Excel que pide un script | [plantillas/README.md](plantillas/README.md) |
+| Trabajar en el código con ayuda de IA | [CLAUDE.md](CLAUDE.md) |
 | Operar el warehouse | [docs/warehouse/guia-operacion.md](docs/warehouse/guia-operacion.md) |
 | Entender la arquitectura completa | [docs/arquitectura/ficha-tecnica.md](docs/arquitectura/ficha-tecnica.md) |
 
