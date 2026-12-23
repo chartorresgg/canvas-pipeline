@@ -102,6 +102,27 @@ Los 25 scripts arrancan correctamente. El estado indica qué tan listo está cad
 - **Requiere archivo:** funciona, pero hay que preparar primero el Excel que se indica.
 - **Con supervisión:** borra información, no tiene simulación o le falta algo. Úselo acompañado la primera vez.
 
+### Los 11 de mayor valor
+
+Definidos por el equipo. Son también los candidatos a tener un ejecutable
+(`.exe`): ver [ejecutables](automatizacion/ejecutables.md).
+
+| Script | Para qué sirve | ¿Modifica Canvas? |
+|---|---|---|
+| `inventario_aulas_master.py` | Inventario y administración de Aulas Máster | Sí, en las opciones que dicen ESCRIBE |
+| `06_auditoria_cursos.py` | Revisa los cursos de un periodo | No |
+| `script_cargue_contenidos.py` | Monta un Aula Máster desde un ZIP | Sí, **sin simulación** |
+| `03_matricula_por_nrc.py` | Matricula por PIDM o correo y NRC | Sí |
+| `00_subgrupos.py` | Crea subgrupos y reparte estudiantes | Sí |
+| `02_ampliacion_actividades.py` | Amplía fechas y da intentos extra | Sí |
+| `01_fechas_actividades.py` | Pone las fechas de todo un periodo | Sí |
+| `01_forums.py` | Revisa y configura foros | Sí |
+| `03_informe_actividades.py` | Puntajes y fechas de las actividades | No |
+| `nota_actividad.py` | Notas, entregas tardías y sin calificar | No |
+| `00_historial_usuario.py` | Historial completo de un estudiante | No |
+
+Las tablas siguientes describen los 25 scripts, con su ruta y lo que necesitan.
+
 ### Solo consulta: no cambian nada en Canvas
 
 | Script | Para qué sirve | Qué le pide | Estado |
