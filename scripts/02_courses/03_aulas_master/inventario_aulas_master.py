@@ -151,7 +151,7 @@ no tienen nada colgando (✔ = hecho):
          ✔ Movimiento de Periodo                 ✏️ escribe en Canvas
          Permisos
     📦 Contenidos                ¿qué recursos tiene cada aula?
-       ✔ Simuladores: dónde aparece PLEXIN (censo completo)
+       ✔ Simuladores: dónde aparecen PLEXIN y PEIBOX (censo completo)
        ✔ E-Books
        ✔ Actividades: grupos de la página de Tareas
          ✔ Informe (nombres, orden y grupos de sobra)
@@ -201,9 +201,11 @@ la ejecución real sobre cursos con estudiantes pide una segunda confirmación.
 Todo sale de UNA sola descarga de cursos por corrida (se piden con include[]
 para no gastar una petición por curso) y se guarda en data/03_aulas_master/.
 
-LOS SIMULADORES (PLEXIN)
-------------------------
-El simulador es una LTI llamada PLEXIN que apunta a apiplexin.poligran.edu.co.
+LOS SIMULADORES (PLEXIN Y PEIBOX)
+---------------------------------
+Hay dos simuladores, y los dos son LTI: PLEXIN, que apunta a
+apiplexin.poligran.edu.co, y PEIBOX ("Paibox lti prod"), que apunta a
+peibox.poligran.edu.co. El censo los busca a la vez y dice cuál encontró.
 Canvas deja huella de ella en sitios distintos y ninguno es "el" sitio, así
 que se miran todos —herramienta instalada en el curso, ítems de módulo,
 actividades con entrega por LTI y navegación del curso— y el informe dice en
@@ -367,6 +369,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from canvas_toolkit import CanvasAPIError, CanvasClient, config
 from canvas_toolkit.asignaturas import PATRON_SIS_CURSO
+from canvas_toolkit.docencia import consultar_docencia
 from canvas_toolkit.cli import (
     a_fecha_local, confirmar, contar as _n, elegir_opcion,
     listar_cursos_por_termino, pedir_cursos_por_id, preguntar_modo,
@@ -883,6 +886,33 @@ def generar_informe_activas(inventario: Inventario) -> Path:
 DOMINIO_PLEXIN = "apiplexin.poligran.edu.co"
 NOMBRE_PLEXIN = "plexin"
 
+# PEIBOX es el otro simulador y deja huella en los mismos sitios. En los
+# cursos aparece como ítem de módulo "Paibox lti prod" → peibox.poligran.edu.co
+# (curso 101570): el nombre visible viene escrito "Paibox", así que se aceptan
+# las dos grafías.
+DOMINIO_PEIBOX = "peibox.poligran.edu.co"
+NOMBRES_PEIBOX = ("peibox", "paibox")
+
+
+@dataclass(frozen=True)
+class SimuladorCenso:
+    """Un simulador que el censo sabe reconocer, por dominio o por nombre."""
+    nombre: str
+    dominio: str
+    nombres: Tuple[str, ...]
+
+    def reconoce(self, *textos: Any) -> bool:
+        for texto in textos:
+            minusculas = str(texto or "").lower()
+            if self.dominio in minusculas or any(n in minusculas for n in self.nombres):
+                return True
+        return False
+
+
+PLEXIN = SimuladorCenso("PLEXIN", DOMINIO_PLEXIN, (NOMBRE_PLEXIN,))
+PEIBOX = SimuladorCenso("PEIBOX", DOMINIO_PEIBOX, NOMBRES_PEIBOX)
+SIMULADORES_CENSO: Tuple[SimuladorCenso, ...] = (PLEXIN, PEIBOX)
+
 # Se compara por DOMINIO y no por la URL completa
 # (…/ApiPlexin/Auth/AuthorizationCanvas): la ruta cambia entre instalaciones y
 # atarse a ella daría "no lo tiene" en aulas que sí lo tienen. Las URLs
@@ -896,14 +926,17 @@ TIPO_PAGINA = "HTML de una página"
 
 COLUMNAS_SIMULADORES = [
     "periodo_id", "periodo", "curso_id", "sis_id", "codigo_materia", "nivel",
-    "nombre_curso", "estado", "tiene_simulador", "visible_estudiantes",
-    "donde_aparece", "herramienta_instalada", "items_modulo", "items_publicados",
+    "nombre_curso", "profesor", "correo_profesor", "estudiantes_activos",
+    "estado", "tiene_simulador", "simuladores", "simuladores_publicados",
+    "tiene_plexin", "plexin_publicado", "plexin_visible",
+    "tiene_peibox", "peibox_publicado", "peibox_visible",
+    "visible_estudiantes", "donde_aparece", "herramienta_instalada", "items_modulo", "items_publicados",
     "actividades", "actividades_publicadas", "en_navegacion", "paginas_html",
     "urls_detectadas", "revision_incompleta", "url",
 ]
 
 COLUMNAS_HALLAZGOS = [
-    "sis_id", "codigo_materia", "curso_id", "nombre_curso", "tipo", "titulo",
+    "sis_id", "codigo_materia", "curso_id", "nombre_curso", "simulador", "tipo", "titulo",
     "publicado", "donde", "url_lti", "url",
 ]
 
@@ -936,16 +969,24 @@ def es_plexin(*textos: Any) -> bool:
     alguien tituló "PLEXIN", y el dominio pilla la URL aunque le hayan puesto
     otro nombre visible ("Simulador", "Laboratorio virtual").
     """
-    for texto in textos:
-        minusculas = str(texto or "").lower()
-        if DOMINIO_PLEXIN in minusculas or NOMBRE_PLEXIN in minusculas:
-            return True
-    return False
+    return PLEXIN.reconoce(*textos)
+
+
+def simulador_de(*textos: Any) -> str:
+    """El nombre del simulador que delatan los textos (PLEXIN, PEIBOX), o "".
+
+    Un mismo ítem no lanza dos simuladores, así que gana el primero que
+    acierte; el orden de SIMULADORES_CENSO solo importa en ese caso absurdo.
+    """
+    for simulador in SIMULADORES_CENSO:
+        if simulador.reconoce(*textos):
+            return simulador.nombre
+    return ""
 
 
 @dataclass(frozen=True)
 class Hallazgo:
-    """Un sitio concreto de un curso donde aparece PLEXIN."""
+    """Un sitio concreto de un curso donde aparece un simulador."""
     tipo: str
     titulo: str = ""
     url_lti: str = ""
@@ -953,6 +994,9 @@ class Hallazgo:
     # herramienta instalada no se publica, se coloca).
     publicado: str = ""
     donde: str = ""
+    # Qué simulador es (PLEXIN, PEIBOX). Vacío en los hallazgos que no son de
+    # simuladores, como los E-Books.
+    simulador: str = ""
 
 
 @dataclass
@@ -973,6 +1017,9 @@ class RevisionCurso:
     revisadas: List[str] = field(default_factory=list)
     ausentes: List[str] = field(default_factory=list)
     alcance: str = ""
+    # Profesor, correo y estudiantes activos (canvas_toolkit.docencia). Solo
+    # lo llena el censo de simuladores; vacío si no se pidió o falló.
+    docencia: Dict[str, Any] = field(default_factory=dict)
 
     def de_tipo(self, tipo: str) -> List[Hallazgo]:
         return [h for h in self.hallazgos if h.tipo == tipo]
@@ -1006,11 +1053,16 @@ def _buscar_en_herramientas(client: CanvasClient, course_id: Any) -> List[Hallaz
     herramientas = client.paginate(
         f"courses/{course_id}/external_tools", params={"per_page": 100},
         operation=f"Herramientas del curso {course_id}")
-    return [Hallazgo(tipo=TIPO_HERRAMIENTA,
-                     titulo=str(h.get("name") or "").strip(),
-                     url_lti=str(h.get("url") or h.get("domain") or "").strip())
-            for h in herramientas
-            if es_plexin(h.get("name"), h.get("url"), h.get("domain"))]
+    hallazgos = []
+    for h in herramientas:
+        simulador = simulador_de(h.get("name"), h.get("url"), h.get("domain"))
+        if not simulador:
+            continue
+        hallazgos.append(Hallazgo(tipo=TIPO_HERRAMIENTA,
+                                  titulo=str(h.get("name") or "").strip(),
+                                  url_lti=str(h.get("url") or h.get("domain") or "").strip(),
+                                  simulador=simulador))
+    return hallazgos
 
 
 def _items_de_modulos(client: CanvasClient, course_id: Any) -> Iterator[Tuple[dict, dict]]:
@@ -1041,14 +1093,16 @@ def _buscar_en_modulos(client: CanvasClient, course_id: Any) -> List[Hallazgo]:
     for modulo, item in _items_de_modulos(client, course_id):
         if str(item.get("type") or "") != "ExternalTool":
             continue
-        if not es_plexin(item.get("title"), item.get("external_url")):
+        simulador = simulador_de(item.get("title"), item.get("external_url"))
+        if not simulador:
             continue
         hallazgos.append(Hallazgo(
             tipo=TIPO_ITEM_MODULO,
             titulo=str(item.get("title") or "").strip(),
             url_lti=str(item.get("external_url") or "").strip(),
             publicado=_booleano(item.get("published")),
-            donde=str(modulo.get("name") or "").strip()))
+            donde=str(modulo.get("name") or "").strip(),
+            simulador=simulador))
     return hallazgos
 
 
@@ -1063,13 +1117,15 @@ def _buscar_en_actividades(client: CanvasClient, course_id: Any) -> List[Hallazg
         if "external_tool" not in (actividad.get("submission_types") or []):
             continue
         url_lti = str((actividad.get("external_tool_tag_attributes") or {}).get("url") or "").strip()
-        if not es_plexin(actividad.get("name"), url_lti):
+        simulador = simulador_de(actividad.get("name"), url_lti)
+        if not simulador:
             continue
         hallazgos.append(Hallazgo(
             tipo=TIPO_ACTIVIDAD,
             titulo=str(actividad.get("name") or "").strip(),
             url_lti=url_lti,
-            publicado=_booleano(actividad.get("published"))))
+            publicado=_booleano(actividad.get("published")),
+            simulador=simulador))
     return hallazgos
 
 
@@ -1081,12 +1137,18 @@ def _buscar_en_navegacion(client: CanvasClient, course_id: Any) -> List[Hallazgo
     """
     tabs = client.get(f"courses/{course_id}/tabs",
                       operation=f"Navegación del curso {course_id}") or []
-    return [Hallazgo(tipo=TIPO_NAVEGACION,
-                     titulo=str(tab.get("label") or "").strip(),
-                     url_lti=str(tab.get("url") or tab.get("html_url") or "").strip(),
-                     publicado="No" if tab.get("hidden") else "Sí")
-            for tab in tabs
-            if es_plexin(tab.get("label"), tab.get("url"))]
+    hallazgos = []
+    for tab in tabs:
+        simulador = simulador_de(tab.get("label"), tab.get("url"))
+        if not simulador:
+            continue
+        hallazgos.append(Hallazgo(
+            tipo=TIPO_NAVEGACION,
+            titulo=str(tab.get("label") or "").strip(),
+            url_lti=str(tab.get("url") or tab.get("html_url") or "").strip(),
+            publicado="No" if tab.get("hidden") else "Sí",
+            simulador=simulador))
+    return hallazgos
 
 
 def _buscar_en_paginas(client: CanvasClient, course_id: Any) -> List[Hallazgo]:
@@ -1109,22 +1171,39 @@ def _buscar_en_paginas(client: CanvasClient, course_id: Any) -> List[Hallazgo]:
             continue
         # Solo el dominio: en el cuerpo de una página, la palabra "plexin"
         # suelta puede ser texto que alguien escribió, no un simulador.
-        if DOMINIO_PLEXIN not in str(detalle.get("body") or "").lower():
-            continue
-        hallazgos.append(Hallazgo(
-            tipo=TIPO_PAGINA,
-            titulo=str(detalle.get("title") or url_pagina).strip(),
-            url_lti=DOMINIO_PLEXIN,
-            publicado=_booleano(detalle.get("published")),
-            donde=url_pagina))
+        cuerpo = str(detalle.get("body") or "").lower()
+        for simulador in SIMULADORES_CENSO:
+            if simulador.dominio not in cuerpo:
+                continue
+            hallazgos.append(Hallazgo(
+                tipo=TIPO_PAGINA,
+                titulo=str(detalle.get("title") or url_pagina).strip(),
+                url_lti=simulador.dominio,
+                publicado=_booleano(detalle.get("published")),
+                donde=url_pagina,
+                simulador=simulador.nombre))
     return hallazgos
 
 
 def revisar_simulador(client: CanvasClient, aula: dict,
-                      revisar_paginas: bool = False) -> RevisionCurso:
-    """Busca PLEXIN en un aula, sitio por sitio."""
+                      revisar_paginas: bool = False,
+                      incluir_docencia: bool = False) -> RevisionCurso:
+    """Busca los simuladores (PLEXIN, PEIBOX) en un aula, sitio por sitio.
+
+    Con `incluir_docencia` pide además profesor, correo y estudiantes activos
+    (dos llamadas más por curso). Si eso falla, el curso se sigue revisando y
+    el fallo queda en 'revision_incompleta'.
+    """
     revision = RevisionCurso(aula=aula)
     course_id = aula["curso_id"]
+
+    if incluir_docencia:
+        try:
+            revision.docencia = consultar_docencia(client, course_id).como_columnas()
+        except CanvasAPIError as e:
+            revision.avisos.append(f"docentes: {e.status_code or 'sin respuesta'}")
+        except Exception as e:  # noqa: BLE001
+            revision.avisos.append(f"docentes: {type(e).__name__}")
 
     _sondear(revision, "herramientas", lambda: _buscar_en_herramientas(client, course_id))
     _sondear(revision, "módulos", lambda: _buscar_en_modulos(client, course_id))
@@ -1151,6 +1230,32 @@ def _fila_simulador(revision: RevisionCurso, revisadas_paginas: bool) -> dict:
     urls = sorted({h.url_lti for h in revision.hallazgos if h.url_lti})
     donde = sorted({h.tipo for h in revision.hallazgos})
 
+    def _de(simulador: SimuladorCenso) -> Tuple[str, str, str]:
+        """(lo tiene, está publicado, el estudiante lo ve) para un simulador.
+
+        "Publicado" es el chulo verde: un ítem de módulo, actividad o página
+        del simulador con published=True. Si el curso no lo tiene queda
+        vacío, para no confundir "no lo tiene" con "lo tiene despublicado".
+        "Visible" suma además la pestaña de navegación no oculta.
+        """
+        propios = [h for h in revision.hallazgos if h.simulador == simulador.nombre]
+        if not propios:
+            return "No", "", "No"
+        publicable = [h for h in propios
+                      if h.tipo in (TIPO_ITEM_MODULO, TIPO_ACTIVIDAD, TIPO_PAGINA)]
+        publicado = any(h.publicado == "Sí" for h in publicable)
+        # Una herramienta instalada no se publica: no cuenta como visible.
+        visible = any(h.publicado == "Sí" for h in propios if h.tipo != TIPO_HERRAMIENTA)
+        return ("Sí", "Sí" if publicado else "No", "Sí" if visible else "No")
+
+    tiene_plexin, plexin_publicado, plexin_visible = _de(PLEXIN)
+    tiene_peibox, peibox_publicado, peibox_visible = _de(PEIBOX)
+    simuladores = [s.nombre for s in SIMULADORES_CENSO
+                   if any(h.simulador == s.nombre for h in revision.hallazgos)]
+    publicados_por_simulador = {"PLEXIN": plexin_publicado, "PEIBOX": peibox_publicado}
+    simuladores_publicados = [n for n in simuladores
+                              if publicados_por_simulador.get(n) == "Sí"]
+
     return {
         "periodo_id": aula["periodo_id"],
         "periodo": aula["periodo"],
@@ -1159,8 +1264,20 @@ def _fila_simulador(revision: RevisionCurso, revisadas_paginas: bool) -> dict:
         "codigo_materia": aula["codigo_materia"],
         "nivel": aula["nivel"],
         "nombre_curso": aula["nombre_curso"],
+        "profesor": revision.docencia.get("profesor", ""),
+        "correo_profesor": revision.docencia.get("correo_profesor", ""),
+        "estudiantes_activos": revision.docencia.get("estudiantes_activos", ""),
         "estado": aula["estado"],
         "tiene_simulador": "Sí" if revision.hallazgos else "No",
+        "simuladores": "; ".join(simuladores),
+        # Cuáles tienen el chulo verde; vacío si ninguno está publicado.
+        "simuladores_publicados": "; ".join(simuladores_publicados),
+        "tiene_plexin": tiene_plexin,
+        "plexin_publicado": plexin_publicado,
+        "plexin_visible": plexin_visible,
+        "tiene_peibox": tiene_peibox,
+        "peibox_publicado": peibox_publicado,
+        "peibox_visible": peibox_visible,
         # Tenerlo y que el estudiante lo vea no es lo mismo: un ítem
         # despublicado cuenta como "lo tiene" y como "no lo ve".
         "visible_estudiantes": "Sí" if (publicados or nav_visible) else "No",
@@ -1224,7 +1341,7 @@ def _revisar_en_paralelo(revisar: Callable[[dict], Any], aulas: Sequence[dict],
 
 
 def generar_informe_simuladores(client: CanvasClient, inventario: Inventario) -> Optional[Path]:
-    """Informe de qué cursos tienen el simulador PLEXIN y dónde.
+    """Informe de qué cursos tienen los simuladores PLEXIN y PEIBOX, y dónde.
 
     Es solo lectura y la sonda no distingue aulas de cursos con NRC, así que
     sirve igual para un periodo académico: saber qué cursos del periodo
@@ -1237,10 +1354,11 @@ def generar_informe_simuladores(client: CanvasClient, inventario: Inventario) ->
         return None
 
     unidad = "aula" if inventario.solo_master else "curso"
-    titulo(f"🎮 Simuladores: dónde aparece PLEXIN (censo completo) — "
+    titulo(f"🎮 Simuladores: dónde aparecen PLEXIN y PEIBOX (censo completo) — "
            f"{_n(len(aulas), unidad)} por revisar")
-    print(Fore.WHITE + "Se busca la LTI PLEXIN en la herramienta instalada, los ítems de "
-                       "módulo,\nlas actividades y la navegación del curso.")
+    print(Fore.WHITE + "Se buscan las LTI PLEXIN y PEIBOX en la herramienta instalada, los ítems de "
+                       "módulo,\nlas actividades y la navegación del curso, y se anota el "
+                       "profesor, su correo\ny los estudiantes activos de cada curso.")
     print(Fore.WHITE + "Este es el censo de los CINCO sitios donde puede aparecer. Para "
                        "administrar\nsolo la LTI del módulo —publicarla, renombrarla, "
                        "crearla, borrarla— está\n⚙️ Configuración del aula › 🧰 Gestión de "
@@ -1249,33 +1367,38 @@ def generar_informe_simuladores(client: CanvasClient, inventario: Inventario) ->
     # El barrido de páginas se pregunta en vez de asumirse: multiplica el
     # costo por diez largo, y la respuesta depende de si ya se sabe que el
     # contenido está embebido a mano o no.
-    print(Fore.YELLOW + f"\nOpcionalmente se puede buscar también '{DOMINIO_PLEXIN}' dentro del "
-                        "HTML de\ncada página del curso. Canvas no devuelve el cuerpo en el "
+    print(Fore.YELLOW + f"\nOpcionalmente se puede buscar también '{DOMINIO_PLEXIN}' y "
+                        f"'{DOMINIO_PEIBOX}'\ndentro del HTML de cada página del curso. Canvas no devuelve el cuerpo en el "
                         "listado, así que\ncuesta UNA llamada POR PÁGINA: sobre "
                         f"{len(aulas)} aulas son decenas de miles de\nllamadas y el barrido "
                         "pasa de minutos a horas.")
     revisar_paginas = confirmar("¿Revisar también el HTML de las páginas?")
 
     revisiones, errores = _revisar_en_paralelo(
-        lambda aula: revisar_simulador(client, aula, revisar_paginas), aulas)
+        lambda aula: revisar_simulador(client, aula, revisar_paginas,
+                                       incluir_docencia=True), aulas)
 
     filas = [_fila_simulador(r, revisar_paginas) for r in revisiones]
     con_simulador = [f for f in filas if f["tiene_simulador"] == "Sí"]
     hallazgos = [
         {"sis_id": r.aula["sis_id"], "codigo_materia": r.aula["codigo_materia"],
          "curso_id": r.aula["curso_id"], "nombre_curso": r.aula["nombre_curso"],
-         "tipo": h.tipo, "titulo": h.titulo, "publicado": h.publicado,
+         "simulador": h.simulador, "tipo": h.tipo, "titulo": h.titulo, "publicado": h.publicado,
          "donde": h.donde, "url_lti": h.url_lti, "url": r.aula["url"]}
         for r in revisiones for h in r.hallazgos
     ]
 
     resumen = _resumen_simuladores(inventario, filas, revisar_paginas, len(errores))
 
-    path = OUTPUT_DIR / f"simuladores_plexin_{generate_timestamp()}.xlsx"
+    path = OUTPUT_DIR / f"simuladores_plexin_peibox_{generate_timestamp()}.xlsx"
     with _excel(path) as writer:
         _hoja(writer, "Resumen", resumen, ["indicador", "valor"])
         _hoja(writer, "Aulas", filas, COLUMNAS_SIMULADORES)
         _hoja(writer, "Con_Simulador", con_simulador, COLUMNAS_SIMULADORES)
+        _hoja(writer, "Con_PLEXIN",
+              [f for f in filas if f["tiene_plexin"] == "Sí"], COLUMNAS_SIMULADORES)
+        _hoja(writer, "Con_PEIBOX",
+              [f for f in filas if f["tiene_peibox"] == "Sí"], COLUMNAS_SIMULADORES)
         _hoja(writer, "Sin_Simulador",
               [f for f in filas if f["tiene_simulador"] == "No"], COLUMNAS_SIMULADORES)
         _hoja(writer, "Detalle_Hallazgos", hallazgos, COLUMNAS_HALLAZGOS)
@@ -1284,6 +1407,12 @@ def generar_informe_simuladores(client: CanvasClient, inventario: Inventario) ->
     print(Fore.GREEN + f"\n✅ Informe generado: {path}")
     print(Fore.WHITE + f"   {_n(len(con_simulador), 'aula')} con simulador de "
                        f"{_n(len(filas), 'aula revisada', 'aulas revisadas')}")
+    for nombre in ("PLEXIN", "PEIBOX"):
+        clave = nombre.lower()
+        tienen = sum(1 for f in filas if f[f"tiene_{clave}"] == "Sí")
+        publicados = sum(1 for f in filas if f[f"{clave}_publicado"] == "Sí")
+        print(Fore.WHITE + f"     · {nombre}: {_n(tienen, 'aula')}, "
+                           f"{publicados} con el ítem publicado")
     incompletas = [f for f in filas if f["revision_incompleta"]]
     if incompletas:
         print(Fore.YELLOW + f"   ⚠️  {_n(len(incompletas), 'aula')} con revisión incompleta: "
@@ -1306,8 +1435,25 @@ def _resumen_simuladores(inventario: Inventario, filas: Sequence[dict],
         {"indicador": "Aulas máster activas", "valor": len(inventario.activas)},
         {"indicador": "Aulas revisadas", "valor": len(filas)},
         {"indicador": "Aulas que no se pudieron revisar", "valor": errores},
-        {"indicador": "Con simulador PLEXIN", "valor": con},
-        {"indicador": "Sin simulador PLEXIN", "valor": len(filas) - con},
+        {"indicador": "Con algún simulador (PLEXIN o PEIBOX)", "valor": con},
+        {"indicador": "Sin ningún simulador", "valor": len(filas) - con},
+        {"indicador": "Con PLEXIN", "valor": _cuenta(lambda f: f["tiene_plexin"] == "Sí")},
+        {"indicador": "Con PLEXIN publicado (chulo verde)",
+         "valor": _cuenta(lambda f: f["plexin_publicado"] == "Sí")},
+        {"indicador": "Con PLEXIN pero despublicado",
+         "valor": _cuenta(lambda f: f["plexin_publicado"] == "No")},
+        {"indicador": "Con PLEXIN visible para estudiantes",
+         "valor": _cuenta(lambda f: f["plexin_visible"] == "Sí")},
+        {"indicador": "Con PEIBOX", "valor": _cuenta(lambda f: f["tiene_peibox"] == "Sí")},
+        {"indicador": "Con PEIBOX publicado (chulo verde)",
+         "valor": _cuenta(lambda f: f["peibox_publicado"] == "Sí")},
+        {"indicador": "Con PEIBOX pero despublicado",
+         "valor": _cuenta(lambda f: f["peibox_publicado"] == "No")},
+        {"indicador": "Con PEIBOX visible para estudiantes",
+         "valor": _cuenta(lambda f: f["peibox_visible"] == "Sí")},
+        {"indicador": "Con PLEXIN y PEIBOX a la vez",
+         "valor": _cuenta(lambda f: f["tiene_plexin"] == "Sí"
+                          and f["tiene_peibox"] == "Sí")},
         {"indicador": "Con simulador visible para estudiantes",
          "valor": _cuenta(lambda f: f["visible_estudiantes"] == "Sí")},
         {"indicador": "Con simulador pero NO visible",
@@ -1326,6 +1472,12 @@ def _resumen_simuladores(inventario: Inventario, filas: Sequence[dict],
             "valor": _cuenta(lambda f: f["periodo_id"] == periodo_id
                              and f["tiene_simulador"] == "Sí"),
         })
+        for clave, nombre in (("tiene_plexin", "PLEXIN"), ("tiene_peibox", "PEIBOX")):
+            resumen.append({
+                "indicador": f"Con {nombre} — periodo {periodo_id} ({periodo})",
+                "valor": _cuenta(lambda f, c=clave: f["periodo_id"] == periodo_id
+                                 and f[c] == "Sí"),
+            })
     return resumen
 
 
@@ -6369,7 +6521,7 @@ def main() -> None:
               ]),
         Grupo("📦 Contenidos — qué recursos tiene cada aula",
               "📦 Contenidos de las aulas", [
-                  Opcion("🎮 Simuladores: dónde aparece PLEXIN (censo completo)",
+                  Opcion("🎮 Simuladores: dónde aparecen PLEXIN y PEIBOX (censo completo)",
                          lambda: _generar(lambda: generar_informe_simuladores(
                              client, sesion.datos()))),
                   Opcion("📚 E-Books",
