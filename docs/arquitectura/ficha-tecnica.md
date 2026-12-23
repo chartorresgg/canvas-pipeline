@@ -151,7 +151,7 @@ Cada herramienta se eligió frente a alternativas concretas. La columna
 
 | Capa | Herramienta | Por qué esta | Alternativa descartada y motivo |
 |---|---|---|---|
-| Lenguaje | **Python 3.10+** (desarrollo en 3.11) | Ecosistema de datos (pandas, DuckDB) y de automatización en un solo lenguaje | — |
+| Lenguaje | **Python 3.10+** (desarrollo en 3.13; con 3.15 no instala) | Ecosistema de datos (pandas, DuckDB) y de automatización en un solo lenguaje | — |
 | Cliente HTTP | **`requests`** + cliente propio (`canvas_toolkit/client.py`) | El cliente propio resuelve lo que Canvas exige: paginación estricta, reintentos con backoff, manejo diferenciado de 429/403 y contabilidad de cuota | — |
 | Extracción masiva | **Canvas Reports API** (`provisioning_csv`) | Tablas completas en un ZIP por pocos puntos de cuota | REST paginada: decenas de miles de peticiones para el mismo volumen |
 | Extracción puntual | **Canvas REST API** | Dato inmediato y única vía para **escribir** | Reports: tarda minutos y no escribe |
@@ -162,7 +162,7 @@ Cada herramienta se eligió frente a alternativas concretas. La columna
 | Transformación | **SQL plano** (`views.sql`) | 10 modelos caben en un archivo que se lee de arriba abajo | dbt: compatible con DuckDB, pero añade ceremonia antes de que exista el dolor. Se adoptará al pasar de ~15 modelos o al necesitar cargas incrementales |
 | Modelado | **Dimensional** (`dim_`/`fact_`/`rpt_`) | Estándar de warehouse; separa entidades de eventos y facilita Power BI | Tablas planas por informe: duplican lógica |
 | Consumo BI | **Power BI** (planificado) | Consumo por usuarios no técnicos sobre las vistas `rpt_*` | — |
-| Pruebas | **`unittest`**, ejecutable también con pytest | 873 pruebas automatizadas: código, warehouse de punta a punta sobre una base temporal y documentación (enlaces y catálogo) | — |
+| Pruebas | **`unittest`**, ejecutable también con pytest | 900 pruebas automatizadas: código, warehouse de punta a punta sobre una base temporal y documentación (enlaces y catálogo) | — |
 | Empaquetado | **`pyproject.toml`** + **PyInstaller** | Librería instalable y `.exe` para usuarios que no programan | — |
 | Versionado | **Git + GitHub** | Ramas por cambio, integradas por pull request con la CLI `gh` | Commits directos a `main`: sin revisión ni historia del porqué |
 | Documentación | **Markdown + Mermaid**, *docs-as-code* | Diagramas como texto, versionados con el código y validados por pruebas | Herramientas de diagramas binarias: no se versionan |
@@ -204,10 +204,10 @@ La causa: Canvas entrega una fila por login, y un docente con dos logins se
 contaba dos veces. Se corrigió en el modelo y la carga ahora rechaza
 cualquier dimensión con claves repetidas.
 
-**Del proyecto en conjunto** (octubre de 2026): 24 scripts operativos más el
-pipeline del warehouse, 873 pruebas automatizadas, más de 150 commits en 16
-meses y un ejecutable (`MatriculacionDocentes.exe`) en uso por personal que
-no programa.
+**Del proyecto en conjunto** (diciembre de 2026): 25 scripts operativos más el
+pipeline del warehouse, 900 pruebas automatizadas, más de 180 commits en 18
+meses, un ejecutable (`MatriculacionDocentes.exe`) en uso por personal que no
+programa y otros 11 construidos para la entrega del proyecto.
 
 ---
 

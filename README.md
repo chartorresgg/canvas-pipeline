@@ -22,7 +22,7 @@ Entender esta división explica casi todas las decisiones del repo:
 | -------------- | ---------------------------------------------------------------- | ------------------------------------------------------ |
 | **Qué hace**   | Modifica Canvas en producción                                    | Extrae, consolida e informa                            |
 | **Fuente**     | API REST, siempre                                                | Warehouse DuckDB                                       |
-| **Scripts**    | 9                                                                | ~11 informes + ~3 diagnósticos                         |
+| **Scripts**    | 16, más uno que modifica archivos de OneDrive                    | 8 de consulta                                          |
 | **Exige**      | Rigor de ingeniería de software: `dry-run`, pruebas, idempotencia | Rigor de ingeniería de datos: una sola definición por métrica |
 
 **La regla, escrita:** para leer, el warehouse es la fuente por defecto. La API
@@ -35,11 +35,14 @@ Todo script que modifica producción tiene simulación (dry-run), y es innegocia
 
 ## Inicio rápido
 
-Guía completa en [docs/getting-started.md](docs/getting-started.md).
+**Si solo vas a usar los programas, no instales nada de esto:** 11 de ellos se
+abren con doble clic. Sigue la [guía de usuario](docs/guia-usuario.md).
+
+Para trabajar en el código, guía completa en [docs/getting-started.md](docs/getting-started.md).
 
 ```bash
-# 1. Entorno virtual
-python -m venv .venv
+# 1. Entorno virtual (con Python 3.15 la instalación falla)
+py -3.13 -m venv .venv          # en macOS/Linux: python3.13 -m venv .venv
 .venv\Scripts\activate          # Windows
 # source .venv/bin/activate     # macOS/Linux
 
@@ -89,8 +92,9 @@ canvas-pipeline/
 │   ├── 04_activities/       # Actividades y foros
 │   ├── 06_notas/            # Notas y calificaciones
 │   └── local/               # Utilidades sin API (planes de estudio)
-├── plantillas/             # Excel de entrada vacíos, con instrucciones
-├── tests/                   # 25 módulos de pruebas (unittest + mocks), también de la documentación
+├── ejecutables/             # construir.py: crea los .exe de 11 scripts
+├── plantillas/              # Excel de entrada vacíos, con instrucciones
+├── tests/                   # 26 módulos de pruebas (unittest + mocks), también de la documentación
 ├── docs/                    # Documentación técnica y de decisiones
 ├── data/                    # Salida de reportes (gitignored)
 └── logs/                    # Logs de ejecución (gitignored)
@@ -191,6 +195,8 @@ código. El [índice](docs/README.md) indica qué leer según lo que necesites.
 | Si necesitas… | Lee |
 |---|---|
 | Usar los scripts sin ser programador | [docs/guia-usuario.md](docs/guia-usuario.md) |
+| Recibir o mantener el proyecto | [docs/entrega.md](docs/entrega.md) |
+| Crear o repartir los `.exe` | [docs/automatizacion/ejecutables.md](docs/automatizacion/ejecutables.md) |
 | Preparar el entorno | [docs/getting-started.md](docs/getting-started.md) |
 | Saber qué hace cada script | [docs/automatizacion/catalogo-scripts.md](docs/automatizacion/catalogo-scripts.md) |
 | Preparar el Excel que pide un script | [plantillas/README.md](plantillas/README.md) |

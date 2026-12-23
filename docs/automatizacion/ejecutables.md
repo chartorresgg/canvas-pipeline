@@ -21,7 +21,19 @@ Quedan en `ejecutables/Ejecutables Canvas/`. Volver a construir reemplaza el
 `.exe` y su `LEEME.txt`, pero no los Excel de entrada, que pueden estar llenos.
 Para agregar otro script, se añade a la lista `EJECUTABLES` de `construir.py`.
 
+## Cómo publicar una versión nueva
+
+1. Corre las pruebas y construye el `.exe` del script que cambió.
+2. Ábrelo y haz una consulta o una simulación.
+3. Comprueba que la carpeta no tenga `.env` ni informes en `data/`.
+4. Comprime `Ejecutables Canvas` y reemplaza `scripts_ejecutables_canvas.zip` en
+   SharePoint.
+5. Avisa al equipo: quien ya tenía el `.exe` debe cambiarlo por el nuevo. Conserva
+   su `.env` y sus Excel.
+
 ## Cómo se usan
+
+La explicación completa para el equipo está en la [guía de usuario](../guia-usuario.md).
 
 1. Copiar la carpeta `Ejecutables Canvas` al equipo, fuera de OneDrive.
 2. Abrir `Configurar.bat`, reemplazar `tu_token_aqui` por el token propio y
@@ -40,7 +52,7 @@ que bloqueaba toda escritura en Canvas.
 |---|---|
 | Arrancan, leen el `.env` compartido y llegan a su menú | Los 11 |
 | Recorrido completo | `nota_actividad` (informe real) y `script_cargue_contenidos` (simulación) |
-| Tamaño | Unos 35 MB cada uno, 390 MB en total |
+| Tamaño | Unos 35 MB cada uno, 371 MB en total |
 | Tiempo de apertura | Unos 6 segundos |
 | Intentos de escribir en Canvas durante la prueba | Ninguno |
 | Antivirus de Windows en el equipo de prueba | Microsoft Defender no encontró amenazas |

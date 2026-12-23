@@ -2,6 +2,11 @@
 
 Archivos vacíos con las hojas y columnas exactas que lee cada script.
 
+**Si usas los programas de doble clic (`.exe`), no necesitas esta carpeta:** cada uno
+ya trae su Excel vacío al lado. Llena ese.
+
+Para los scripts que se ejecutan con Python:
+
 1. **Copia** la plantilla a la carpeta de destino y deja el mismo nombre.
 2. Llena la copia. La hoja `Instrucciones` explica cada columna y trae un ejemplo.
 3. No cambies el nombre de las columnas ni de las hojas.

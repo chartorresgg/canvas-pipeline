@@ -1,4 +1,8 @@
-# Getting Started — Guía de configuración del entorno local
+# Guía de instalación
+
+> **¿Solo vas a usar los programas?** Los 11 principales se abren con doble clic y
+> no necesitan esta instalación: sigue la [guía de usuario](guia-usuario.md).
+> Esta página es para usar los otros 14 o para cambiar el código.
 
 ## Requisitos previos
 
@@ -73,7 +77,7 @@ Dependencias principales:
 ### 4.1 Obtener el token de Canvas
 
 1. Ingresar a [https://poli.instructure.com](https://poli.instructure.com)
-2. Ir a **Cuenta → Configuración**
+2. Ir a **Cuenta → Configuraciones**
 3. En la sección **Tokens de acceso aprobados**, hacer clic en **Nuevo token de acceso**
 4. Asignar un propósito (ej: "Automatización Pipeline") y una fecha de expiración
 5. Copiar el token generado — **Canvas solo lo muestra una vez**
@@ -118,7 +122,7 @@ python -c "from canvas_toolkit import CanvasClient; CanvasClient().validate_toke
 
 Salida esperada si todo está bien:
 ```
-2026-06-26 14:30:00 | INFO     | Token válido - Usuario: Carlos Guzmán (ID: 12345)
+2026-06-26 14:30:00 | INFO     | Token válido - Usuario: Tu Nombre (ID: 12345)
 ```
 
 Si aparece un error de token:

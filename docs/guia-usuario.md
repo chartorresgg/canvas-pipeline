@@ -1,238 +1,323 @@
-# Guía e inventario de scripts de Canvas
+# Guía para usar los programas de Canvas
 
-2026-12-23 · Ambientes de Aprendizaje
+Ambientes de Aprendizaje · Actualizada el 23 de diciembre de 2026
 
-> Copia en Markdown de la guía preparada para la entrega del proyecto. Para el
-> detalle técnico de cada script, ver el [catálogo](automatizacion/catalogo-scripts.md).
-> Los Excel de entrada vacíos están en [plantillas](../plantillas/README.md).
+Estos programas hacen en minutos tareas de Canvas que a mano toman horas:
+matricular, ampliar fechas, crear subgrupos o sacar informes en Excel.
 
-## Qué es este proyecto
+**No necesitas saber programar.** Abres un programa con doble clic, respondes
+preguntas con un número o un dato, y al final revisas un Excel.
 
-Son 25 programas (“scripts”) que hacen en Canvas, en minutos, tareas que a mano tomarían horas: crear cursos, matricular, ampliar fechas y sacar informes en Excel. No hace falta saber programar: cada uno hace preguntas en pantalla y usted responde con un número o un dato.
+## Lo más importante
 
-Hay tres clases, y la diferencia importa más que cualquier otra cosa de esta guía:
+1. **Elige siempre Simulación primero.** Te muestra qué pasaría, sin cambiar nada.
+2. **Abre el Excel de la simulación y revísalo** antes de hacerlo de verdad.
+3. **Empieza con un caso pequeño:** un curso o un estudiante, no un periodo completo.
+4. **Si algo no cuadra, detente.** Cierra la ventana y pregunta. Lo que ya se
+   cambió en Canvas no se deshace al cerrarla.
+5. **No compartas tu token ni los Excel de resultados.** Tienen tu clave o datos
+   de estudiantes.
 
-- **Solo consulta:** lee Canvas y genera un Excel. No puede dañar nada; empiece por estos.
-- **Modifica Canvas:** cambia cursos, matrículas o fechas reales de estudiantes y docentes.
-- **Modifica archivos:** no toca Canvas, pero cambia archivos de Excel en OneDrive.
+## ¿Qué programa necesito?
 
-### Palabras que va a encontrar
-
-| Palabra | Qué significa |
-|---|---|
-| ID de curso | El número al final de la dirección del curso: en `poli.instructure.com/courses/103397` es 103397 |
-| ID SIS | El código institucional del curso, por ejemplo `DRE-51391-202680-K1-10639` |
-| NRC | El último tramo del ID SIS (10639 en el ejemplo). Se repite entre periodos |
-| INGRESO | El periodo dentro del ID SIS (202680-K1 en el ejemplo) |
-| ID de término | El número con que Canvas identifica un periodo. Está en el archivo `terms_power_bi.csv` |
-| PIDM | El código interno del estudiante o docente |
-| Aula Máster | El curso modelo del que se copian los demás. Su ID SIS termina en `-000000` |
-| Simulación | Modo de ensayo: muestra lo que haría, sin cambiar nada en Canvas |
-| Token | La clave personal que permite a los scripts entrar a Canvas en su nombre |
-
-## Antes de empezar
-
-### Reglas de seguridad
-
-1. **Simule siempre primero.** Si el script ofrece simulación, úsela, abra el Excel que genera y solo después ejecute de verdad.
-2. **Empiece con un caso pequeño:** un curso o un estudiante antes que un periodo completo.
-3. **Use su propio token.** Lo que haga el script queda registrado en Canvas a nombre del dueño del token.
-4. **No comparta el archivo `.env`, los Excel de `data/` ni la carpeta `logs/`.** Contienen la clave o datos personales de estudiantes.
-5. **Si algo no cuadra, deténgase:** presione `Ctrl + C` y pregunte. Lo que ya se escribió en Canvas no se deshace al detenerlo.
-
-### Instalación (una sola vez, con acompañamiento)
-
-1. Instale **Python 3.13** desde [python.org](https://www.python.org/downloads/) y marque la casilla **Add python.exe to PATH**. No use la versión 3.15: la instalación del proyecto falla.
-2. Copie la carpeta del proyecto a su equipo, fuera de OneDrive. Por ejemplo, `C:\canvas-pipeline`.
-3. Abra esa carpeta en el Explorador, escriba `powershell` en la barra de dirección y presione Enter.
-4. Ejecute estas líneas, una por una:
-
-```powershell
-py -3.13 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe -m pip install -e .
-Copy-Item .env.example .env
-```
-
-5. En Canvas, entre a **Cuenta → Configuración → Nuevo token de acceso** y copie la clave. Canvas la muestra una sola vez.
-6. Abra el archivo `.env` con el Bloc de notas, reemplace `tu_token_aqui` por su clave y guarde.
-
-   Si su equipo ya tiene el token en una variable de entorno de Windows llamada `ACCESS_TOKEN`, `Access_Token` o `CANVAS_ACCESS_TOKEN`, también sirve. Si están las dos, se usa la de Windows.
-7. Compruebe la conexión. Debe aparecer “Token válido” con su nombre:
-
-```powershell
-.venv\Scripts\python.exe -c "from canvas_toolkit import CanvasClient; CanvasClient().validate_token()"
-```
-
-### Archivos que deben estar disponibles
-
-| Archivo | Dónde va | Quién lo usa |
+| Quiero… | Programa | ¿Cambia Canvas? |
 |---|---|---|
-| `terms_power_bi.csv` (periodos) | `data/00_terms/`, o su ruta en `TERMS_FILE` dentro de `.env` | Casi todos los que piden INGRESO |
-| `asignaturas_subgrupos.xlsx` | `data/00_asignaturas/` | Subgrupos y foros |
-| `Calendario de actividades - Oferta Académica Virtual.xlsx` | Junto a `01_fechas_actividades.py` | Fechas de actividades |
-| `Ampliación de Fechas.xlsx` y `Matriculados_con_Materias.xlsx` | OneDrive institucional; el script los busca solo | Ampliaciones |
+| Ver las notas de un curso o un periodo | [nota_actividad](#nota_actividad) | No |
+| Revisar si los cursos de un periodo están bien montados | [auditoria_cursos](#auditoria_cursos) | No |
+| Ver puntajes y fechas de las actividades | [informe_actividades](#informe_actividades) | No |
+| Saber qué ha hecho un estudiante en Canvas | [historial_usuario](#historial_usuario) | No |
+| Matricular a una o varias personas | [matricula_por_nrc](#matricula_por_nrc) | **Sí** |
+| Dar más plazo o más intentos a un estudiante | [ampliacion_actividades](#ampliacion_actividades) | **Sí** |
+| Crear subgrupos y repartir estudiantes | [subgrupos](#subgrupos) | **Sí** |
+| Revisar o configurar foros | [forums](#forums) | **Sí** |
+| Poner las fechas de todo un periodo | [fechas_actividades](#fechas_actividades) | **Sí** |
+| Consultar o administrar Aulas Máster | [inventario_aulas_master](#inventario_aulas_master) | **Sí**, en las opciones que dicen ESCRIBE |
+| Montar un Aula Máster desde un ZIP | [script_cargue_contenidos](#script_cargue_contenidos) | **Sí** |
 
-El archivo de periodos se actualiza cada vez que se abre un periodo nuevo. Si un INGRESO “no existe”, casi siempre es porque ese archivo está viejo.
+Empieza por los que no cambian Canvas: con ellos no puedes dañar nada.
 
-Estos archivos **no se descargan con el proyecto desde GitHub**: hay que entregarlos aparte.
+## Prepara tu equipo (una sola vez)
 
-## Cómo ejecutar un script
+### 1. Copia los programas
 
-1. Busque el script en el inventario y revise qué necesita.
-2. Si pide un archivo, déjelo en la carpeta indicada con el nombre exacto y **ciérrelo en Excel**.
+1. En SharePoint, entra a **18 - Automatización de Procesos → Automatización
+   Canvas - Entrega** y descarga `scripts_ejecutables_canvas.zip`.
+2. Haz clic derecho en el ZIP → **Propiedades**. Si aparece la casilla
+   **Desbloquear**, márcala y acepta.
+3. Haz clic derecho en el ZIP → **Extraer todo**. Elige una carpeta de tu equipo
+   que **no** esté en OneDrive, por ejemplo `C:\Canvas`.
 
-   En la carpeta `plantillas` hay un Excel vacío para cada caso, con instrucciones y ejemplos. **Cópielo y llene la copia**; el original debe quedar vacío.
-3. Abra la carpeta del proyecto en el Explorador, escriba `powershell` en la barra de dirección y presione Enter.
-4. Escriba `.venv\Scripts\python.exe`, un espacio y la ruta del script. Este ejemplo exporta los usuarios de un curso y es solo consulta:
+No abras los programas desde dentro del ZIP: no encontrarían sus archivos.
+
+### 2. Crea tu token
+
+El token es una clave personal que deja a los programas entrar a Canvas en tu
+nombre. Todo lo que hagan queda registrado como hecho por ti.
+
+1. En Canvas, entra a **Cuenta → Configuraciones**.
+2. Haz clic en **Nuevo token de acceso**, escribe para qué es y pon una fecha de
+   vencimiento.
+3. Copia la clave. **Canvas la muestra una sola vez.**
+
+### 3. Guarda tu token
+
+1. En la carpeta `Ejecutables Canvas`, abre `Configurar.bat`. Se abre el Bloc de
+   notas.
+2. Borra `tu_token_aqui` y pega tu clave en ese mismo lugar. No dejes espacios
+   ni cambies las otras líneas.
+3. Guarda y cierra.
+
+Esa clave sirve para los 11 programas. Cuando venza, crea otra y repite este paso.
+
+### 4. Conecta la lista de periodos
+
+Varios programas leen los periodos de un archivo compartido,
+`terms_power_bi.csv`. Para que lo encuentren:
+
+1. En SharePoint, abre **Ambientes de Aprendizaje BI**.
+2. Haz clic en **Agregar acceso directo a OneDrive**.
+3. Comprueba en el Explorador que existe
+   `OneDrive - Politécnico Grancolombiano\Ambientes de Aprendizaje BI\Canvas Data`.
+
+Si la carpeta te aparece con otro nombre, abre `Configurar.bat` y corrige la
+línea que empieza por `TERMS_FILE`.
+
+## Cómo usar cualquier programa
+
+1. **Prepara el Excel**, si el programa lo pide. Está vacío en su carpeta, con
+   instrucciones adentro. No cambies el nombre del archivo ni de las columnas.
+   Guárdalo y **ciérralo**.
+2. **Abre el programa** con doble clic. Tarda unos segundos en responder.
+3. **Elige Simulación**, si te lo pregunta, y responde las demás preguntas.
+   Escribe tu respuesta y presiona Enter.
+4. **Revisa el Excel.** Queda en la carpeta `data`, junto al programa. En las
+   simulaciones, el nombre suele terminar en `_simulado`.
+5. **Si todo está bien, cierra y abre otra vez el programa.** Repite los mismos
+   pasos y elige **Ejecución real**.
+6. **Comprueba en Canvas** uno o dos casos.
+
+Cuando una pregunta termina en `(s/n)`, escribe `s` para sí o `n` para no.
+
+## Tu primera práctica
+
+Haz este ejercicio con un curso que conozcas. Es solo de consulta.
+
+1. Abre el curso en Canvas y mira la dirección. En
+   `poli.instructure.com/courses/103397`, el ID del curso es **103397**.
+2. Abre `nota_actividad.exe`.
+3. Escribe `2` (cursos específicos) y luego `a` (por ID de curso).
+4. Escribe el ID del curso.
+5. Escribe `3` (generar informe), luego `b` (nota por curso) y `s` para continuar.
+6. Abre el Excel que quedó en `nota_actividad\data` y compara un par de notas con
+   Canvas.
+7. Escribe `6` para salir.
+
+Si las notas coinciden, tu equipo quedó bien configurado.
+
+## Palabras que vas a encontrar
+
+| Palabra | Qué es | Ejemplo |
+|---|---|---|
+| **ID de curso** | El número al final de la dirección del curso | `103397` |
+| **ID SIS** | El código institucional del curso | `DRE-51391-202680-K1-10639` |
+| **NRC** | El último tramo del ID SIS. Se repite entre periodos | `10639` |
+| **INGRESO** | El periodo, dentro del ID SIS | `202680-K1` |
+| **ID de término** | El número con que Canvas identifica un periodo. Está en `terms_power_bi.csv` | `1163` |
+| **PIDM** | El código interno de un estudiante o docente | `100012345` |
+| **Aula Máster** | El curso modelo del que se copian los demás. Su ID SIS termina en `-000000` | `TIC-52650-000000` |
+| **Simulación** | Un ensayo: muestra lo que haría, sin cambiar Canvas | |
+| **Operador** | Un usuario que algunos programas matriculan por un momento para poder trabajar, y luego retiran | |
+
+**No los confundas:** el ID de curso, el NRC, el ID de término y el PIDM son
+números distintos. Antes de escribir, mira cuál te está pidiendo el programa.
+
+## Los programas, uno por uno
+
+### Solo consultan
+
+#### nota_actividad
+
+Saca en Excel las notas por actividad o por curso, las entregas tardías y lo que
+falta por calificar.
+
+- **Ten a mano:** los ID de curso, o el ID de término para un periodo completo.
+- **Pasos:** elige primero los cursos (opción 1 o 2) y después genera el informe
+  (opción 3).
+- **Ten en cuenta:** un periodo completo puede tardar varios minutos.
+
+#### auditoria_cursos
+
+Revisa los cursos de un periodo: actividades, porcentajes, profesores,
+estudiantes y subgrupos.
+
+- **Ten a mano:** el ID de término.
+- **Pasos:** escribe el ID de término. Elige el informe por **curso** (opción 1) o
+  por **actividad** (opción 2). Luego decide si son todos los cursos o solo algunos.
+
+#### informe_actividades
+
+Muestra los puntajes y las fechas de las actividades de uno o varios periodos.
+
+- **Ten a mano:** el nivel (pregrado o posgrado) y el INGRESO.
+- **Pasos:** elige el periodo. La opción 1 da los porcentajes; la 2, las fechas.
+
+#### historial_usuario
+
+Muestra los cursos, notas, entregas y accesos de un estudiante. Sirve para
+responder reclamos.
+
+- **Ten a mano:** el PIDM del estudiante.
+- **Pasos:** escribe el PIDM, elige qué cursos ver y el rango de fechas.
+- **Ten en cuenta:** los accesos de hace más de un año pueden salir vacíos.
+
+### Cambian Canvas: simula primero
+
+#### matricula_por_nrc
+
+Matricula a una o varias personas en uno o varios cursos.
+
+- **Ten a mano:** el PIDM o correo de la persona, y el NRC.
+- **Para una persona:** opción 1. Escribe el PIDM o correo, el NRC y elige el rol.
+- **Para muchas:** llena `matriculas_nrc.xlsx`, usa la opción 2 y presiona Enter
+  cuando pregunte por el archivo.
+- **Ten en cuenta:** un NRC se repite entre periodos. Si salen varios cursos,
+  confirma que eliges el del periodo correcto.
+
+#### ampliacion_actividades
+
+Da más plazo o intentos adicionales.
+
+- **Ten a mano:** el PIDM, la cédula o el ID Banner del estudiante.
+
+| Opción | Para qué sirve |
+|---|---|
+| 4 | Un solo estudiante. **Es la mejor para empezar** |
+| 5 | Estudiantes que se matricularon tarde. Llena antes `estudiantes_tardíos.xlsx` |
+| 6 | Las solicitudes de la Gerencia de Operaciones. Lee el Excel de solicitudes desde tu OneDrive |
+| 7 | Ver cómo están las fechas |
+| 8 | Quitar una ampliación |
+| 1, 2 y 3 | Ampliaciones para muchos cursos. Úsalas acompañado |
+
+#### subgrupos
+
+Crea los SUBGRUPOS de un curso, reparte a los estudiantes y saca la lista de
+pendientes para los coordinadores.
+
+- **Ten a mano:** el periodo y la asignatura, o el ID del curso.
+- **Las más usadas:** 1 crea los subgrupos y reparte; 2 reparte solo a los nuevos;
+  5 muestra el estado actual; 6 saca los pendientes.
+- **Cuidado: la opción 4 elimina grupos y no se puede deshacer.**
+
+#### forums
+
+Revisa los foros y los configura: subgrupos, publicación, rúbrica y SpeedGrader.
+
+- **Ten a mano:** el periodo y la asignatura.
+- **Pasos:** usa primero la opción 1, que lee cómo están los foros, y la 4, que
+  saca el informe. Después aplica el cambio que necesites.
+
+#### fechas_actividades
+
+Pone las fechas de todas las actividades de un periodo, según el calendario
+institucional.
+
+- **Ten listo:** el Excel `Calendario de actividades - Oferta Académica Virtual`
+  y `recesos_academicos.csv`, **actualizados**, en la carpeta del programa.
+- **Pasos:** elige el periodo. Después elige **Solo los cursos nuevos** y
+  **Simular**. Para hacerlo de verdad, la opción se llama **Aplicar**.
+- **Cuidado: un error aquí afecta a todos los cursos del periodo.** Revisa el
+  Excel con otra persona antes de aplicar.
+- **Guarda los archivos que genera.** Incluyen las fechas anteriores.
+
+#### inventario_aulas_master
+
+Saca informes de las Aulas Máster y permite administrarlas.
+
+- **Para consultar:** entra a **Catálogo de aulas**. No necesitas preparar nada.
+- **Para cambiar algo:** las opciones que lo hacen dicen **ESCRIBE**.
+- **Para duplicar aulas:** llena antes `duplicar_master.xlsx`.
+- **Ten en cuenta:** la primera consulta tarda, porque descarga todas las aulas.
+
+#### script_cargue_contenidos
+
+Monta un Aula Máster a partir del ZIP que entrega el proveedor.
+
+- **Antes de cada módulo:** abre `GM_ESC562.xlsx` y llena la hoja `Cargar` con los
+  textos y videos **de ese módulo**. Si no la cambias, el curso queda con los de otro.
+- **El ZIP:** déjalo en tu carpeta Documentos.
+- **Pasos:** al abrir, lee el texto que aparece en pantalla y confirma que es tu
+  módulo. Elige Simulación, escribe el nombre del ZIP **sin** `.zip` y decide si
+  el curso es nuevo o ya existe.
+- **Hazlo acompañado las primeras veces**, con un curso de prueba.
+
+## Si algo sale mal
+
+| Lo que ves | Qué hacer |
+|---|---|
+| Windows dice que **protegió su PC** | Si el programa viene de la carpeta oficial, haz clic en **Más información → Ejecutar de todas formas**. Si no te deja, pide autorización a TI |
+| **Token inválido** o error 401 | Crea otro token y guárdalo con `Configurar.bat` |
+| Cambiaste el token y sigue fallando | Tu Windows puede tener guardado un token anterior. Pide que revisen la variable `ACCESS_TOKEN` del equipo |
+| Error 403 | Tu usuario no tiene permiso para eso. Pídelo; no uses el token de otra persona |
+| **No se encontró el archivo** | Revisa que el Excel esté en la carpeta del programa y tenga el nombre exacto |
+| **Permission denied** o no puede escribir el Excel | Cierra el archivo en Excel e intenta otra vez |
+| **El ingreso no existe** | La lista de periodos está desactualizada, o no hiciste el [paso 4](#4-conecta-la-lista-de-periodos) |
+| Parece congelado | Los periodos grandes tardan. Espera unos minutos. Para cancelar, presiona `Ctrl + C` |
+| Avisa que hay **matrículas de Operador** pendientes | Un proceso se cortó. En `subgrupos` usa la opción 10; en `forums`, la 9 |
+
+**Para pedir ayuda, envía:** el nombre del programa, la primera línea que muestra
+(tiene la versión), la opción que elegiste y una foto del mensaje. Revisa que no se
+vea tu token ni datos de estudiantes.
+
+## Otros 14 programas
+
+Se usan menos y no tienen doble clic: hay que instalar Python. Si los necesitas,
+pide a quien mantiene el proyecto que te ayude con la
+[instalación](getting-started.md).
+
+Para abrirlos: entra a la carpeta del proyecto, escribe `powershell` en la barra
+de dirección, presiona Enter y escribe `.venv\Scripts\python.exe`, un espacio y la
+ruta del programa. Por ejemplo:
 
 ```powershell
 .venv\Scripts\python.exe scripts/03_users/03_course_users/00_export_course_users.py
 ```
 
-5. Responda las preguntas en pantalla. Si aparece la opción **Simulación**, elíjala primero.
-6. Al final, el script muestra la ruta del Excel generado, casi siempre dentro de `data/`. En las simulaciones el nombre suele terminar en `_simulado`.
-7. Revise el Excel fila por fila. Si está bien, repita y elija **Ejecución real**.
+Los Excel vacíos están en [plantillas](../plantillas/README.md). Copia el que
+necesites y llena la copia.
 
-## Inventario de scripts
+**Solo consultan**
 
-Los 25 scripts arrancan correctamente. El estado indica qué tan listo está cada uno para que lo use alguien nuevo:
-
-- **Listo:** se puede usar con los archivos de la sección anterior.
-- **Requiere archivo:** funciona, pero hay que preparar primero el Excel que se indica.
-- **Con supervisión:** borra información o necesita una preparación cuidadosa. Úselo acompañado la primera vez.
-
-### Los 11 de mayor valor
-
-Definidos por el equipo. Tienen además un ejecutable (`.exe`), que se usa con
-doble clic y sin instalar Python: ver [ejecutables](automatizacion/ejecutables.md).
-
-| Script | Para qué sirve | ¿Modifica Canvas? |
+| Programa | Para qué sirve | Qué necesita |
 |---|---|---|
-| `inventario_aulas_master.py` | Inventario y administración de Aulas Máster | Sí, en las opciones que dicen ESCRIBE |
-| `06_auditoria_cursos.py` | Revisa los cursos de un periodo | No |
-| `script_cargue_contenidos.py` | Monta un Aula Máster desde un ZIP | Sí |
-| `03_matricula_por_nrc.py` | Matricula por PIDM o correo y NRC | Sí |
-| `00_subgrupos.py` | Crea subgrupos y reparte estudiantes | Sí |
-| `02_ampliacion_actividades.py` | Amplía fechas y da intentos extra | Sí |
-| `01_fechas_actividades.py` | Pone las fechas de todo un periodo | Sí |
-| `01_forums.py` | Revisa y configura foros | Sí |
-| `03_informe_actividades.py` | Puntajes y fechas de las actividades | No |
-| `nota_actividad.py` | Notas, entregas tardías y sin calificar | No |
-| `00_historial_usuario.py` | Historial completo de un estudiante | No |
+| `scripts/03_users/03_course_users/00_export_course_users.py` | Lista los usuarios de un curso | ID de curso |
+| `scripts/03_users/02_profile/00_user_profile.py` | Muestra los datos de una persona | ID de usuario de Canvas |
+| `scripts/02_courses/05_content_links/contenido_pages.py` | Busca enlaces e imágenes rotos. Tarda mucho | ID de término |
+| `scripts/02_courses/03_aulas_master/agregar_profesores_estudiantes.py` | Agrega profesor, correo y número de estudiantes a un Excel de cursos | Un Excel con la columna `curso_id` o `url` |
 
-Las tablas siguientes describen los 25 scripts, con su ruta y lo que necesitan.
+**Cambian Canvas**
 
-### Solo consulta: no cambian nada en Canvas
-
-| Script | Para qué sirve | Qué le pide | Estado |
-|---|---|---|---|
-| `scripts/03_users/03_course_users/00_export_course_users.py` | Lista en Excel los usuarios de un curso | ID de curso | Listo |
-| `scripts/03_users/02_profile/00_user_profile.py` | Muestra los datos de cuenta de una persona | ID de usuario de Canvas | Listo |
-| `scripts/03_users/00_history_user/00_historial_usuario.py` | Historial de un estudiante: cursos, notas, entregas y accesos. Los accesos de hace más de un año pueden salir vacíos | PIDM | Listo |
-| `scripts/06_notas/nota_actividad.py` | Notas por actividad o por curso, entregas tardías y sin calificar | IDs de curso o de término | Listo |
-| `scripts/02_courses/00_auditoria/06_auditoria_cursos.py` | Revisa los cursos de un periodo: actividades, profesores, estudiantes y subgrupos | ID de término | Listo |
-| `scripts/04_activities/assignments/03_informe_actividades.py` | Puntajes y fechas de las actividades de uno o varios periodos | Nivel y periodo | Listo |
-| `scripts/02_courses/05_content_links/contenido_pages.py` | Busca enlaces e imágenes rotos en las páginas. En periodos grandes tarda mucho | ID de término | Listo |
-| `scripts/02_courses/03_aulas_master/agregar_profesores_estudiantes.py` | Agrega profesor, correo y número de estudiantes a un Excel de cursos, en una copia | Un Excel con columna `curso_id` o `url` | Requiere archivo |
-
-### Modifican matrículas y usuarios
-
-| Script | Para qué sirve | Qué necesita | Estado |
-|---|---|---|---|
-| `scripts/03_users/01_enrollments/03_matricula_por_nrc.py` | Matricula a una persona en uno o varios NRC. Es la opción más sencilla para solicitudes sueltas | PIDM o correo, y NRC. En lote: `matriculas_nrc.xlsx` con `PIDM` o `CORREO`, `NRC` y `ROL` | Listo |
-| `scripts/03_users/01_enrollments/00_enrollment.py` | Matricula o retira en lote. El retiro conserva las notas | `matriculaciones.xlsx` con `Matriculación` (1 matricula, 0 retira), `role`, `id_user` y `url_course` | Requiere archivo |
-| `scripts/03_users/01_enrollments/00_docentes/01_enrollment_docentes.py` | Matricula o retira docentes en lote | `data_docentes.xlsx`, hoja `Docentes`, con `Matricular` (1 o 0), `PERIODO`, `PARTE PERIODO`, `NRC` y `PIDM`; y `terms.csv` | Requiere archivo |
-| `scripts/03_users/01_enrollments/01_paresmen/02_enrollment_paresmen.py` | Reasigna los cursos de un par evaluador. **Borra todas sus matrículas anteriores y no se puede deshacer** | `paresmen.xlsx` con las hojas `users` y `courses` | Con supervisión |
-| `scripts/03_users/04_subgrupos/00_subgrupos.py` | Crea SUBGRUPOS, reparte estudiantes e informa los pendientes a coordinadores. **La opción 4 elimina grupos sin vuelta atrás** | Periodo y asignatura, o ID de curso | Con supervisión |
-
-`url_course` recibe solo el número del curso (103397), no la dirección completa. Roles más usados: 3 estudiante, 4 docente, 7 observador.
-
-### Modifican actividades y fechas
-
-| Script | Para qué sirve | Qué necesita | Estado |
-|---|---|---|---|
-| `scripts/04_activities/assignments/02_ampliacion_actividades.py` | Amplía fechas y da intentos extra. La opción 6 procesa la base de solicitudes; la 8 revierte | PIDM, cédula, ID Banner o cursos, según la opción | Listo |
-| `scripts/04_activities/ampliacion_tardios/00_ampliacion_por_sis.py` | Amplía los cuestionarios vencidos de estudiantes de matrícula tardía | `data.xlsx` junto al script, con `ID_SIS` y `PIDM` | Requiere archivo |
-| `scripts/04_activities/ampliacion_tardios/01_ampliacion_por_pidm.py` | Amplía los cuestionarios vencidos de una lista de estudiantes cuando no se conoce el curso: lo busca en Canvas | `data_pidm.xlsx` junto al script, con `PIDM` y `PERIODO BANNER` | Requiere archivo |
-| `scripts/04_activities/assignments/01_fechas_actividades.py` | Pone las fechas de todas las actividades de un periodo según el calendario institucional | El calendario, junto al script, y el INGRESO | Requiere archivo |
-| `scripts/04_activities/discussions/01_forums.py` | Revisa y configura foros: subgrupos, publicación, rúbrica y SpeedGrader | Periodo y asignatura | Listo |
-
-### Crean o modifican cursos
-
-| Script | Para qué sirve | Qué necesita | Estado |
-|---|---|---|---|
-| `scripts/02_courses/01_pregrado_presencial/00_courses.py` | Crea cursos en lote y les copia el contenido de un curso modelo | `GruposPorFranja.xlsx` junto al script, con `ID SIS`, `NOMBRE_CURSO` y `CURSO CREADO`. No sirve el archivo de Banner con el mismo nombre | Requiere archivo |
-| `scripts/02_courses/04_plantilla/00_crear_desde_plantilla.py` | Crea cursos desde una plantilla. La simulación avisa si el ID SIS ya existe | `cursos_plantilla.xlsx` junto al script, con `NOMBRE_CURSO` | Requiere archivo |
-| `scripts/02_courses/duplicacion/duplicate_courses.py` | Duplica y **publica** cursos. Si la copia tarda más de 10 minutos, publica sin esperar: revise el curso en Canvas | `cursos.xlsx` junto al script, con `course_id` y `course_name` | Requiere archivo |
-| `scripts/02_courses/03_aulas_master/inventario_aulas_master.py` | Inventario y administración de Aulas Máster. Las opciones que cambian Canvas dicen **ESCRIBE** | Nada para los informes | Listo |
-| `scripts/02_courses/03_aulas_master/contents_migration.py` | Copia el contenido de un Aula Máster a sus NRC. **Antes de copiar, borra el contenido anterior del NRC** | ID del aula y periodos | Con supervisión |
-| `scripts/02_courses/03_aulas_master/script_cargue_contenidos.py` | Monta un Aula Máster desde el ZIP del proveedor. La simulación deja un Excel con cada cambio que haría | El ZIP en Documentos. Antes de cada módulo, llene la hoja `Cargar` de `GM_ESC562.xlsx`: trae los textos y videos de otro módulo, y el script los publicaría en el curso nuevo | Con supervisión |
-
-### Modifican archivos de OneDrive
-
-| Script | Para qué sirve | Qué necesita | Estado |
-|---|---|---|---|
-| `scripts/local/planes_de_estudio/01_planes_estudio.py` | Reemplaza la hoja `Estructura` en todos los planes de estudio. Guarda respaldo y pide confirmación. Tarda en mostrar la lista | La carpeta `Repositorio - Planes de Estudio` sincronizada | Con supervisión |
-
-### Base de datos local (uso avanzado)
-
-Tres comandos adicionales alimentan los tableros. No cambian Canvas y no los necesita para el trabajo diario: `python -m canvas_warehouse provisioning`, `sistema-evaluacion` y `diccionario-cd2`. El primero descarga datos personales de toda la institución; ese archivo no debe salir del equipo.
-
-## Problemas frecuentes
-
-| Lo que ve | Qué pasa | Qué hacer |
+| Programa | Para qué sirve | Qué necesita |
 |---|---|---|
-| `ModuleNotFoundError` | Se ejecutó con otro Python o falta la instalación | Use `.venv\Scripts\python.exe`; si persiste, repita la instalación |
-| `Token inválido` o error 401 | La clave venció o se copió mal | Genere un token nuevo en Canvas y cámbielo en `.env` |
-| Error 403 | Su usuario de Canvas no tiene permiso para esa acción | Pida el permiso; no use el token de otra persona |
-| `No se encontró el archivo` | El Excel no está en la carpeta o tiene otro nombre | Compare el nombre exacto con el inventario |
-| `Permission denied` o “No se pudo escribir el Excel” | El archivo está abierto | Ciérrelo en Excel y repita |
-| “El ingreso no existe” | El archivo de periodos está desactualizado | Reemplace `terms_power_bi.csv` por la versión reciente |
-| “Datos inválidos” en `00_enrollment.py` | Hay texto donde va un número | Use 1 o 0, el número del rol y solo el número del curso |
-| Parece congelado | Los periodos grandes tardan | Espere; para cancelar, `Ctrl + C` |
-| Aviso de “matrículas de Operador” pendientes | Una corrida se cortó y dejó una matrícula temporal | Use la opción **Limpiar matrículas de Operador pendientes** del mismo script |
+| `scripts/03_users/01_enrollments/00_enrollment.py` | Matricula o retira a muchas personas | `matriculaciones.xlsx` |
+| `scripts/03_users/01_enrollments/00_docentes/01_enrollment_docentes.py` | Matricula o retira docentes | `data_docentes.xlsx` y `terms.csv` |
+| `scripts/03_users/01_enrollments/01_paresmen/02_enrollment_paresmen.py` | Reasigna los cursos de un par evaluador. **Borra sus matrículas anteriores y no se puede deshacer** | `paresmen.xlsx` |
+| `scripts/04_activities/ampliacion_tardios/00_ampliacion_por_sis.py` | Amplía cuestionarios vencidos cuando conoces el curso | `data.xlsx` |
+| `scripts/04_activities/ampliacion_tardios/01_ampliacion_por_pidm.py` | Lo mismo, cuando no conoces el curso | `data_pidm.xlsx` |
+| `scripts/02_courses/01_pregrado_presencial/00_courses.py` | Crea cursos y les copia el contenido de un modelo | `GruposPorFranja.xlsx` |
+| `scripts/02_courses/04_plantilla/00_crear_desde_plantilla.py` | Crea cursos desde una plantilla | `cursos_plantilla.xlsx` |
+| `scripts/02_courses/duplicacion/duplicate_courses.py` | Duplica y **publica** cursos. Revisa después que hayan quedado completos | `cursos.xlsx` |
+| `scripts/02_courses/03_aulas_master/contents_migration.py` | Copia un Aula Máster a sus cursos. **Antes borra el contenido que tenían** | ID del aula y periodos |
 
-Para pedir ayuda, envíe el nombre del script, la opción elegida y una captura del mensaje. Revise que la captura no muestre el token ni datos de estudiantes.
+**Cambia archivos de OneDrive, no Canvas**
 
-## Plan de entrega
+| Programa | Para qué sirve | Qué necesita |
+|---|---|---|
+| `scripts/local/planes_de_estudio/01_planes_estudio.py` | Reemplaza la hoja `Estructura` en todos los planes de estudio. Guarda respaldo | La carpeta de planes de estudio en tu OneDrive |
 
-El código está en GitHub y listo para entregarse. Falta confirmar la desactivación de la cuenta de Canvas de Carlos, entregar los archivos de datos y resolver los accesos.
+## Para quien mantiene el proyecto
 
-### 1. Antes de entregar
-
-- [ ] Confirmar que la cuenta de Canvas de Carlos quedó desactivada tras su salida
-- [x] Publicar los cambios en la rama main de GitHub
-- [x] Ubicar `inventario_aulas_master.py` y `agregar_profesores_estudiantes.py` en `03_aulas_master`
-- [x] Guardar en git los cambios pendientes, incluido `canvas_toolkit/docencia.py`
-- [x] Recuperar del historial `templates_aulasmaster.xlsx` y `GM_ESC562.xlsx`
-- [x] Agregar simulación y confirmación a `duplicate_courses.py` y `00_crear_desde_plantilla.py`
-- [x] Retirar `01_questions.py`
-- [x] Preparar plantillas vacías de los Excel de entrada
-- [ ] Actualizar `terms_power_bi.csv` y definir quién lo mantiene
-
-### 2. Accesos de cada compañero
-
-- [ ] Usuario de Canvas con los permisos que exigen los scripts que va a usar
-- [ ] Token propio con fecha de vencimiento
-- [ ] Carpetas de OneDrive sincronizadas
-- [ ] Cuenta de GitHub con acceso al repositorio, que es privado
-- [ ] Archivos `terms_power_bi.csv`, `asignaturas_subgrupos.xlsx` y, si va a matricular docentes en lote, `terms.csv`. No están en GitHub
-- [ ] Copia limpia del proyecto, sin `.env`, `data/` con informes ni `logs/`
-
-### 3. Acompañamiento
-
-- [ ] Instalar en cada equipo y comprobar la conexión
-- [ ] Practicar con los scripts de solo consulta
-- [ ] Hacer una simulación y una ejecución real pequeña de cada proceso habitual
-- [ ] Acordar a quién acudir cuando algo falle y quién hará los cambios al código
-
-### Qué se probó el 23 de diciembre de 2026
-
-Las pruebas se hicieron sin escribir en Canvas. **La ejecución real de los scripts que modifican no se probó.**
-
-- **Consulta completa con datos reales:** exportar usuarios, notas, auditoría, informe de actividades, enlaces, profesores, inventario de aulas y estado de subgrupos.
-- **Simulación completa:** creación de cursos, creación desde plantilla, duplicación, matrícula en lote y fechas de actividades.
-- **Carga de contenidos:** recorrido completo con un ZIP de ejemplo y un Canvas simulado. Falta probarla con un ZIP real en un curso de ensayo.
-- **Solo arranque y menús:** los demás, incluidos historial, ampliaciones, foros, matrícula por NRC y migración de contenidos.
-- **Pruebas automáticas:** pasan todas, también en una instalación limpia con Python 3.13 y 3.14.
+- Tareas de cada periodo y pendientes de la entrega: [entrega](entrega.md).
+- Corregir un programa y volver a crear su `.exe`:
+  [ejecutables](automatizacion/ejecutables.md).
+- Detalle técnico de cada programa:
+  [catálogo](automatizacion/catalogo-scripts.md).

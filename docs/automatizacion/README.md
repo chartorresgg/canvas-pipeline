@@ -7,6 +7,8 @@ fechas en producción, y por eso tienen el estándar más estricto (ver abajo).
 | Documento | Para qué |
 |---|---|
 | [catalogo-scripts.md](catalogo-scripts.md) | Qué hace cada script, qué necesita y qué produce |
+| [ejecutables.md](ejecutables.md) | Crear los `.exe` de 11 scripts y repartirlos |
+| [../guia-usuario.md](../guia-usuario.md) | Usarlos sin ser programador |
 | [../getting-started.md](../getting-started.md) | Preparar el entorno para ejecutarlos |
 | [../arquitectura/canvas-toolkit.md](../arquitectura/canvas-toolkit.md) | La librería que todos usan |
 
