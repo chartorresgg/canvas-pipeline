@@ -2,24 +2,23 @@
 
 Referencia de todos los scripts operativos del proyecto, organizados por dominio. Para cada script se indica su propósito, archivo de entrada, salida generada y si ya usa `canvas_toolkit`.
 
-**Leyenda:**
-- `canvas_toolkit` — usa la librería central del proyecto
-- `legacy` — usa `utils/` o llamadas directas a `requests`; pendiente de migración
+Los marcados `canvas_toolkit` usan la librería central del proyecto.
 
 ---
 
 ## 02 — Gestión de Cursos
 
-### `scripts/02_courses/duplicacion/duplicate_courses.py`
+### `scripts/02_courses/duplicacion/duplicate_courses.py` `canvas_toolkit`
 
-Duplica múltiples cursos en Canvas de forma concurrente (hasta 10 simultáneos) usando migraciones de contenido.
+Duplica cursos de forma concurrente (hasta 10 a la vez): crea el curso nuevo, le copia el contenido del original y lo **publica**. Arranca preguntando simulación (dry-run) o ejecución real.
 
 | | |
 |---|---|
-| **Entrada** | Excel con IDs de cursos a duplicar (`cursos.xlsx` en la misma carpeta) |
-| **Salida** | Cursos duplicados en la cuenta destino; log de estado por migración |
-| **Variables de entorno** | `ACCESS_TOKEN`, `TARGET_ACCOUNT_ID` (default: `311`) |
-| **Configurable en el script** | `MAX_CONCURRENT_COURSES` (default: 10), `MAX_MIGRATION_TIME` (default: 600s) |
+| **Entrada** | `cursos.xlsx` en la misma carpeta, con las columnas `course_id` y `course_name` |
+| **Simulación** | Comprueba que cada curso original exista y muestra qué se crearía. No escribe en Canvas |
+| **Salida** | `data/duplicacion/cursos_duplicados_<fecha>.xlsx`, con una fila por curso (sufijo `_simulado` en simulación) |
+| **Variables de entorno** | `TARGET_ACCOUNT_ID`, la cuenta destino (por defecto `311`) |
+| **Cuidado** | Si la copia tarda más de 10 minutos, publica el curso sin esperar a que termine: hay que revisarlo en Canvas |
 
 ---
 
@@ -44,7 +43,7 @@ Auditoría de cursos por período, **solo lectura**, con dos niveles de informe:
 |---|---|
 | **Entrada** | Uno o más `canvas_term_id` (interactivo); opción de filtrar por IDs de curso |
 | **Salida** | Excel multi-hoja en `data/02_courses/00_auditoria/` (con timestamp) |
-| **Nota v3** | La aplicación masiva de fechas que tenía este script se retiró; esa función vive en `fechas_actividades_periodos.py` |
+| **Nota v3** | La aplicación masiva de fechas que tenía este script se retiró; esa función vive en `01_fechas_actividades.py` |
 
 ---
 
@@ -72,6 +71,7 @@ Crea cursos en Canvas copiando el contenido de un curso plantilla/blueprint. Con
 | **Entrada** | `scripts/02_courses/04_plantilla/cursos_plantilla.xlsx` |
 | **Columna requerida** | `NOMBRE_CURSO` |
 | **Columnas opcionales** | `ID_SIS`, `ACCOUNT_ID`, `TERM_ID`, `SOURCE_COURSE_ID` |
+| **Simulación** | Comprueba la cuenta, el curso plantilla y que el `ID_SIS` esté libre y no se repita en el archivo. No escribe en Canvas |
 | **Valores por defecto** | Se ingresan interactivamente al iniciar (account_id, source_course_id, term_id) |
 | **Salida** | Cursos creados en Canvas + Excel de resultados en `data/02_courses/plantilla/` |
 | **Nota** | La migración de contenido se inicia pero no se monitorea (async) |
@@ -98,7 +98,7 @@ Matricula o desmatricula usuarios en masa en Canvas a partir de un Excel. Soport
 | | |
 |---|---|
 | **Entrada** | `scripts/03_users/01_enrollments/matriculaciones.xlsx` |
-| **Columnas requeridas** | `Matriculación` (activo/inactivo), `role`, `id_user`, `url_course` |
+| **Columnas requeridas** | `Matriculación` (`1` matricula, `0` retira), `role` (ID del rol: 3 estudiante, 4 docente, 7 observador), `id_user` (ID de Canvas) y `url_course` (**solo el número del curso**, no la dirección completa) |
 | **Salida** | Excel de reporte en `data/01_enrollments/` con estado de cada operación |
 
 ---
@@ -124,9 +124,9 @@ Matricula docentes en sus cursos resolviendo automáticamente los identificadore
 
 | | |
 |---|---|
-| **Entrada** | Excel `Matriculación de docentes en Canvas.xlsx` (ruta configurable) |
-| **Columnas requeridas** | `PIDM`, `PERIODO`, `PARTE_PERIODO`, `NRC`, `ROL` |
-| **Fuente auxiliar** | `terms_power_bi.csv` para mapear período → canvas_term_id |
+| **Entrada** | `data_docentes.xlsx`, hoja `Docentes`, junto al script (o en la carpeta de `DOCENTES_SOURCE_DIR`) |
+| **Columnas requeridas** | `Matricular` (`1` o `0`), `PERIODO`, `PARTE PERIODO`, `NRC`, `PIDM` |
+| **Fuente auxiliar** | `terms.csv`, en la misma carpeta, para mapear período → `canvas_term_id` |
 | **Salida** | Reporte de matriculaciones con estado por docente |
 | **Nota** | El Excel de origen nunca se modifica (es compartido y editado manualmente) |
 
@@ -196,10 +196,10 @@ Amplía las fechas de entrega de actividades y gestiona intentos por estudiante 
 
 | | |
 |---|---|
-| **Entrada (opción 5 — lote)** | `scripts/04_activities/assignments/estudiantes_tardios.csv` con columnas `PIDM` y `curso_id` |
-| **Entrada (opciones 1–4)** | Interactiva: IDs de curso/período o, en la opción 4, PIDM o cédula del estudiante |
+| **Entrada (opción 5 — tardíos)** | `estudiantes_tardíos.xlsx` con ID SIS del curso, PIDM y período, o un CSV corto |
+| **Entrada (opciones 1–4)** | Interactiva: IDs de curso/período o, en la opción 4, PIDM, cédula o ID Banner del estudiante |
 | **Entrada (opción 6 — base de solicitudes)** | `Ampliación de Fechas.xlsx` en OneDrive (`AMPLIACIONES_FILE` para otra ruta) |
-| **Entrada (opción 4 — cédula)** | `Ambientes de Aprendizaje BI/Banner Data/Matriculados_con_Materias.xlsx` en OneDrive (`MATRICULADOS_FILE` para otra ruta): traduce `NUMERO_DOCUMENTO` → `PIDM` filtrando por `AÑO` (actual y anterior) |
+| **Entrada (opción 4 — cédula o ID Banner)** | `Ambientes de Aprendizaje BI/Banner Data/Matriculados_con_Materias.xlsx` en OneDrive (`MATRICULADOS_FILE` para otra ruta): traduce la cédula o el ID Banner a `PIDM` filtrando por `AÑO` (actual y anterior) |
 | **Salida** | Overrides aplicados en Canvas; Excel de informe de sesión |
 
 ---
@@ -240,8 +240,6 @@ Auditoría de actividades de Canvas LMS para uno o varios períodos. Consolida l
 | **Entrada** | Uno o más `canvas_term_id` (ingresados interactivamente) |
 | **Informe 1 — Ponderaciones** | Total actividades y `points_possible` por curso; Top-10; cursos sin actividades |
 | **Informe 2 — Fechas** | `unlock_at / due_at / lock_at` por actividad; hoja "Próximas 30 días"; hoja "Sin fechas" |
-| **Informe 3 — Multi-período** | Comparativa consolidada entre todos los períodos cargados |
-| **Informe 4 — Bancos** | Bancos de preguntas por curso: cantidad, preguntas totales, promedio por banco, Top-20, cursos sin bancos (absorbe las métricas de `auditoria_bancos.py`) |
 | **Salida** | Excel en `data/04_activities/informes/` |
 
 ---
@@ -256,6 +254,8 @@ Auditoría de actividades de Canvas LMS para uno o varios períodos. Consolida l
 |---|---|
 | **Entrada** | Nombre del ZIP en la carpeta `AULAS_MASTER_ZIP_DIR` (variable de entorno; default: `~/Documents` del usuario actual) + selección interactiva de plantilla |
 | **Recursos** | `templates_aulasmaster.xlsx`, `GM_ESC562.xlsx`, `course_front.html` (versionados en la misma carpeta) |
+| **Antes de cada módulo** | Reemplazar en `GM_ESC562.xlsx`, hoja `Cargar`, los textos y las URL de video. El archivo versionado trae los de un módulo real, y el script los publica tal cual en el curso |
+| **Cuidado** | No tiene simulación: probar primero sobre un curso de ensayo |
 | **Salida** | Contenido cargado y páginas actualizadas en Canvas |
 | **Nota** | El pipeline modular anterior (`run_upload.py`, `upload_aulamaster_refactored.py`, `managers/`, `models/`, `config/`, `local_utils/`) se eliminó en la v3: dependía de `utils.api_client` (borrado con `legacy/`) y duplicaba este script |
 
@@ -285,15 +285,27 @@ Censo, control de calidad y administracion de las Aulas Máster (cursos semilla 
 | **Entrada** | Ninguna para las Aulas Máster: los periodos son constantes del script (`105`, `106`), configurables con `AULAS_MASTER_TERM_IDS`. Para los cursos de periodo, el INGRESO o el ID de término, vía `data/00_terms/terms_power_bi.csv` |
 | **Origen de los cursos** | `Aulas Máster` (105/106, se actúa sobre las activas) o `Periodos académicos` (se actúa sobre todos los cursos del término, con filtro opcional por clasificación). El movimiento de aulas solo existe en el primero |
 | **Salvaguardas fuera de las semillas** | El aviso de estudiantes matriculados sale en los dos sentidos (publicar destapa el curso; despublicar lo rechaza Canvas si hay entregas) y la ejecución real sobre cursos con estudiantes pide una segunda confirmación |
-| **Salida** | `data/03_aulas_master/`: `inventario_aulas_master_<ts>.xlsx`, `aulas_master_activas_<ts>.xlsx` y `simuladores_plexin_<ts>.xlsx` |
+| **Salida** | `data/03_aulas_master/`: `inventario_aulas_master_<ts>.xlsx`, `aulas_master_activas_<ts>.xlsx` y `simuladores_plexin_peibox_<ts>.xlsx` |
 | **Clasificación** | Aula máster activa (ID SIS `<CÓDIGO>-000000`, p. ej. `TIC-52650-000000`) · Termina en -000000 con código irregular · Curso con NRC · Sin ID SIS · ID SIS con otro formato |
 | **Reglas que verifica** | Un código, una sola aula (hoja `Codigos_Duplicados`) · el nivel del código concuerda con su periodo — 4=Pregrado→105, 5=Posgrado→106 (hoja `Periodo_Equivocado`) |
 | **E-Books** | Cuenta los enlaces a `ebooks.poligran.edu.co` incrustados en el HTML de las paginas `Inicio` y `Material de trabajo`, que es donde va el boton. Solo baja el cuerpo de esas dos (~3 llamadas por aula). Tres alcances: solo esas dos; esas dos y un barrido completo de las aulas donde no exista ninguna (recomendado); o todas las paginas de todas las aulas. El alcance de cada aula queda en su columna |
 | **Herramientas del profesor** | `Validacion de modulo` es una ACTIVIDAD con `submission_types=[external_tool]` que apunta a `academico.poligran.edu.co/encuesta/lticanvas`; su "bloque" es el grupo de tareas. Se identifica por la URL y NO por el nombre, que es lo que puede estar mal. Informe + renombrar la LTI, renombrar su grupo, publicar/despublicar, crearla donde falte y crearla en cursos por ID (cualquier curso, con la URL que se indique) |
 | **Escribe en Canvas** | Solo en `Configuracion del aula > Configuraciones del curso`: publicar/despublicar (`course[event]=offer`/`claim`), SpeedGrader filtrado por grupo (`filter_speed_grader_by_student_group`, el mismo campo que `01_forums.py`) y anuncios recientes en la portada (`show_announcements_on_home_page` + `home_page_announcement_limit`). Todas simulan por defecto, piden confirmacion con el numero de aulas delante, solo escriben donde el valor difiere, y anotan por aula el rechazo de Canvas. Todo lo demas es solo lectura |
-| **Simuladores** | Busca la LTI **PLEXIN** (`apiplexin.poligran.edu.co`) en la herramienta instalada, los ítems de módulo, las actividades con entrega por LTI y la navegación del curso. El barrido del HTML de las páginas es **opcional** y se pregunta: cuesta una llamada por página |
+| **Simuladores** | Busca las LTI **PLEXIN** (`apiplexin.poligran.edu.co`) y **PEIBOX** (`peibox.poligran.edu.co`, ítem «Paibox lti prod») en la herramienta instalada, los ítems de módulo, las actividades con entrega por LTI y la navegación del curso. Por simulador dice si lo tiene, si está **publicado** (chulo verde del ítem, actividad o página) y si el estudiante lo ve; hojas `Con_PLEXIN` y `Con_PEIBOX`. Anota además profesor, correo y estudiantes activos de cada curso (`canvas_toolkit.docencia`, dos llamadas más por curso). El barrido del HTML de las páginas es **opcional** y se pregunta: cuesta una llamada por página |
 | **Paralelismo** | `CANVAS_HILOS` (por defecto 6), compartida con `03_informe_actividades.py` |
 | **Nota** | «Activa» lo define el ID SIS, no el `workflow_state`; y «tener el simulador» no es «que el estudiante lo vea» (ítem despublicado, pestaña oculta). Cada cosa va en su columna, y lo que no se pudo revisar sale en `revision_incompleta` para que un «No» por permisos no se lea como ausencia |
+
+---
+
+### `scripts/02_courses/03_aulas_master/agregar_profesores_estudiantes.py` `canvas_toolkit`
+
+Completa cualquier Excel de cursos con **profesor**, **correo del profesor** y **estudiantes activos**. Pensado para los informes consolidados a mano (p. ej. el censo de simuladores), pero sirve para cualquier hoja con una columna de curso. Solo lectura en Canvas.
+
+| | |
+|---|---|
+| **Entrada** | Ruta del `.xlsx` (argumento o se pregunta). En cada hoja busca la columna del curso: `curso_id`, `course_id`, `ID CURSO`, `URL CURSO` o `url`, con el ID suelto o la URL del curso |
+| **Salida** | Copia `<nombre>_con_profesores.xlsx` al lado del original, que no se toca. Columnas `PROFESOR`, `CORREO PROFESOR`, `ESTUDIANTES ACTIVOS` tras `NOMBRE CURSO`; `ERROR CONSULTA` solo si algún curso falló |
+| **Criterio** | Profesores: matrículas `TeacherEnrollment` activas o invitadas, varios separados por « \| ». Estudiantes: matrículas `StudentEnrollment` **activas**, contadas por persona (el `total_students` de Canvas suma invitados) |
 
 ---
 
@@ -307,20 +319,6 @@ Audita y configura los foros de los cursos de las asignaturas del catálogo: ver
 | **Operador** | Las ediciones de rúbrica usan una matrícula temporal con el rol Operador; la opción 9 limpia las pendientes |
 | **Salida** | Excel en `data/04_activities/discussions/` con una fila por foro y columnas booleanas |
 | **Configurable en el script** | `IMAGE_URL_TO_CHECK` — URL de la imagen institucional a verificar |
-
----
-
-## 06 — Bancos de Preguntas
-
-### `scripts/04_activities/quizzes_question_banks/01_questions.py` `canvas_toolkit`
-
-Procesa archivos Word (`.docx`) con preguntas estructuradas y las sube automáticamente a Canvas como bancos de preguntas.
-
-| | |
-|---|---|
-| **Entrada** | Archivo `.docx` con preguntas en formato estructurado |
-| **Salida** | Banco de preguntas creado directamente en Canvas |
-| **Configurable en el script** | ID del curso destino, ruta del archivo Word |
 
 ---
 
@@ -395,49 +393,3 @@ Copia la hoja "Estructura" de un Excel plantilla a múltiples archivos de planes
 | **Salida** | Archivos Excel actualizados, con respaldo `<nombre>_backup_<fecha>.xlsx` de cada uno |
 | **Variables de entorno** | `PLANES_ESTUDIO_DIR` (opcional; por defecto se resuelve en OneDrive, probando la carpeta con y sin sufijo `(1)`) |
 | **Nota** | Pide confirmación antes de sobrescribir y respalda cada archivo |
-
----
-
-
-## legacy/ — Scripts anteriores
-
-`scripts/legacy/` contiene todos los scripts de la arquitectura anterior, pendientes de migración o conservados como referencia.
-
-| Subcarpeta | Contenido |
-|---|---|
-| `clear_activities_dates/` | Limpieza de fechas de actividades (era `03_`) |
-| `activities_dates/` | Actualización de fechas absolutas (era `04_`) |
-| `notas/` | Consulta de notas y calificaciones (era `08_`) |
-| `supletorios/` | Gestión de cursos supletorios (era `11_`) |
-| `courses/` | Versión anterior de creación de cursos |
-| `controllers/` | Capa de negocio de la arquitectura MVC original |
-| `models/` | Modelos de datos de la arquitectura MVC original |
-| `utils/` | Cliente API y helpers de la arquitectura MVC original |
-| `examples/` | Ejemplo de uso de la arquitectura MVC (obsoleto) |
-| `others/` | Scripts experimentales y de talleres |
-
----
-
-## Estado de migración a canvas_toolkit
-
-| Carpeta | Estado |
-|---|---|
-| `04_activities/discussions` | ✅ Migrado |
-| `02_courses/01_pregrado_presencial` | ✅ Migrado |
-| `03_users/00_history_user` | ✅ Migrado |
-| `03_users/01_enrollments` | ✅ Migrado |
-| `04_activities/01_periodos` | ✅ Migrado |
-| `04_activities/quizzes_question_banks` (01_questions.py) | ✅ Migrado |
-| `02_courses/00_auditoria` | ✅ Migrado |
-| `02_courses/02_configuraciones` | ✅ Migrado |
-| `02_courses/05_content_links` | ✅ Migrado |
-| `04_activities/00_ampliación` | ✅ Migrado |
-| `02_courses/03_aulas_master` | ✅ Migrado (v3; pipeline modular eliminado) |
-| `local/planes_de_estudio` | Sin API (local) |
-| `02_courses/04_plantilla` | ✅ Migrado |
-| `03_users/03_course_users` | ✅ Migrado |
-| `02_courses/duplicacion` | ✅ Migrado |
-| `03_users/02_profile` | ✅ Migrado |
-| `04_activities/assignments` (01_informe_actividades.py) | ✅ Migrado |
-| `legacy/activities_dates/` | ✅ Migrado / Eliminado |
-| `legacy/` | Pendiente de migración o eliminación |

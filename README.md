@@ -29,7 +29,8 @@ Entender esta división explica casi todas las decisiones del repo:
 es la fuente cuando se escribe, cuando se verifica lo escrito, o cuando la
 respuesta tiene que reflejar el estado de este minuto.
 
-Todo script que modifica producción tiene `--dry-run`, y es innegociable.
+Todo script que modifica producción tiene simulación (dry-run), y es innegociable. La
+única excepción pendiente es `script_cargue_contenidos.py`.
 
 ---
 
@@ -86,10 +87,10 @@ canvas-pipeline/
 ├── scripts/                 # Scripts operativos, por dominio Canvas
 │   ├── 02_courses/          # Auditoría, creación, configuración, aulas máster, enlaces
 │   ├── 03_users/            # Historial, matriculación, perfiles, subgrupos
-│   ├── 04_activities/       # Actividades, foros, bancos de preguntas
+│   ├── 04_activities/       # Actividades y foros
 │   ├── 06_notas/            # Notas y calificaciones
 │   └── local/               # Utilidades sin API (planes de estudio)
-├── tests/                   # 23 módulos de pruebas (unittest + mocks), también de la documentación
+├── tests/                   # 24 módulos de pruebas (unittest + mocks), también de la documentación
 ├── docs/                    # Documentación técnica y de decisiones
 ├── data/                    # Salida de reportes (gitignored)
 └── logs/                    # Logs de ejecución (gitignored)
@@ -131,7 +132,7 @@ save_excel(resultados, get_output_dir(__file__) / "reporte.xlsx")
 
 ## Stack
 
-Python 3.10+ · Canvas REST API + Reports API · DuckDB · pandas · Power BI
+Python 3.10–3.14 · Canvas REST API + Reports API · DuckDB · pandas · Power BI
 
 | Capa              | Herramienta                                | Estado     |
 | ----------------- | ------------------------------------------ | ---------- |
