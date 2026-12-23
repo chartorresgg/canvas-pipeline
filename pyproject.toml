@@ -6,10 +6,13 @@ build-backend = "setuptools.build_meta"
 name = "canvas-toolkit"
 version = "3.0.0"
 description = "Librería central de automatización Canvas LMS — Politécnico Grancolombiano"
-requires-python = ">=3.10"
+# Tope: pandas 2.x no trae instalador para Python 3.15 y ahí hay que compilarlo.
+requires-python = ">=3.10,<3.15"
 dependencies = [
-    "pandas",
-    "requests",
+    # pandas 3 trae cambios incompatibles: se fija la serie 2.x, igual que
+    # requirements.txt.
+    "pandas>=2.3,<3",
+    "requests~=2.32.4",
     "openpyxl",
     "python-dotenv",
     # Faltaban: el toolkit las importa, así que una instalación limpia fallaba
@@ -18,7 +21,12 @@ dependencies = [
     "colorama",
     "tqdm",
     "duckdb",
+    # La usa contenido_pages.py; sin ella aquí, `uv sync` la desinstalaba.
+    "beautifulsoup4~=4.12.3",
 ]
+
+[dependency-groups]
+dev = ["pytest"]
 
 [tool.setuptools.packages.find]
 # find en vez de una lista explícita: con `packages = ["canvas_toolkit"]`,
