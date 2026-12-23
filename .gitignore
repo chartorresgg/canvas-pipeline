@@ -110,3 +110,6 @@ dist/
 # llevan datos personales.
 !scripts/02_courses/03_aulas_master/templates_aulasmaster.xlsx
 !scripts/02_courses/03_aulas_master/GM_ESC562.xlsx
+# Plantillas de Excel vacías: solo encabezados e instrucciones. Una prueba
+# verifica que sigan sin datos (tests/test_plantillas.py).
+!plantillas/*.xlsx
