@@ -46,6 +46,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from canvas_toolkit.io_utils import find_project_root
 from canvas_toolkit import config, CanvasClient
 from canvas_toolkit.io_utils import generate_timestamp
 from canvas_toolkit.terms import PeriodoSeleccionado, cargar_terms
@@ -63,7 +64,7 @@ init(autoreset=True)
 
 IMAGE_URL_TO_CHECK = "https://moodin.mipoli.co/imgmooact/forocolaborativo.jpg"
 
-RAIZ = Path(__file__).resolve().parents[3]
+RAIZ = find_project_root(__file__)
 OUTPUT_DIR = RAIZ / "data" / "04_activities" / "discussions"
 CATALOGO = RAIZ / "data" / "00_asignaturas" / "asignaturas_subgrupos.xlsx"
 CATALOGO_CSV = RAIZ / "data" / "00_asignaturas" / "asignaturas_foros.csv"

@@ -16,6 +16,8 @@ load_dotenv(_PROJECT_ROOT / ".env")
 # ejecutable, sin pisar variables ya cargadas arriba.
 if getattr(sys, "frozen", False):
     load_dotenv(Path(sys.executable).resolve().parent / ".env")
+    # Un solo .env para todos los ejecutables, en la carpeta que los contiene.
+    load_dotenv(Path(sys.executable).resolve().parent.parent / ".env")
 
 
 class Config:

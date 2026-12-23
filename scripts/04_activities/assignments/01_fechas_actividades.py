@@ -72,6 +72,7 @@ from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from canvas_toolkit.io_utils import carpeta_script, find_project_root
 from canvas_toolkit import config, CanvasClient, CanvasAPIError
 from canvas_toolkit.io_utils import generate_timestamp, save_csv
 from canvas_toolkit.terms import Periodo, cargar_terms
@@ -98,7 +99,7 @@ def titulo(texto: str) -> None:
 # carpeta con la variable de entorno FECHAS_SOURCE_DIR (mismo patrón que
 # DOCENTES_SOURCE_DIR en 01_enrollment_docentes.py). El CSV de periodos ya no
 # se resuelve aquí: lo ubica canvas_toolkit.terms (data/00_terms/).
-SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = carpeta_script(__file__)
 FECHAS_SOURCE_DIR = Path(os.getenv("FECHAS_SOURCE_DIR", str(SCRIPT_DIR)))
 
 PLANTILLA_FILE = FECHAS_SOURCE_DIR / "Calendario de actividades - Oferta Académica Virtual.xlsx"
@@ -515,7 +516,7 @@ def calcular_fechas_actividades(periodo: Periodo, plantilla_file: Path = PLANTIL
     return pd.DataFrame(filas)
 
 
-OUTPUT_DIR = Path(__file__).resolve().parents[3] / "data" / "04_activities" / "assignments"
+OUTPUT_DIR = find_project_root(__file__) / "data" / "04_activities" / "assignments"
 
 
 # ── Registro de cursos procesados ────────────────────────────────────────

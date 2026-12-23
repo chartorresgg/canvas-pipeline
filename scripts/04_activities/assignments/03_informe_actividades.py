@@ -72,6 +72,7 @@ from colorama import Fore, Style, init
 from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from canvas_toolkit.io_utils import find_project_root
 from canvas_toolkit import CanvasClient, CanvasAPIError, config
 from canvas_toolkit.io_utils import generate_timestamp
 from canvas_toolkit.terms import PeriodoSeleccionado, cargar_terms
@@ -84,7 +85,7 @@ init(autoreset=True)
 
 ACCOUNT_ID = config.CANVAS_ACCOUNT_ID
 BAR = "─" * 60
-OUTPUT_DIR = Path(__file__).resolve().parents[3] / "data" / "04_activities" / "informes"
+OUTPUT_DIR = find_project_root(__file__) / "data" / "04_activities" / "informes"
 
 SIN_FECHA = "No definida"
 ZONA_HORARIA = "America/Bogota (UTC-5)"

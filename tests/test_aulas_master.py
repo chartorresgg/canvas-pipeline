@@ -8,7 +8,9 @@ import importlib.util
 import os
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("ACCESS_TOKEN", "token-de-prueba")
 
@@ -82,6 +84,52 @@ class TestCorregirEstructura(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(FileNotFoundError):
                 aulas.corregir_estructura_contenido(tmp)
+
+
+class TestSimulacion(unittest.TestCase):
+    """main() completo con un ZIP de ejemplo y un Canvas que rechaza escrituras."""
+
+    def _correr(self, respuestas):
+        real = mock.Mock()
+        real.request.side_effect = AssertionError("la simulación escribió en Canvas")
+        real.paginate.side_effect = lambda endpoint, **k: iter(
+            [{"id": 7, "name": "Unidad 1 - Actividad formativa", "description": None}]
+            if endpoint.endswith("/assignments") else [])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            with zipfile.ZipFile(tmp / "aula.zip", "w") as z:
+                for nombre in ("Presentacion/index.html", "Cierre/index.html",
+                               "Material Fundamental/U1 Actividad formativa.pdf",
+                               "Material Fundamental/MF_U1/story.html"):
+                    z.writestr("1. Archivos/" + nombre, "x")
+            guardado = []
+            with mock.patch.object(aulas, "ZIP_DIR", tmp), \
+                    mock.patch.object(aulas, "CanvasClient", return_value=real), \
+                    mock.patch.object(aulas.config, "validate", return_value=True), \
+                    mock.patch.object(aulas.requests, "post",
+                                      side_effect=AssertionError("subió un archivo")), \
+                    mock.patch.object(aulas, "guardar_reporte_simulacion",
+                                      side_effect=guardado.extend), \
+                    mock.patch("builtins.input", side_effect=respuestas), \
+                    mock.patch("builtins.print"):
+                aulas.main()
+            self.assertFalse((tmp / "aula_temp").exists())
+        leidos = [c.args[0] for c in real.paginate.call_args_list]
+        return [(f["Acción"], f["Destino"]) for f in guardado], leidos
+
+    def test_curso_nuevo_lee_la_plantilla_y_no_escribe(self):
+        cambios, leidos = self._correr(["1", "aula", "1", "1", "1", "1", "CURSO DE PRUEBA"])
+        self.assertEqual(cambios[0], ("Crear curso", "CURSO DE PRUEBA"))
+        self.assertEqual(sum(a == "Subir archivo" for a, _ in cambios), 4)
+        self.assertIn(("Actualizar página", "front-del-curso"), cambios)
+        self.assertIn(("Actualizar actividad", "7"), cambios)
+        self.assertIn("courses/69243/assignments", leidos)
+
+    def test_curso_existente_no_escribe(self):
+        cambios, leidos = self._correr(["1", "aula", "2", "555"])
+        self.assertNotIn("Crear curso", [a for a, _ in cambios])
+        self.assertIn(("Actualizar página", "inicio-presentacion"), cambios)
+        self.assertIn("courses/555/assignments", leidos)
 
 
 class TestConfiguracion(unittest.TestCase):

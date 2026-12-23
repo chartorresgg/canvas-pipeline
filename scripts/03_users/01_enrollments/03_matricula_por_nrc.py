@@ -59,6 +59,7 @@ from colorama import Fore, Style, init
 # parents[3] = raíz del proyecto (scripts/03_users/01_enrollments está a 3 niveles).
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from canvas_toolkit.io_utils import carpeta_script
 from canvas_toolkit import CanvasAPIError, CanvasClient, config
 from canvas_toolkit.asignaturas import nrc_de
 from canvas_toolkit.cli import (
@@ -80,7 +81,7 @@ init(autoreset=True)
 
 # ==================== CONFIGURACIÓN ====================
 
-ARCHIVO_MASIVO = Path(__file__).resolve().parent / "matriculas_nrc.xlsx"
+ARCHIVO_MASIVO = carpeta_script(__file__) / "matriculas_nrc.xlsx"
 
 # Cuanto se mira hacia adelante al marcar un periodo como vigente: un curso
 # del bloque que empieza en tres semanas ya existe en Canvas y ya recibe

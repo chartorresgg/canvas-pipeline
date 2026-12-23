@@ -3,6 +3,7 @@ validación de DataFrames."""
 
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,7 +15,7 @@ import pandas as pd  # noqa: E402
 
 from canvas_toolkit import io_utils  # noqa: E402
 from canvas_toolkit.io_utils import (  # noqa: E402
-    find_project_root, get_output_dir, validate_columns,
+    carpeta_script, find_project_root, get_output_dir, validate_columns,
     clean_dataframe, generate_timestamp,
 )
 
@@ -48,6 +49,23 @@ class TestGetOutputDir(unittest.TestCase):
             out = get_output_dir(script)
             self.assertEqual(out, raiz / "data" / "01_enrollments")
             self.assertTrue(out.is_dir())
+
+
+class TestComoEjecutable(unittest.TestCase):
+    """En un .exe todo cuelga de su carpeta: __file__ es temporal y se borra."""
+
+    def test_insumos_e_informes_van_junto_al_exe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            carpeta = Path(tmp).resolve() / "notas"
+            carpeta.mkdir()
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                    mock.patch.object(sys, "executable", str(carpeta / "notas.exe")):
+                self.assertEqual(carpeta_script("X:/temporal/a.py"), carpeta)
+                self.assertEqual(find_project_root("X:/temporal/a.py"), carpeta)
+                self.assertEqual(get_output_dir("X:/temporal/a.py"), carpeta / "data")
+
+    def test_desde_el_codigo_usa_la_carpeta_del_script(self):
+        self.assertEqual(carpeta_script(__file__), Path(__file__).resolve().parent)
 
 
 class TestDataFrames(unittest.TestCase):

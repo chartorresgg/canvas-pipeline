@@ -175,6 +175,7 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from canvas_toolkit.io_utils import find_project_root
 from canvas_toolkit import CanvasClient, CanvasAPIError, config
 from canvas_toolkit.io_utils import generate_timestamp
 from canvas_toolkit.terms import PeriodoSeleccionado, cargar_terms
@@ -193,7 +194,7 @@ from canvas_toolkit.operador import (
 init(autoreset=True)
 
 BAR = "─" * 62
-RAIZ = Path(__file__).resolve().parents[3]
+RAIZ = find_project_root(__file__)
 OUTPUT_DIR = RAIZ / "data" / "03_users" / "subgrupos"
 CATALOGO = RAIZ / "data" / "00_asignaturas" / "asignaturas_subgrupos.xlsx"
 CATALOGO_CSV = RAIZ / "data" / "00_asignaturas" / "asignaturas_subgrupos.csv"

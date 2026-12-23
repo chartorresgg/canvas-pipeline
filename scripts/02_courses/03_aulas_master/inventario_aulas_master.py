@@ -367,6 +367,7 @@ from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from canvas_toolkit.io_utils import carpeta_script
 from canvas_toolkit import CanvasAPIError, CanvasClient, config
 from canvas_toolkit.asignaturas import PATRON_SIS_CURSO
 from canvas_toolkit.docencia import consultar_docencia
@@ -5822,7 +5823,7 @@ COLUMNAS_DUPLICAR = [
 
 
 def ruta_duplicar() -> Path:
-    return Path(__file__).resolve().parent / ARCHIVO_DUPLICAR
+    return carpeta_script(__file__) / ARCHIVO_DUPLICAR
 
 
 @dataclass

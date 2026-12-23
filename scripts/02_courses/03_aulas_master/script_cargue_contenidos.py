@@ -10,6 +10,12 @@ Insumos:
   por defecto, la carpeta Documentos del usuario actual.
 - Recursos del proceso (versionados junto a este script):
   templates_aulasmaster.xlsx, GM_ESC562.xlsx, course_front.html.
+  La hoja "Cargar" de GM_ESC562.xlsx se llena para CADA módulo.
+
+Arranca preguntando simulación (dry-run) o ejecución real. La simulación
+recorre todo el proceso leyendo de Canvas (la plantilla elegida o el curso
+existente) sin escribir, y deja en data/03_aulas_master/ un Excel con cada
+cambio que haría.
 
 NO CONFUNDIR con contents_migration.py, en esta misma carpeta: aquel copia un
 aula máster que YA existe en Canvas hacia sus NRC hijos, sin ZIP de por medio.
@@ -30,6 +36,10 @@ import requests
 from colorama import Fore, init
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from canvas_toolkit.cli import preguntar_modo
+from canvas_toolkit.io_utils import (
+    carpeta_script, generate_timestamp, get_output_dir, save_excel,
+)
 from canvas_toolkit import CanvasClient, CanvasAPIError, config
 
 init(autoreset=True)
@@ -40,8 +50,84 @@ ACCOUNT_ID = int(config.CANVAS_ACCOUNT_ID)
 # para no depender de la máquina/usuario (antes: C:\Users\ceguzman\Documents).
 ZIP_DIR = Path(os.getenv("AULAS_MASTER_ZIP_DIR", str(Path.home() / "Documents")))
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPT_DIR = str(carpeta_script(__file__))
 plantilla_excel_path = os.path.join(SCRIPT_DIR, 'templates_aulasmaster.xlsx')
+
+# ID que hace de curso nuevo en una simulación: no existe en Canvas.
+CURSO_SIMULADO = 0
+
+
+class _RespuestaSimulada:
+    status_code = 200
+    ok = True
+    text = ""
+
+    def __init__(self, datos):
+        self._datos = datos
+
+    def json(self):
+        return self._datos
+
+
+class ClienteSimulado:
+    """Lee de Canvas y anota las escrituras en vez de hacerlas.
+
+    El curso nuevo no existe en una simulación, así que sus lecturas se
+    responden con la plantilla de la que se copiaría: es lo que tendría."""
+
+    def __init__(self, real):
+        self._real = real
+        self._origen = None
+        self._archivos = []
+        self.escrituras = []
+
+    def _lectura(self, endpoint):
+        prefijo = f"courses/{CURSO_SIMULADO}/"
+        if endpoint.startswith(prefijo):
+            return f"courses/{self._origen}/{endpoint[len(prefijo):]}"
+        return endpoint
+
+    def anotar(self, accion, destino):
+        self.escrituras.append({"Acción": accion, "Destino": destino})
+
+    def request(self, method, endpoint, **kwargs):
+        if method.upper() == "GET":
+            if "/content_migrations/" in endpoint:
+                return _RespuestaSimulada({"workflow_state": "completed"})
+            return self._real.request(method, self._lectura(endpoint), **kwargs)
+
+        partes = endpoint.split("/")
+        recurso = partes[-1]
+        datos = kwargs.get("json") or kwargs.get("data") or {}
+        if partes[0] == "accounts":
+            nombre = datos.get("course[name]", "")
+            self.anotar("Crear curso", nombre)
+            return _RespuestaSimulada({"id": CURSO_SIMULADO, "name": nombre})
+        if recurso == "content_migrations":
+            self._origen = datos["settings"]["source_course_id"]
+            self.anotar("Copiar plantilla", f"curso {self._origen}")
+            return _RespuestaSimulada({"id": 0})
+        if recurso == "pages":
+            titulo = datos["wiki_page"]["title"]
+            self.anotar("Crear página", titulo)
+            return _RespuestaSimulada(
+                {"url": titulo.lower().replace(" - ", "-").replace(" ", "-")})
+        tipo = {"pages": "Actualizar página", "assignments": "Actualizar actividad",
+                "discussion_topics": "Actualizar foro"}.get(partes[-2], method)
+        self.anotar(tipo, recurso)
+        return _RespuestaSimulada({"id": recurso})
+
+    def paginate(self, endpoint, **kwargs):
+        yield from self._real.paginate(self._lectura(endpoint), **kwargs)
+        if endpoint.endswith("/files"):
+            yield from self._archivos
+
+    def subir(self, nombre, ruta_relativa):
+        archivo = {"id": len(self._archivos) + 1, "display_name": nombre}
+        self._archivos.append(archivo)
+        self.anotar("Subir archivo", ruta_relativa)
+        return archivo["id"]
+
 
 # Cliente compartido; se inicializa en main() (permite importar el módulo
 # sin token, p. ej. para pruebas de las funciones puras).
@@ -458,6 +544,9 @@ def subir_archivo(course_id, full_path, relative_path):
     # Sanitizar nombre de archivo
     safe_file_name = sanitize_filename(file_name)
     
+    if isinstance(client, ClienteSimulado):
+        return client.subir(safe_file_name, relative_path)
+
     params = {
         'name': safe_file_name,
         'parent_folder_path': f'/{parent_folder_path}' if parent_folder_path else '/',
@@ -1506,6 +1595,24 @@ def validar_recursos_del_proceso():
             f"Recursos faltantes en {SCRIPT_DIR}: {', '.join(faltantes)}")
 
 
+def mostrar_modulo_a_cargar():
+    """Enseña con qué texto se llenará el curso: si nadie cambió la hoja
+    "Cargar", son los textos y videos del módulo anterior."""
+    df = pd.read_excel(os.path.join(SCRIPT_DIR, 'GM_ESC562.xlsx'),
+                       sheet_name="Cargar", header=None)
+    textos = [str(v).strip() for v in df.to_numpy().ravel()
+              if pd.notna(v) and len(str(v).strip()) > 60]
+    print(Fore.YELLOW + "\n📖 La hoja 'Cargar' de GM_ESC562.xlsx tiene hoy este contenido:")
+    print(Fore.WHITE + f"   «{textos[0][:220]}…»" if textos else Fore.RED + "   (sin textos)")
+    print(Fore.YELLOW + "   Si no es el módulo que va a cargar, cierre y actualice el archivo.")
+
+
+def guardar_reporte_simulacion(escrituras):
+    ruta = get_output_dir(__file__) / f"cargue_contenidos_{generate_timestamp()}_simulado.xlsx"
+    save_excel(escrituras, ruta, sheet_name="Cambios")
+    return ruta
+
+
 def pedir_ruta_zip():
     """Pide el nombre del ZIP y lo resuelve contra ZIP_DIR."""
     print(Fore.WHITE + f"\n📁 Carpeta de ZIPs: {ZIP_DIR}")
@@ -1531,6 +1638,10 @@ def main():
     client = CanvasClient()
 
     validar_recursos_del_proceso()
+    mostrar_modulo_a_cargar()
+    simulacion = preguntar_modo()
+    if simulacion:
+        client = ClienteSimulado(client)
     zip_file_path, temp_extract_folder = pedir_ruta_zip()
 
     try:
@@ -1656,6 +1767,13 @@ def main():
             print(Fore.GREEN + f"✅ Carpeta temporal eliminada: {temp_extract_folder}")
         except Exception as e:
             print(Fore.YELLOW + f"⚠ No se pudo eliminar carpeta temporal: {e}")
+
+        if simulacion:
+            print(Fore.MAGENTA + "\n🧪 SIMULACIÓN: no se creó ni se modificó nada en Canvas.")
+            print(Fore.MAGENTA + "   Los ✅ de arriba son lo que se haría.")
+            print(Fore.MAGENTA + f"   Cambios previstos: {len(client.escrituras)}")
+            print(Fore.MAGENTA + f"   📄 Detalle: {guardar_reporte_simulacion(client.escrituras)}")
+            return
 
         # Resumen final
         print(Fore.GREEN + "\n" + "="*60)

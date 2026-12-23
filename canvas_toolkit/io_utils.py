@@ -1,6 +1,7 @@
 """Utilidades de lectura/escritura de Excel/CSV y manejo de archivos."""
 
 import shutil
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Union
@@ -52,10 +53,25 @@ def generate_timestamp() -> str:
     return datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
+def _carpeta_exe() -> Optional[Path]:
+    """Carpeta del .exe, o None si se ejecuta desde el código fuente.
+
+    Dentro de un .exe, __file__ apunta a una carpeta temporal que se borra al
+    cerrar: ni los insumos ni los informes pueden vivir ahí."""
+    return Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
+
+
+def carpeta_script(script_file) -> Path:
+    """Donde van los archivos que alimentan al script: su carpeta, o la del .exe."""
+    return _carpeta_exe() or Path(script_file).resolve().parent
+
+
 def find_project_root(start: Union[str, Path, None] = None) -> Path:
     """Raíz del proyecto: el primer directorio hacia arriba que contiene
     canvas_toolkit/. Funciona desde cualquier profundidad y cwd. Si no se
     encuentra el marcador, devuelve la raíz del propio paquete instalado."""
+    if _carpeta_exe():
+        return _carpeta_exe()
     start_path = Path(start).resolve() if start else Path(__file__).resolve()
     candidatos = [start_path] if start_path.is_dir() else []
     candidatos += list(start_path.parents)
@@ -70,7 +86,9 @@ def get_output_dir(script_file: Union[str, Path]) -> Path:
     del proyecto, para que los reportes generados queden en una ruta fija
     sin importar desde dónde se ejecute el script."""
     script_path = Path(script_file).resolve()
-    output_dir = find_project_root(script_path) / "data" / script_path.parent.name
+    output_dir = find_project_root(script_path) / "data"
+    if not _carpeta_exe():
+        output_dir /= script_path.parent.name
     output_dir.mkdir(parents=True, exist_ok=True)
     return output_dir
 

@@ -21,6 +21,7 @@ import logging
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from canvas_toolkit.io_utils import find_project_root
 from canvas_toolkit import CanvasClient, config
 
 # ---------------------- CONFIGURACIÓN Y LOGGING ----------------------
@@ -880,7 +881,7 @@ def mostrar_resumen_periodos(cursos_por_periodo):
     print(f"  🎯 TOTAL: {total_cursos} cursos en {len(cursos_por_periodo)} período(s)")
 
 # Ruta resuelta (sin '..') para no exceder el límite de 260 caracteres de Windows
-OUTPUT_DIR = str(Path(__file__).resolve().parents[3] / 'data' / '02_courses' / '00_auditoria')
+OUTPUT_DIR = str(find_project_root(__file__) / 'data' / '02_courses' / '00_auditoria')
 
 # ---------------------- FUNCIÓN PRINCIPAL ----------------------
 def main():

@@ -50,6 +50,7 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
     sys.stderr.reconfigure(encoding="utf-8")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from canvas_toolkit.io_utils import carpeta_script, find_project_root
 from canvas_toolkit import CanvasClient, CanvasAPIError, config
 from canvas_toolkit.io_utils import candidatas_onedrive
 
@@ -1305,7 +1306,7 @@ def flujo_ampliacion_estudiantes_tardios():
 
     # ── Ubicar el directorio del script ───────────────────────────────────
     try:
-        script_dir = os.path.dirname(os.path.abspath(__file__))
+        script_dir = str(carpeta_script(__file__))
     except NameError:
         script_dir = os.getcwd()
 
@@ -2101,7 +2102,7 @@ def _guardar_reporte_base(resultados, descartadas, fechas_objetivo):
     if not resultados and not descartadas:
         return None
 
-    salida = Path(__file__).resolve().parents[3] / "data" / "04_activities" / "assignments"
+    salida = find_project_root(__file__) / "data" / "04_activities" / "assignments"
     salida.mkdir(parents=True, exist_ok=True)
     # Con varias fechas el nombre lleva el rango cubierto, no un solo dia,
     # para que dos corridas del mismo dia no parezcan el mismo reporte.
@@ -2328,7 +2329,7 @@ def _pedir_politica_intentos():
 # porque la base es un archivo que Registro reemplaza en cada entrega.
 
 def _ruta_checkpoint(ruta_base):
-    salida = Path(__file__).resolve().parents[3] / "data" / "04_activities" / "assignments"
+    salida = find_project_root(__file__) / "data" / "04_activities" / "assignments"
     salida.mkdir(parents=True, exist_ok=True)
     return salida / f"checkpoint_tardios_{Path(ruta_base).stem}.json"
 
@@ -2509,7 +2510,7 @@ def _guardar_reporte_tardios(resultados, periodos):
     if not resultados:
         return None
 
-    salida = Path(__file__).resolve().parents[3] / "data" / "04_activities" / "assignments"
+    salida = find_project_root(__file__) / "data" / "04_activities" / "assignments"
     salida.mkdir(parents=True, exist_ok=True)
     ruta = salida / (f"tardios_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
                      f"{'_simulado' if MODO_SIMULACION else ''}.xlsx")
@@ -3456,7 +3457,7 @@ def generar_informe_detallado():
         return
     df        = pd.DataFrame(log_ampliaciones)
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    _output_dir = Path(__file__).resolve().parents[3] / "data" / "04_activities" / "assignments"
+    _output_dir = find_project_root(__file__) / "data" / "04_activities" / "assignments"
     _output_dir.mkdir(parents=True, exist_ok=True)
     nombre    = str(_output_dir / f"informe_ampliaciones_{timestamp}.xlsx")
     with pd.ExcelWriter(nombre, engine='openpyxl') as writer:
