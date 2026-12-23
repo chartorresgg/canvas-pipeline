@@ -191,6 +191,7 @@ código. El [índice](docs/README.md) indica qué leer según lo que necesites.
 
 | Si necesitas… | Lee |
 |---|---|
+| Usar los scripts sin ser programador | [docs/guia-usuario.md](docs/guia-usuario.md) |
 | Preparar el entorno | [docs/getting-started.md](docs/getting-started.md) |
 | Saber qué hace cada script | [docs/automatizacion/catalogo-scripts.md](docs/automatizacion/catalogo-scripts.md) |
 | Preparar el Excel que pide un script | [plantillas/README.md](plantillas/README.md) |

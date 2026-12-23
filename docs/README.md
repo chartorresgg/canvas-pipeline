@@ -8,6 +8,7 @@ los dibuje y queden en el historial como cualquier otro cambio.
 
 | Necesito… | Documento |
 |---|---|
+| Usar los scripts sin ser programador | [guia-usuario.md](guia-usuario.md) |
 | Preparar el entorno y ejecutar algo | [getting-started.md](getting-started.md) |
 | Entender el proyecto completo en una lectura | [arquitectura/ficha-tecnica.md](arquitectura/ficha-tecnica.md) |
 | Saber qué script hace qué | [automatizacion/catalogo-scripts.md](automatizacion/catalogo-scripts.md) |
@@ -20,6 +21,7 @@ los dibuje y queden en el historial como cualquier otro cambio.
 ```
 docs/
 ├── README.md               Este índice
+├── guia-usuario.md         Guía e inventario para quienes usan los scripts
 ├── getting-started.md      Entorno local (sirve para todo el proyecto)
 ├── contribuir.md           Convenciones de git, commits y ramas
 ├── arquitectura/           El proyecto como sistema
