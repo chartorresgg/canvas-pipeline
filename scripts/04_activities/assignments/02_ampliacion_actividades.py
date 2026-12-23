@@ -8,7 +8,7 @@ Opciones del menú:
     1. Ampliación por IDs de cursos.
     2. Ampliación por IDs de períodos (todos sus cursos).
     3. Ampliación con formato específico.
-    4. Un estudiante individual, por PIDM o por cédula.
+    4. Un estudiante individual, por PIDM, cédula o ID Banner.
     5. Estudiantes tardíos, desde la base Excel institucional o un CSV corto.
     6. Lote desde la base de solicitudes en Excel.
     7. Ver el estado de las actividades (vencida, próxima, activa).
@@ -16,7 +16,7 @@ Opciones del menú:
     9. Informe de las operaciones de la sesión.
 
 Archivos de entrada (opciones 4 a 6):
-    - Cédula → PIDM: Matriculados_con_Materias.xlsx en OneDrive, o la ruta de
+    - Cédula o ID Banner → PIDM: Matriculados_con_Materias.xlsx en OneDrive, o la ruta de
       la variable MATRICULADOS_FILE.
     - Base de solicitudes: "Ampliación de Fechas.xlsx" en OneDrive, o la ruta
       de AMPLIACIONES_FILE.
@@ -35,6 +35,7 @@ import csv
 import difflib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -2784,6 +2785,8 @@ COLUMNAS_MATRICULADOS_EXTRA = {
     "nombre":   ("nombre", "nombres"),
     "apellido": ("apellido", "apellidos"),
     "programa": ("programa",),
+    "nivel":    ("nivel",),
+    "sede":     ("sede",),
 }
 
 _cache_matriculados = {}   # ruta → (clave_archivo, DataFrame)
@@ -2884,6 +2887,9 @@ def _leer_matriculados(ruta):
     df["pidm"]      = df["pidm"].map(_pidm_texto)
     df["documento"] = df["documento"].map(_solo_digitos)
     df["anio"]      = pd.to_numeric(df["anio"], errors="coerce")
+    if "codigo" in df.columns:
+        # Solo dígitos, como la cédula, para buscar por ID Banner.
+        df["codigo"] = df["codigo"].map(_solo_digitos)
     df = df[(df["documento"] != "") & (df["pidm"] != "")]
 
     orden = ["anio"] + (["periodo"] if "periodo" in df.columns else [])
@@ -2916,8 +2922,9 @@ def cargar_matriculados(ruta):
 
     temporales  = Path(tempfile.gettempdir())
     # La versión en el nombre invalida los temporales de corridas anteriores
-    # cuando cambian las columnas que se conservan (v2: se agregó CODIGO).
-    cache_disco = temporales / f"matriculados_pidm_v2_{clave}.pkl"
+    # cuando cambian las columnas que se conservan o cómo se limpian (v2:
+    # CODIGO; v3: NIVEL y SEDE; v4: CODIGO solo con dígitos).
+    cache_disco = temporales / f"matriculados_pidm_v4_{clave}.pkl"
     if cache_disco.is_file():
         try:
             df = pd.read_pickle(cache_disco)
@@ -2948,17 +2955,22 @@ def _anios_vigentes():
     return {actual - atras for atras in range(ANIOS_MATRICULADOS_ATRAS + 1)}
 
 
-def buscar_matriculas_por_documento(documento):
-    """Coincidencias de la cédula en el extracto: (vigentes, otras, error).
+def buscar_matriculas(columna, valor):
+    """Coincidencias del dato en el extracto: (vigentes, otras, error).
 
-    'otras' son las de años fuera del filtro. No sirven para resolver el PIDM,
-    pero permiten explicar un 'no encontrado' — el estudiante está en el
-    archivo, con una matrícula vieja — en vez de dejarlo mudo."""
+    'columna' es 'documento' (cédula) o 'codigo' (ID Banner); ambas se
+    comparan solo por sus dígitos. 'otras' son las de años fuera del filtro.
+    No sirven para resolver el PIDM, pero permiten explicar un 'no
+    encontrado' — el estudiante está en el archivo, con una matrícula vieja —
+    en vez de dejarlo mudo."""
     df, error = cargar_matriculados(ruta_matriculados())
     if error:
         return None, None, error
+    if columna not in df.columns:
+        return None, None, ("❌ La base de matriculados no trae la columna "
+                            "CODIGO: no se puede buscar por ID Banner.")
 
-    coincidencias = df[df["documento"] == _solo_digitos(documento)]
+    coincidencias = df[df[columna] == _solo_digitos(valor)]
     if coincidencias.empty:
         return [], [], None
 
@@ -2990,27 +3002,28 @@ def _descripcion_matricula(fila):
     return "  |  ".join(partes)
 
 
-def resolver_pidm_por_documento(documento):
-    """La matrícula (fila del extracto) elegida para la cédula, o None si no se
-    resuelve. De ella salen el PIDM y el código estudiantil.
+def resolver_matricula(columna, valor, etiqueta):
+    """La matrícula (fila del extracto) elegida para la cédula o el ID Banner,
+    o None si no se resuelve. De ella salen el PIDM y los datos que se
+    muestran del estudiante. 'etiqueta' nombra el dato en los mensajes.
 
-    Cuando la cédula trae más de un PIDM en las vigencias buscadas (un cambio
+    Cuando el dato trae más de un PIDM en las vigencias buscadas (un cambio
     de programa que abrió otro registro en Banner) se listan y elige el
     operador: adivinar aquí le ampliaría las actividades al estudiante
     equivocado."""
-    documento = _solo_digitos(documento)
-    if not documento:
-        print("❌ La cédula debe traer al menos un dígito.")
+    valor = _solo_digitos(valor)
+    if not valor:
+        print(f"❌ {etiqueta} debe traer al menos un dígito.")
         return None
 
-    dentro, fuera, error = buscar_matriculas_por_documento(documento)
+    dentro, fuera, error = buscar_matriculas(columna, valor)
     if error:
         print(f"\n{error}")
         return None
 
     anios = ", ".join(str(a) for a in sorted(_anios_vigentes(), reverse=True))
     if not dentro:
-        print(f"\n❌ Cédula {documento}: sin matrículas en {anios}.")
+        print(f"\n❌ {etiqueta} {valor}: sin matrículas en {anios}.")
         if fuera:
             print("   Sí aparece en el archivo, pero en vigencias fuera del filtro:")
             for fila in fuera[:5]:
@@ -3024,10 +3037,9 @@ def resolver_pidm_por_documento(documento):
     pidms = list(primeras)
 
     if len(pidms) == 1:
-        print(f"\n✅ Cédula {documento} → {_descripcion_matricula(dentro[0])}")
         return primeras[pidms[0]]
 
-    print(f"\n⚠️  La cédula {documento} tiene {len(pidms)} PIDM en {anios}:")
+    print(f"\n⚠️  {etiqueta} {valor} tiene {len(pidms)} PIDM en {anios}:")
     for indice, pidm in enumerate(pidms, start=1):
         print(f"   {indice}. {_descripcion_matricula(primeras[pidm])}")
     seleccion = input(f"\n   ¿Cuál usar? (1-{len(pidms)}) [1]: ").strip() or "1"
@@ -3038,39 +3050,84 @@ def resolver_pidm_por_documento(documento):
 
 
 def pedir_identificador_estudiante():
-    """Pregunta con qué dato buscar al estudiante y devuelve (PIDM, código).
+    """Pregunta con qué dato buscar al estudiante y devuelve (PIDM, matrícula).
 
-    El código estudiantil solo se conoce al buscar por cédula (sale del
-    extracto de Banner); por PIDM llega vacío para no cargar el extracto, que
-    tarda cerca de un minuto, solo para mostrarlo.
+    La matrícula (fila del extracto de Banner) solo se conoce al buscar por
+    cédula o ID Banner; por PIDM llega None para no cargar el extracto, que
+    tarda cerca de un minuto, solo para mostrar sus datos.
 
     Se pregunta el tipo en vez de adivinarlo por el número: en el extracto hay
     valores que existen a la vez como PIDM y como cédula de otra persona, y
     resolver por parecido terminaría ampliándole las fechas a quien no era."""
-    print("\n👤 ¿Con qué dato buscas al estudiante?")
-    print("   1) PIDM   — se consulta directo en Canvas")
-    print("   2) Cédula — el PIDM se busca en la base de matriculados de Banner")
-    opcion = input("   Seleccione (1/2) [1]: ").strip() or "1"
+    print("\n👤 Indique el dato del estudiante:")
+    print("   1. 🆔 PIDM")
+    print("   2. 🪪  Cédula")
+    print("   3. 🎫 ID Banner")
+    opcion = input("   ➜ ").strip() or "1"
 
     if opcion == "1":
         pidm = input("\n👤 Ingrese el PIDM del estudiante: ").strip()
         if not pidm:
             print("❌ PIDM requerido.")
-            return None, ""
-        return pidm, ""
+            return None, None
+        return pidm, None
 
-    if opcion != "2":
+    busquedas = {
+        "2": ("documento", "Cédula",    "🪪  Ingrese la cédula del estudiante: "),
+        "3": ("codigo",    "ID Banner", "🎫 Ingrese el ID Banner del estudiante: "),
+    }
+    if opcion not in busquedas:
         print("❌ Opción no válida.")
-        return None, ""
+        return None, None
 
-    documento = input("\n🪪 Ingrese la cédula del estudiante: ").strip()
-    if not documento:
-        print("❌ Cédula requerida.")
-        return None, ""
-    fila = resolver_pidm_por_documento(documento)
+    columna, etiqueta, pregunta = busquedas[opcion]
+    valor = input(f"\n{pregunta}").strip()
+    if not valor:
+        print(f"❌ {etiqueta} requerido.")
+        return None, None
+    fila = resolver_matricula(columna, valor, etiqueta)
     if fila is None:
-        return None, ""
-    return fila["pidm"], _texto(fila.get("codigo"))
+        return None, None
+    return fila["pidm"], fila
+
+
+def _title_case(texto):
+    """'VIR MAE EN DERECHO PROCESAL' → 'Vir Mae En Derecho Procesal'. Se
+    capitaliza palabra por palabra (y no con str.title, que pone mayúscula
+    tras cualquier signo: '2-SB' → '2-Sb'); split() además colapsa los
+    espacios dobles que trae el extracto."""
+    return " ".join(p.capitalize() for p in _texto(texto).split())
+
+
+def _nombre_curso_en_linea(nombre):
+    """El nombre del curso en una sola línea. Algunos cursos traen en Canvas
+    un salto de línea pegado al nombre ('CALIDAD DEL AIRE\\n-[GRUPO B01]'),
+    que partía el listado en dos renglones. Se colapsan los espacios y se
+    quita el que queda antes del sufijo del grupo."""
+    return re.sub(r"\s+(?=-\[)", "", " ".join(_texto(nombre).split()))
+
+
+def mostrar_datos_estudiante(pidm, estudiante_info, matricula):
+    """Ficha vertical del estudiante. Nombre completo, programa, nivel, sede
+    e ID Banner salen de la matrícula de Banner (solo al buscar por cédula);
+    por PIDM se usa el nombre de Canvas y esos campos se omiten."""
+    matricula = matricula or {}
+    nombre = " ".join(_texto(matricula.get(c)) for c in ("nombre", "apellido"))
+    nombre = _title_case(nombre) or _title_case(estudiante_info.get("name"))
+
+    campos = [
+        ("✅", "Estudiante", nombre),
+        ("🆔", "PIDM",       _texto(pidm)),
+        ("🎫", "ID Banner",  _texto(matricula.get("codigo"))),
+        ("📊", "Nivel",      _title_case(matricula.get("nivel"))),
+        ("🎓", "Programa",   _title_case(matricula.get("programa"))),
+        ("🏫", "Sede",       _title_case(matricula.get("sede"))),
+        ("📧", "Email",      _texto(estudiante_info.get("email")) or "N/A"),
+    ]
+    print()
+    for icono, etiqueta, valor in campos:
+        if valor:
+            print(f"{icono} {etiqueta + ':':<12}{valor}")
 
 
 # ==================== FLUJO PRINCIPAL (OPCIÓN 4) ====================
@@ -3082,7 +3139,7 @@ def flujo_ampliacion_estudiante_individual():
 
     limpiar_cache()
 
-    sis_id, codigo = pedir_identificador_estudiante()
+    sis_id, matricula = pedir_identificador_estudiante()
     if not sis_id:
         return
 
@@ -3090,11 +3147,7 @@ def flujo_ampliacion_estudiante_individual():
     if not estudiante_info:
         return
 
-    print(f"\n✅ Estudiante: {estudiante_info['name']}")
-    print(f"   📧 Email:     {estudiante_info.get('email', 'N/A')}")
-    print(f"   🆔 Canvas ID: {estudiante_info['id']}")
-    if codigo:
-        print(f"   🎫 Código:    {codigo}")
+    mostrar_datos_estudiante(sis_id, estudiante_info, matricula)
 
     cursos_raw = obtener_cursos_estudiante(estudiante_info['id'])
     if not cursos_raw:
@@ -3119,7 +3172,7 @@ def flujo_ampliacion_estudiante_individual():
         print(f"\n📅 {termino}")
         print("-" * 62)
         for curso in cursos_por_termino[termino]:
-            print(f"{idx}. {curso['name']}  (ID: {curso['id']})")
+            print(f"{idx}. {_nombre_curso_en_linea(curso['name'])}  (ID: {curso['id']})")
             cursos_numerados.append(curso)
             idx += 1
 
